@@ -105,9 +105,10 @@ describe('F46 property: a portfolio total is never a sum of scenario maxima', ()
           if (e.eventType !== 'CHARGE_OBSERVED') continue;
           const t = e.occurredAt === null ? null : Date.parse(e.occurredAt);
           if (t !== null && (t < hs || t >= he)) continue;
-          const cur = e.amount?.currency ?? l.receipt.currency;
-          if (cur !== part.currency) continue;
-          if (e.amount === null || t === null) unknown = true; else sum += BigInt(e.amount.minor);
+          // No amount = no currency: it could be in any partition (review WP5 a).
+          if (e.amount === null) { unknown = true; continue; }
+          if (e.amount.currency !== part.currency) continue;
+          if (t === null) unknown = true; else sum += BigInt(e.amount.minor);
         }
         expect(part.charged).toEqual(unknown ? null : { currency: part.currency, minor: sum.toString() });
         // The partition never carries a value built from modeled maxima.

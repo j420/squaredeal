@@ -94,7 +94,12 @@ export type Cutoff =
   | { kind: 'none' }
   | { kind: 'unknown'; reason: CutoffUnknown };
 
-export type ObservedUnknown = 'amount_unknown' | 'date_unknown' | 'conflicting_reports';
+export type ObservedUnknown = 'amount_unknown' | 'date_unknown' | 'conflicting_reports' | 'currency_unknown';
+/**
+ * Reports with no amount carry no currency either. Their reasons are listed here and they make every
+ * currency's figure of this row null (and, in the portfolio, every partition): they could be in any currency.
+ */
+export type ObservedCurrencyUnknown = { charges: ObservedUnknown[]; refunds: ObservedUnknown[] };
 /** Observed charges and refunds inside the horizon, one currency. Never netted (Money is non-negative). */
 export type ObservedTotal = {
   currency: Currency;
@@ -127,6 +132,7 @@ export type LedgerRow = {
   nextCharge: NextCharge;
   cutoff: Cutoff;
   observed: ObservedTotal[];
+  observedCurrencyUnknown: ObservedCurrencyUnknown;
   modeled: ModeledTotal[];
 };
 
@@ -158,6 +164,9 @@ export function nextKnownCharge(r: ReceiptRecord, now: Instant): NextCharge {
     // A possible (uncertain) charge that could come first means the next charge is not known.
     if (w.uncertainCharges.some((u) => epochSec(u.at) + shift > nowS && (first === null || epochSec(u.at) - shift <= first + shift))) return 'uncertain';
     if (first === null) return 'none';
+    // Review WP5: inside the zone allowance the earliest charge may already have happened, so neither it
+    // nor the one after it is known to be next.
+    if (first - shift <= nowS) return 'uncertain';
     const at = first;
     const same = future.filter((c) => epochSec(c.at) === at);
     const cur = same[0]?.amount.currency;
@@ -196,7 +205,7 @@ function moneyEntries(d: DerivedStatus): TimelineEntry[] {
 }
 
 /** Observed totals inside the horizon, per currency. The receipt's own currency is always listed. */
-export function observedInHorizon(r: ReceiptRecord, d: DerivedStatus, h: Horizon): ObservedTotal[] {
+export function observedInHorizon(r: ReceiptRecord, d: DerivedStatus, h: Horizon): { totals: ObservedTotal[]; currencyUnknown: ObservedCurrencyUnknown } {
   type Acc = { charged: bigint; refunded: bigint; nc: number; nr: number; unkC: Set<ObservedUnknown>; unkR: Set<ObservedUnknown> };
   const acc = new Map<Currency, Acc>();
   const get = (c: Currency): Acc => {
@@ -205,25 +214,35 @@ export function observedInHorizon(r: ReceiptRecord, d: DerivedStatus, h: Horizon
     return a;
   };
   get(r.currency);
+  const anyC = new Set<ObservedUnknown>(), anyR = new Set<ObservedUnknown>();
   for (const entry of moneyEntries(d)) {
     const e = entry.event;
     const isCharge = e.eventType === 'CHARGE_OBSERVED';
     const t = e.occurredAt === null ? null : epochSec(e.occurredAt);
     if (t !== null && !inWindow(t, h)) continue; // known to be outside the horizon
-    const a = get(e.amount?.currency ?? r.currency);
+    if (e.amount === null) {
+      // No amount → no currency: never assumed to be the receipt's currency.
+      (isCharge ? anyC : anyR).add(entry.conflict ? 'conflicting_reports' : 'amount_unknown');
+      continue;
+    }
+    const a = get(e.amount.currency);
     const unk = isCharge ? a.unkC : a.unkR;
     if (entry.conflict) { unk.add('conflicting_reports'); continue; }
-    if (e.amount === null) { unk.add('amount_unknown'); continue; }
     if (t === null) { unk.add('date_unknown'); continue; }
     if (isCharge) { a.charged += BigInt(e.amount.minor); a.nc += 1; } else { a.refunded += BigInt(e.amount.minor); a.nr += 1; }
   }
-  return [...acc.entries()].sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)).map(([c, a]) => ({
+  for (const a of acc.values()) {
+    if (anyC.size > 0) for (const u of ['currency_unknown' as const, ...anyC]) a.unkC.add(u);
+    if (anyR.size > 0) for (const u of ['currency_unknown' as const, ...anyR]) a.unkR.add(u);
+  }
+  const totals = [...acc.entries()].sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)).map(([c, a]) => ({
     currency: c,
     charged: a.unkC.size > 0 ? null : money(c, a.charged),
     refunded: a.unkR.size > 0 ? null : money(c, a.refunded),
     chargeCount: a.nc, refundCount: a.nr,
     unknown: [...new Set([...a.unkC, ...a.unkR])].sort(),
   }));
+  return { totals, currencyUnknown: { charges: [...anyC].sort(), refunds: [...anyR].sort() } };
 }
 
 /** Modeled charges (charges + fees) inside the horizon, per currency, as an exact value or a range over the saved scenarios. */
@@ -274,6 +293,7 @@ export function modeledInHorizon(r: ReceiptRecord, h: Horizon): ModeledTotal[] {
 export function ledgerRow(loaded: LoadedReceipt, opts: { now: Instant; horizon: Horizon; mode?: 'real' | 'demo' }): LedgerRow {
   const r = loaded.receipt;
   const d = deriveStatus(loaded.events, { receipt: r, mode: opts.mode ?? 'real' });
+  const observed = observedInHorizon(r, d, opts.horizon);
   const active = (t: string): boolean => [...d.timeline, ...d.timeUnknown].some((e) => e.event.eventType === t && e.supersededBy === null && !e.conflict);
   return {
     receiptId: r.receiptId, merchantLabel: r.merchantLabel, planLabel: r.planLabel, currency: r.currency, purchaseAt: r.purchaseAt,
@@ -281,7 +301,8 @@ export function ledgerRow(loaded: LoadedReceipt, opts: { now: Instant; horizon: 
     reported: { cancelRequest: active('CANCEL_REQUEST_OBSERVED'), cancelConfirmationSeen: active('CANCEL_EFFECTIVE_OBSERVED') },
     nextCharge: nextKnownCharge(r, opts.now),
     cutoff: cancellationCutoff(r, opts.now),
-    observed: observedInHorizon(r, d, opts.horizon),
+    observed: observed.totals,
+    observedCurrencyUnknown: observed.currencyUnknown,
     modeled: modeledInHorizon(r, opts.horizon),
   };
 }

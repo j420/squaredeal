@@ -10,7 +10,10 @@ import {
   EphemeralRecordStore, buildLedger, filterLedgerRows, horizonAt, loadLedger, openEncryptedStore, shiftHorizon, ZONE_SHIFT_SEC,
   type LoadedReceipt, type LedgerRow,
 } from '../src/index.js';
-import { epochSec } from '@sd/domain';
+import { epochSec, seconds } from '@sd/domain';
+import { evaluate } from '@sd/engine';
+import { createReceiptRecord } from '../src/index.js';
+import { PURCHASE, intentOf, introOption, obs, offerOf, usd } from './fixtures.js';
 import { charge, evt, variant } from './ledger-fixtures.js';
 
 const NOW = '2026-12-10T00:00:00Z';
@@ -69,6 +72,35 @@ describe('F38 row: next known charge, cutoff, modeled vs observed', () => {
     expect(r.modeled).toEqual([{ currency: 'USD', kind: 'unknown', reasons: ['saved_terms_incomplete'] }]);
   });
 
+  it('review WP5 regression: within the zone allowance a charge that may have happened is not shown as next', () => {
+    // 30-day periods in seconds, merchant zone not evidenced (coverage is complete: seconds need no zone).
+    const DAY = 86400;
+    const opt = introOption();
+    opt.fixedCharges = obs({ amount: usd(999), count: 2, period: seconds(30 * DAY), first: { kind: 'after_purchase', offset: seconds(30 * DAY) } }, 'first 3 months');
+    opt.recurring = obs({ amount: usd(1499), period: seconds(30 * DAY), first: { kind: 'after_purchase', offset: seconds(90 * DAY) } }, 'then monthly');
+    const offer = offerOf(opt, opt.id, 'missing');
+    offer.cancellation.cutoff = obs({ kind: 'after_purchase', offset: seconds(80 * DAY) }, 'cancel before');
+    const intent = intentOf();
+    const decision = evaluate({ offer, intent, now: PURCHASE, clarify: false });
+    const rec = createReceiptRecord({ receiptId: 'rcpt_reviewsec0001', createdAt: PURCHASE, merchantLabel: 'Fictional Streams', planLabel: 'Plus', offer, intent, decision });
+    expect(rec.decision.coverageComplete).toBe(true);
+    expect(rec.decision.zoneEvidenced).toBe(false);
+    const at = (now: string) => buildLedger([loaded(rec)], { now, horizon: horizonAt('month', now, 'UTC') }).rows[0]?.nextCharge;
+    // 2 h after the modeled 2026-12-26T10:00Z charge: it may or may not have happened.
+    expect(at('2026-12-26T12:00:00Z')).toEqual({ kind: 'unknown', reason: 'possible_charge_not_certain' });
+    // 27 h before it: also inside the allowance (it may already have happened).
+    expect(at('2026-12-25T07:00:00Z')).toEqual({ kind: 'unknown', reason: 'possible_charge_not_certain' });
+    // Clear of the allowance on both sides: the next charge is known, with its possible range.
+    expect(at('2026-12-28T12:00:00Z')).toMatchObject({ kind: 'known', at: '2027-01-25T10:00:00Z', exact: false, amount: { currency: 'USD', minor: '999' } });
+    expect(at('2026-12-20T00:00:00Z')).toMatchObject({ kind: 'known', at: '2026-12-26T10:00:00Z', earliest: '2026-12-25T07:00:00Z' });
+  });
+
+  it('review WP5 a: a charge with no amount is not assumed to be in the receipt currency', () => {
+    const r = row(loaded(variant({ id: A }), [charge(A, '2026-12-05T00:00:00Z', 500, 'EUR'), charge(A, '2026-12-06T00:00:00Z', null)]));
+    expect(r.observed.map((o) => [o.currency, o.charged])).toEqual([['EUR', null], ['USD', null]]);
+    expect(r.observed.every((o) => o.unknown.includes('currency_unknown'))).toBe(true);
+  });
+
   it('unknown cutoff shows as unknown with the reason', () => {
     expect(row(loaded(variant({ id: A, cutoffAt: 'unknown' }))).cutoff).toEqual({ kind: 'unknown', reason: 'not_stated' });
   });
@@ -93,7 +125,8 @@ describe('F38 row: next known charge, cutoff, modeled vs observed', () => {
 
   it('unknown amount or unknown date makes the observed total unknown (null), never 0', () => {
     const amt = row(loaded(variant({ id: A }), [charge(A, '2026-12-26T10:00:00Z', null), charge(A, '2026-12-05T10:00:00Z', 100)]));
-    expect(amt.observed[0]).toMatchObject({ charged: null, unknown: ['amount_unknown'] });
+    expect(amt.observed[0]).toMatchObject({ charged: null, unknown: ['amount_unknown', 'currency_unknown'] });
+    expect(amt.observedCurrencyUnknown).toEqual({ charges: ['amount_unknown'], refunds: [] });
     const date = row(loaded(variant({ id: A }), [charge(A, null, 999)]));
     expect(date.observed[0]).toMatchObject({ charged: null, unknown: ['date_unknown'] });
     // Outside the horizon with a known date: does not affect this month.

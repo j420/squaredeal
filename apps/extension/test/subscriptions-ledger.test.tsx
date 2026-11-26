@@ -150,6 +150,44 @@ describe('SubscriptionsLedger (F38/F46)', () => {
     expect(t).toContain('These records are kept only until the panel closes.');
   });
 
+  it('review WP5 b: an unreadable record has a two-click delete control that calls the store', async () => {
+    const store = await seeded();
+    const BAD = 'rcpt_uibroken0001';
+    const ids = new Set([BAD]);
+    const list = store.listReceiptIds.bind(store), load = store.loadReceipt.bind(store), drop = store.deleteReceipt.bind(store);
+    vi.spyOn(store, 'listReceiptIds').mockImplementation(async () => [...(await list()), ...ids].sort());
+    vi.spyOn(store, 'loadReceipt').mockImplementation(async (id: string) => { if (ids.has(id)) throw new Error('integrity'); return load(id); });
+    const del = vi.spyOn(store, 'deleteReceipt').mockImplementation(async (id: string) => { ids.delete(id); await drop(id); });
+    const el = await render(store);
+    expect(text(el)).toContain('One saved record could not be read, so every total below is unknown.');
+    expect(text(el)).not.toContain(BAD);
+    expect(text(section(el, 'EUR')?.querySelector('.sd-ledger__total'))).toMatch(/all records: unknown/);
+    const item = () => el.querySelector('li.sd-ledger__unreadable');
+    expect(text(item())).toContain('Unreadable record 1');
+    await click(button(item() as Element, 'Delete this record'));
+    expect(del).not.toHaveBeenCalled();
+    await click(button(item() as Element, 'Keep'));
+    expect(del).not.toHaveBeenCalled();
+    await click(button(item() as Element, 'Delete this record'));
+    await click(button(item() as Element, 'Delete permanently'));
+    expect(del).toHaveBeenCalledWith(BAD);
+    expect(item()).toBeNull();
+    expect(text(el)).not.toContain('could not be read');
+    expect(text(section(el, 'EUR')?.querySelector('.sd-ledger__total'))).toMatch(/all records: EUR 9\.99$/);
+  });
+
+  it('review WP5 a: a charge with no amount blanks every currency total, with the reason', async () => {
+    const store = await seeded();
+    await store.appendEvent(charge(A, '2026-12-06T00:00:00Z', null));
+    const el = await render(store);
+    for (const c of ['EUR', 'USD']) {
+      const total = text(section(el, c)?.querySelector('.sd-ledger__total'));
+      expect(total).toMatch(/all records: unknown/);
+      expect(total).not.toMatch(/\$0|EUR 0/);
+    }
+    expect(text(el)).toContain('its currency is unknown too');
+  });
+
   it('empty store', async () => {
     const el = await render(new EphemeralRecordStore('real'));
     expect(text(el)).toContain('No saved records yet.');

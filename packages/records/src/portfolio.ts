@@ -18,7 +18,7 @@ import type { Horizon, Ledger, LedgerRow, ModeledTotal, NextCharge, ObservedTota
 
 export const DEFAULT_OVERLAP_WINDOW_SEC = 72n * 3600n;
 
-export type PartitionUnknown = { receiptId: string; reason: 'observed_figure_unknown' | 'unreadable_record' };
+export type PartitionUnknown = { receiptId: string; reason: 'observed_figure_unknown' | 'unreadable_record' | 'currency_unknown' };
 
 export type PortfolioPartition = {
   currency: Currency;
@@ -112,6 +112,13 @@ function partition(c: Currency, rows: readonly LedgerRow[], unreadable: readonly
   let charged = 0n, refunded = 0n, chargedKnown = true, refundedKnown = true;
   const unknown: PartitionUnknown[] = unreadable.map((receiptId) => ({ receiptId, reason: 'unreadable_record' as const }));
   if (unreadable.length > 0) { chargedKnown = false; refundedKnown = false; }
+  // A report with no amount has no currency: it could belong to this partition, whichever receipt it is on.
+  for (const r of rows) {
+    const cu = r.observedCurrencyUnknown;
+    if (cu.charges.length > 0) chargedKnown = false;
+    if (cu.refunds.length > 0) refundedKnown = false;
+    if (cu.charges.length > 0 || cu.refunds.length > 0) unknown.push({ receiptId: r.receiptId, reason: 'currency_unknown' });
+  }
   const receipts: PortfolioPartition['receipts'] = [];
   for (const r of rows) {
     const o = r.observed.find((x) => x.currency === c) ?? null;

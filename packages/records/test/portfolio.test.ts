@@ -42,6 +42,17 @@ describe('F46 partitions', () => {
     expect(p.partitions.find((x) => x.currency === 'EUR')?.charged).toEqual({ currency: 'EUR', minor: '999' });
   });
 
+  it('review WP5 a: a charge with no amount makes every partition unknown, including other receipts\' currencies', () => {
+    const p = portfolio([
+      L(variant({ id: A }), [charge(A, '2026-12-06T00:00:00Z', null)]),
+      L(variant({ id: E, currency: 'EUR' }), [charge(E, '2026-12-26T10:00:00Z', 999, 'EUR')]),
+    ]);
+    expect(p.partitions.map((x) => [x.currency, x.charged])).toEqual([['EUR', null], ['USD', null]]);
+    expect(p.partitions.find((x) => x.currency === 'EUR')?.unknown).toEqual([{ receiptId: A, reason: 'currency_unknown' }]);
+    // Refunds were all known: an unknown-amount charge does not blank the refund totals.
+    expect(p.partitions.map((x) => x.refunded?.minor)).toEqual(['0', '0']);
+  });
+
   it('modeled figures are per receipt only: no partition field sums scenario figures', () => {
     const p = portfolio([L(variant({ id: A })), L(variant({ id: B }))]);
     const usd = p.partitions[0];

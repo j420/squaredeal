@@ -34,6 +34,7 @@ const OBSERVED_UNKNOWN_TEXT: Readonly<Record<ObservedUnknown, string>> = {
   amount_unknown: 'a charge you reported has no amount',
   date_unknown: 'a charge you reported has no date, so it may belong to this period',
   conflicting_reports: 'two of your reports disagree',
+  currency_unknown: 'a report with no amount could be in any currency',
 };
 const NEXT_UNKNOWN_TEXT: Readonly<Record<Extract<NextCharge, { kind: 'unknown' }>['reason'], string>> = {
   no_saved_model: 'the saved record has no charges to go by',
@@ -93,6 +94,18 @@ function CutoffText({ c }: { c: Cutoff }): ReactNode {
 
 type Overlaps = ReadonlyMap<string, string[]>;
 
+/** Two-click local delete: "Delete this record", then "Delete permanently" or "Keep". */
+function DeleteControl({ pending, busy, onAsk, onConfirm, onKeep }: { pending: boolean; busy: boolean; onAsk: () => void; onConfirm: () => void; onKeep: () => void }): ReactNode {
+  if (!pending) return <button type="button" className="sd-button sd-button--secondary" disabled={busy} onClick={onAsk}>Delete this record</button>;
+  return (
+    <span>
+      <span>Delete this record from this device? This can’t be undone.</span>{' '}
+      <button type="button" className="sd-button" disabled={busy} onClick={onConfirm}>Delete permanently</button>{' '}
+      <button type="button" className="sd-button sd-button--secondary" disabled={busy} onClick={onKeep}>Keep</button>
+    </span>
+  );
+}
+
 function RecordItem({ row, currency, overlaps, labels, pending, busy, onAskDelete, onConfirmDelete, onKeep, observed, modeled, periodWords }: {
   row: LedgerRow; currency: Currency; overlaps: Overlaps; labels: ReadonlyMap<string, string>; pending: boolean; busy: boolean;
   onAskDelete: () => void; onConfirmDelete: () => void; onKeep: () => void; observed: ObservedTotal | null; modeled: ModeledTotal | null; periodWords: string;
@@ -118,15 +131,7 @@ function RecordItem({ row, currency, overlaps, labels, pending, busy, onAskDelet
       </dl>
       {own && row.reported.cancelRequest ? <p className="sd-muted">You reported a cancellation request.</p> : null}
       {own && row.reported.cancelConfirmationSeen ? <p className="sd-muted">You reported seeing a cancellation confirmation.</p> : null}
-      {own ? (
-        pending ? (
-          <p>
-            <span>Delete this record from this device? This can’t be undone.</span>{' '}
-            <button type="button" className="sd-button" disabled={busy} onClick={onConfirmDelete}>Delete permanently</button>{' '}
-            <button type="button" className="sd-button sd-button--secondary" disabled={busy} onClick={onKeep}>Keep</button>
-          </p>
-        ) : <button type="button" className="sd-button sd-button--secondary" disabled={busy} onClick={onAskDelete}>Delete this record</button>
-      ) : null}
+      {own ? <DeleteControl pending={pending} busy={busy} onAsk={onAskDelete} onConfirm={onConfirmDelete} onKeep={onKeep} /> : null}
     </li>
   );
 }
@@ -215,7 +220,20 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
 
       {ledger.rows.length === 0 && ledger.unreadable.length === 0 ? <p>No saved records yet.</p> : null}
       {ledger.unreadable.length > 0 ? (
-        <p role="status">{ledger.unreadable.length === 1 ? 'One saved record' : `${ledger.unreadable.length} saved records`} could not be read, so every total below is {UNKNOWN}.</p>
+        <>
+          <p role="status">{ledger.unreadable.length === 1 ? 'One saved record' : `${ledger.unreadable.length} saved records`} could not be read, so every total below is {UNKNOWN}.</p>
+          <ul className="sd-list">
+            {ledger.unreadable.map((rid, i) => (
+              <li key={rid} className="sd-ledger__unreadable" data-unreadable-index={i}>
+                Unreadable record {i + 1}{' '}
+                <DeleteControl pending={pending === rid} busy={busy} onAsk={() => { setPending(rid); setNotice(null); }} onConfirm={() => remove(rid)} onKeep={() => setPending(null)} />
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {ledger.rows.some((r) => r.observedCurrencyUnknown.charges.length > 0 || r.observedCurrencyUnknown.refunds.length > 0) ? (
+        <p className="sd-muted">You reported a charge or refund with no amount, so its currency is {UNKNOWN} too. Totals in every currency are {UNKNOWN} until it is corrected or deleted.</p>
       ) : null}
 
       <h3 className="sd-receipt__h">Upcoming cancellation deadlines</h3>
