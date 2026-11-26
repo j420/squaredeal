@@ -6,7 +6,8 @@
  *  2. Per stated field: the cite must exist in THIS capture, be 'visible', and its normalized
  *     quote must occur exactly once in the normalized snippet text.
  *  3. Scope: option fields may not cite another option's or an add-on's label; add-on fields must
- *     cite the add-on's own label.
+ *     cite the add-on's own label. With several options a cite must be in the option's scope
+ *     (scope.ts), including a quote inside that option's sentence run of a multi-option paragraph.
  *  4. The value must be RE-DERIVED from the quote alone (derive.ts) and equal the stated value.
  * A field failing 2–4 is downgraded to not_stated with a recorded reason. An option or add-on
  * whose label cite fails is dropped. If no option survives, ok is false.
@@ -29,13 +30,13 @@ const OPTION_FIELD_MAP = {
 const CANCEL_FIELD_MAP = { effectiveOn: 'effectiveOn', processingMaxHours: 'processingMaxHours', accessEnd: 'accessEnd', deadline: 'deadline' } as const satisfies Record<string, FieldId>;
 
 function checkField<T extends FieldValue>(
-  field: FieldId, p: Proposed<T>, path: string, idx: CaptureIndex, rejected: Rejection[], scopeOk: (evidenceId: string) => string | null,
+  field: FieldId, p: Proposed<T>, path: string, idx: CaptureIndex, rejected: Rejection[], scopeOk: (evidenceId: string, quote: string) => string | null,
 ): Proposed<T> {
   if (p.status !== 'stated') return p;
   const fail = (reason: string): Proposed<T> => { rejected.push({ path, reason }); return { status: 'not_stated' }; };
   const c = checkCite(p.cite, idx);
   if (!c.ok) return fail(c.reason);
-  const scope = scopeOk(c.cite.evidenceId);
+  const scope = scopeOk(c.cite.evidenceId, c.cite.quote);
   if (scope) return fail(scope);
   const g = groundValue(field, c.cite, idx);
   if (!g.ok) return fail(g.reason);
@@ -79,13 +80,14 @@ export function validateProposal(proposal: unknown, capture: CaptureResult): Val
     }
     const own = lc.cite.evidenceId;
     const allowed = sc.optionScope(own);
-    const scopeFor = (f: FieldId) => (ev: string): string | null => {
+    const scopeFor = (f: FieldId) => (ev: string, quote: string): string | null => {
       if (checkboxLabels.has(ev) || addOnGroup.has(ev)) return 'cite_is_add_on_label';
       if (multi) {
         // Review H4/H5: with several options every option fact must come from that option's own scope.
         if (f === 'extraFeesIncluded' && pageLevelIds.has(ev)) return null;
         if (!allowed) return 'option_not_bound_to_control';
-        return allowed.has(ev) ? null : (radioLabels.has(ev) ? 'cite_is_other_option_label' : 'cite_outside_option_scope');
+        if (allowed.has(ev) || sc.quoteInOption(own, ev, quote)) return null;
+        return radioLabels.has(ev) ? 'cite_is_other_option_label' : 'cite_outside_option_scope';
       }
       if (ev !== own && radioLabels.has(ev)) return 'cite_is_other_option_label';
       return null;

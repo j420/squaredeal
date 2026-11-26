@@ -1,0 +1,17 @@
+Square Deal
+Copyright 2026 The Square Deal authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product depends on third-party open-source packages (for example the
+Firebase JavaScript SDK, React, Zod, Vite and the testing tools listed in the
+package.json files). Those packages are distributed under their own licences
+and are installed from the npm registry via pnpm-lock.yaml; they are not
+vendored in this repository.
+
+All merchants, prices, policies and checkout pages in this repository are
+fictional and synthetic. Any resemblance to a real business is unintended.
+
+Square Deal's results are model outputs computed from observed page text under
+stated assumptions. They are not legal advice and not a guarantee by any
+merchant.

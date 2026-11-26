@@ -32,14 +32,14 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 | F07 | Exit Before Entry | IN_PROGRESS | Engine side CI: oracle C (latest r = S+96h−1s; equality fails), on_request → NO_SUPPORTED_PLAN, unknown access → UNRESOLVED. UI pending. |
 | F08 | Evidence Hunter | NOT_STARTED | — |
 | F09 | Decision Rescue | IN_PROGRESS | Engine side CI: plans never relax budget; ties reported; mandatory add-ons never dropped. UI pending. |
-| F10 | Reversibility Map | IN_PROGRESS | Engine side CI (E feature, early): $130/$180/$240 under explicit assumptions; unevidenced rounding → range. |
+| F10 | Reversibility Map | PARTIAL | Engine + ReversibilityMap UI: oracle $130/$180/$240 on the engine fixture; rounding range when unevidenced. Panel wiring proven only with a labelled fake compile; real pages lack minimum-term/exit-fee extraction. |
 | F11 | Private Consumer Digital Twin | NOT_STARTED | — |
 | F12 | Intent Matching Engine | IN_PROGRESS | Engine side CI: oracle A (no inspected match; $30 budget → one-time SAT; optionsComplete false → UNRESOLVED). UI pending. |
 | F13 | Offer Configuration Optimizer | IN_PROGRESS | Engine side CI: option search only with optionsComplete; unknown optionality blocks recommendation. UI/F32 pending. |
 | F14 | Consent Replay | NOT_STARTED | — |
 | F15 | Consent Reconciliation | IN_PROGRESS | Engine side CI: reconcileExpectations uses relevant worlds and complete coverage only. UI pending. |
 | F16 | Promise Differential | NOT_STARTED | — |
-| F17 | Living Receipt | IN_PROGRESS | Event-sourced status merged; correction-chain fix in flight. |
+| F17 | Living Receipt | IN_PROGRESS | Event-sourced status (correction chains, conflicts kept, atomic verified loads) + panel timeline with user-reported events (jsdom + Chromium e2e). Persistent encrypted storage off until owner verification. |
 | F18 | Expected-vs-Actual Reconciliation | IN_PROGRESS | Reconciliation pair (model vs intent) merged; zone-fallback fix in flight. |
 | F19 | Continuous Commitment Verification | IN_PROGRESS | Panel controller CI (7b77886): revision change → STALE / interrupted; out-of-order results discarded. Capture lane (C) merge pending. |
 | F20 | Evidence Review Engine | NOT_STARTED | — |
@@ -51,7 +51,7 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 | F26 | Offline Intelligence | NOT_STARTED | — |
 | F27 | Privacy Firewall | PARTIAL | CI PASS for extension pages + SW: missing API, unavailable, raw-SDK fallthrough blocked by CSP, 9 CSP-governed channels, navigation + WebRTC disabled by runtime hardening, control build leaks all 12 TCP channels + UDP STUN (`tests/security/egress.spec.ts`). Not yet: content-script capture canaries (G2), failed-init/offline/timeout on real Nano (G0b RR). |
 | F28 | Checkout Mutation Lab | PARTIAL | Store mutation lab (presets + free edit) with fact-preserving paraphrase tests; panel STALE on page change proven e2e. Outcome change per mutation awaits evidenced-absence + control scoping fixes. |
-| F29 | Scan | NOT_STARTED | Rules for renewal/add-on patterns not yet surfaced in UI. |
+| F29 | Scan | PARTIAL | H categories (preselected optional add-on; renewal not stated near the price): pure detectors with observed facts + neutral suspected-pattern copy, unknown on incomplete evidence (22 extract + 12 UI + 7 panel tests). Other 4 categories (E) and N2 model classifier NOT STARTED. |
 | F30 | Honest View | IN_PROGRESS | PlainLanguageView (quote-first, conservative). |
 | F31 | True Total | IN_PROGRESS | Engine side CI: 999+2×2999=6997, unknown tax → unknown, currency mismatch rejected, minimum includes exit exposure. UI pending (lane E merge). |
 | F32 | Disarm | NOT_STARTED | — |
@@ -64,8 +64,8 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 | F39 | Live Privacy Meter | IN_PROGRESS | Panel privacy log counts (on-device runs, guard refusals, blocked attempts) from content-free events. |
 | F40 | Inference Source Badge | IN_PROGRESS | Provenance strip from actual extraction outcome (rules vs on_device) in panel; real on_device metadata NOT RUN. |
 | F41 | Disclosure Score | NOT_STARTED | — |
-| F42 | Renewal Reminders | IN_PROGRESS | ICS builder (RFC 5545, injection tests); not wired to a download in the panel. |
-| F43 | Interactive Test Store | PARTIAL | 12 fictional scenarios, demo clock (defaults to real time), order date, UTC clause, axe 0, zero egress (e2e). Hosted deploy NOT RUN. |
+| F42 | Renewal Reminders | IN_PROGRESS | ICS builder (RFC 5545, injection tests, earliest-safe cutoff when zone unevidenced) + panel download button (own-origin blob) tested in jsdom and real Chromium (panel-records e2e). Import into a real calendar NOT RUN. |
+| F43 | Interactive Test Store | PARTIAL | 12 fictional scenarios, demo clock, order date, UTC + explicit absence statements, mutation lab, axe 0, zero egress (e2e). No-install /preview/ (store + rules-only panel on the same page, no AI, connect-src 'none'): 6 Chromium e2e incl. axe at 1280/390. Hosted deploy NOT RUN; due-now/exit values pending SP-1 fix. |
 | F44 | Collective Pattern Intelligence | NOT_STARTED | — |
 | F45 | Cross-Merchant Commitment Optimizer | NOT_STARTED | — |
 | F46 | Commitment Portfolio | NOT_STARTED | — |

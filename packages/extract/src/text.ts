@@ -66,6 +66,27 @@ export function occurrences(hay: string, needle: string): number {
   return n;
 }
 
+/** Sentence boundary used by candidate quotes and sentence spans (one definition, so they cannot drift). */
+const SENTENCE_SPLIT_RE = /(?<=[.!?])\s*(?=[A-Z])|(?<=[.!?])\s+(?=[0-9$(])/g;
+
+/** Sentences of an already-normalized text as [start, end) offsets into it (delimiters excluded, trimmed). */
+export function sentenceSpans(norm: string): { start: number; end: number }[] {
+  const out: { start: number; end: number }[] = [];
+  const push = (a: number, b: number): void => {
+    while (a < b && /\s/.test(norm[a] ?? '')) a++;
+    while (b > a && /\s/.test(norm[b - 1] ?? '')) b--;
+    if (b > a) out.push({ start: a, end: b });
+  };
+  let last = 0;
+  for (const m of norm.matchAll(new RegExp(SENTENCE_SPLIT_RE.source, 'g'))) {
+    const i = m.index ?? 0;
+    push(last, i);
+    last = i + m[0].length;
+  }
+  push(last, norm.length);
+  return out;
+}
+
 /**
  * Candidate quotes inside one snippet, in deterministic order: sentences, their comma/dash
  * clauses, and adjacent clause pairs. Each candidate is a verbatim substring of the normalized
@@ -78,7 +99,7 @@ export function candidateQuotes(text: string): string[] {
     const q = s.trim().replace(/^[,;:—–-]\s*/, '').replace(/[\s,;:]+$/, '');
     if (q.length > 0 && q.length <= 300 && !out.includes(q)) out.push(q);
   };
-  const sentences = splitKeep(t, /(?<=[.!?])\s*(?=[A-Z])|(?<=[.!?])\s+(?=[0-9$(])/g);
+  const sentences = splitKeep(t, SENTENCE_SPLIT_RE);
   // Adjacent sentence + first clause of the next one ("Your trial ends on 3 Dec. Unless you cancel before then").
   for (let i = 0; i + 1 < sentences.length; i++) {
     const s1 = sentences[i] ?? '';
@@ -147,11 +168,15 @@ export function clauseContext(norm: string, quote: string): { prefix: string; su
  * to the field's deriver only where the negation is part of the value (`negationInValue`).
  * Returns a rejection reason, or null when the quote stands on its own.
  */
-export function qualifierReason(norm: string, quote: string, negationInValue: boolean, deadline = false): string | null {
+export function qualifierReason(norm: string, quote: string, negationInValue: boolean, deadline = false, upperBound = false): string | null {
   const ctx = clauseContext(norm, quote);
   if (!ctx) return 'quote_not_found';
-  const around = `${ctx.prefix} ${ctx.suffix}`.toLowerCase();
+  let around = `${ctx.prefix} ${ctx.suffix}`.toLowerCase();
   let q = quote.toLowerCase();
+  // For an upper bound ("in no more than 72 hours", "no later than 48 hours") the "no" is the bound
+  // itself, not a negation of the fact (SP-3). Only for fields whose value IS an upper bound; amounts
+  // never get this ("no more than $10" is not the price), and any other negation still rejects.
+  if (upperBound) { const B = /\bno (?:more|later) than\b/g; q = q.replace(B, ' '); around = around.replace(B, ' '); }
   // For a cancellation deadline the condition IS the fact ("Unless you cancel before then").
   if (deadline) q = q.replace(/\b(?:unless you cancel|if you (?:have not|haven't|do not|don't) cancel(?:led)?)\b/g, ' ');
   if (NEG_RE.test(around)) return 'negated_context';

@@ -12,14 +12,28 @@
  * name/id (sensitivity classification, radio/select group scope), aria-label(ledby), role,
  * aria-hidden, inert, contenteditable.
  *
+ * Line grouping (SP-1): a row container — computed display flex/inline-flex with flex-direction row,
+ * or grid/inline-grid — whose rendered element children are 2…LINE_MAX_ITEMS short inline-text leaves
+ * (phrasing elements, a generic div or dt/dd; never a paragraph, list or sectioning element)
+ * (≤ LINE_ITEM_MAX_CHARS each, no controls/links/labels/buttons inside, no block-level descendants,
+ * no loose text of its own) that are laid out on ONE line (every item's box vertically overlaps the
+ * first item's box) is read as one snippet: the items' texts in DOM order joined with ": " (just a
+ * space after a label that already ends in punctuation). So "<p class=total><span>Due today</span>
+ * <strong>$0.00</strong></p>" (flex items compute to display:block) becomes "Due today: $0.00", not two
+ * snippets. Visibility is still decided per text run: if any run of the line is not 'visible', the
+ * line is NOT merged and each item becomes its own snippet exactly as without grouping, so a
+ * suspicious item is never joined to visible text. Labels, buttons, headings and links are never
+ * line containers (their own rules apply). Attribution (controlId) uses the container's DOM position,
+ * which is the items' position as well.
+ *
  * Deterministic: same DOM + layout → same snippets, ids, order and revision.
  */
 import { MAX_SNIPPETS, MAX_SNIPPET_CHARS, type ControlObs, type Snippet } from '@sd/domain';
 import {
-  anyShadowRoot, attr, byId, clientWidth, closest, contains, docBody, docElement, docTitle, docURL, firstLineRect, hasAttr,
+  anyShadowRoot, attr, byId, childNodesOf, clientWidth, closest, contains, docBody, docElement, docTitle, docURL, firstLineRect, hasAttr,
   hasChildren, iframeContentDocument, inputChecked, inputDisabled, inputLabels, inputType, isContentEditable, isDisplayed,
   isRendered, labelControl, nodeType, optionText, parentElement, qsaDoc, rectOf, scrollHeight, scrollOffsets, scrollWidth,
-  selectDisabled, selectLabels, selectSelectedOptions, style, tagName, textAssignedSlot, textData, textRect, treeWalker,
+  qsaEl, selectDisabled, selectLabels, selectSelectedOptions, style, tagName, textAssignedSlot, textContentOf, textData, textRect, treeWalker,
 } from './dom.js';
 import { VisibilityOracle, type Verdict } from './visibility.js';
 import { addCounts, redact, zeroCounts, type RedactionCounts } from './redact.js';
@@ -30,6 +44,17 @@ export const MAX_SUSPICIOUS = 40;
 export const MAX_CONTROLS = 24;
 export const MIN_FRAME_PX = 16;
 export const TERMS_CLAUSE_MIN = 60;
+/** Line grouping (SP-1): at most this many items in one row container, each at most this long. */
+export const LINE_MAX_ITEMS = 4;
+export const LINE_ITEM_MAX_CHARS = 80;
+const LINE_SEPARATOR = ': ';
+/** Never line containers (their own rules apply), and never line items. */
+const LINE_EXCLUDED_TAGS = new Set(['LABEL', 'BUTTON', 'A', 'AREA', 'SUMMARY', 'LEGEND', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'SELECT', 'OPTION', 'TEXTAREA', 'INPUT']);
+/** Line items must be phrasing-like (span, strong, data, time …), a generic div, or a dt/dd pair; paragraphs and sectioning blocks never are. */
+const LINE_ITEM_BLOCKED_TAGS = new Set(['P', 'LI', 'UL', 'OL', 'DL', 'TABLE', 'TR', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'NAV', 'ASIDE', 'MAIN', 'FORM',
+  'FIELDSET', 'BLOCKQUOTE', 'PRE', 'FIGURE', 'DETAILS', 'DIALOG', 'ADDRESS', 'CAPTION', 'FIGCAPTION', 'OUTPUT']);
+const LINE_EXCLUDED_ROLES = new Set(['button', 'heading', 'link', 'checkbox', 'radio', 'switch', 'option', 'textbox', 'combobox']);
+const LINE_INNER_BLOCKERS = 'input, select, textarea, button, label, a[href], area[href], iframe, object, embed, [contenteditable], [role="button" i], [role="link" i]';
 
 const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'SELECT', 'OPTION', 'OPTGROUP', 'DATALIST',
   'IFRAME', 'FRAME', 'FRAMESET', 'OBJECT', 'EMBED', 'CANVAS', 'SVG', 'MATH', 'INPUT', 'HEAD', 'TITLE', 'META', 'LINK', 'AUDIO', 'VIDEO']);
@@ -49,7 +74,8 @@ const INVISIBLE_CHARS = /\p{Cf}/gu; // format chars: soft hyphen, zero-width, bi
 
 const ROLE_RANK: Record<Snippet['role'], number> = { total: 0, price: 1, control_label: 2, terms: 3, button_label: 4, policy_link: 5, notice: 6, heading: 7, other: 8 };
 
-type Run = { text: string; vis: Verdict };
+/** `item`: for a run inside a line container, the line item (direct child) it belongs to. */
+type Run = { text: string; vis: Verdict; item?: Element };
 /** `anchor`: the element whose DOM position attributes the snippet to a control (block, link or control). */
 type Cand = { key: [number, number]; role: Snippet['role']; text: string; vis: Verdict; block: Element | null; anchor: Element | null; forced?: boolean };
 type CtlDraft = { el: Element; kind: ControlObs['kind']; label: Cand; state: string; disabled: boolean; group: string | null };
@@ -181,6 +207,42 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   const scroll = scrollOffsets();
 
   // ---- 1. walk rendered text ------------------------------------------------------------
+  // Line containers (SP-1, see header): memoised items, or null when `el` is not one.
+  const lineMemo = new Map<Element, Element[] | null>();
+  const lineItems = (el: Element): Element[] | null => {
+    const hit = lineMemo.get(el);
+    if (hit !== undefined) return hit;
+    let out: Element[] | null = null;
+    const tag = tagName(el).toUpperCase();
+    const cs = style(el);
+    const rowFlex = /^(inline-)?flex$/.test(cs.display) && cs.flexDirection === 'row';
+    if (!LINE_EXCLUDED_TAGS.has(tag) && !LINE_EXCLUDED_ROLES.has((attr(el, 'role') ?? '').toLowerCase()) && anyShadowRoot(el) === null
+      && (rowFlex || /^(inline-)?grid$/.test(cs.display))) {
+      const items: Element[] = [];
+      let ok = true;
+      for (const n of Array.from(childNodesOf(el))) {
+        const nt = nodeType(n);
+        if (nt === Node.TEXT_NODE) { if (normalize(textData(n as Text))) { ok = false; break; } continue; }
+        if (nt !== Node.ELEMENT_NODE) continue;
+        const c = n as Element;
+        if (!isDisplayed(c)) continue; // no box: never read, does not break the line
+        const ct = tagName(c).toUpperCase();
+        if (SKIP_TAGS.has(ct) || LINE_EXCLUDED_TAGS.has(ct) || LINE_ITEM_BLOCKED_TAGS.has(ct) || LINE_EXCLUDED_ROLES.has((attr(c, 'role') ?? '').toLowerCase())
+          || style(c).display === 'contents' || anyShadowRoot(c) !== null || qsaEl(c, LINE_INNER_BLOCKERS).length > 0
+          || qsaEl(c, '*').some((d) => !/^(inline|none)$/.test(style(d).display))) { ok = false; break; }
+        const len = normalize(textContentOf(c) ?? '').length;
+        if (len === 0 || len > LINE_ITEM_MAX_CHARS) { ok = false; break; }
+        items.push(c);
+      }
+      if (ok && items.length >= 2 && items.length <= LINE_MAX_ITEMS) {
+        const r0 = rectOf(items[0] as Element);
+        const sameRow = r0.height > 0 && items.every((c) => { const r = rectOf(c); return r.height > 0 && r.top < r0.bottom && r.bottom > r0.top; });
+        if (sameRow) out = items;
+      }
+    }
+    lineMemo.set(el, out);
+    return out;
+  };
   const blockOf = new Map<Element, Element | null>();
   const nearestBlock = (el: Element): Element | null => {
     const path: Element[] = [];
@@ -189,6 +251,8 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       const hit = blockOf.get(e);
       if (hit !== undefined) { found = hit; break; }
       path.push(e);
+      const up = parentElement(e);
+      if (up && lineItems(up)) { found = up; break; } // an item of a line: the line is the block
       const tag = tagName(e).toUpperCase();
       if (BLOCK_TAGS.has(tag) || BLOCK_ROLES.has((attr(e, 'role') ?? '').toLowerCase()) || BLOCK_DISPLAY.test(style(e).display)) { found = e; break; }
     }
@@ -243,6 +307,8 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       const run: Run = { text: pendingBreak ? ` ${textData(t)}` : textData(t), vis };
       pendingBreak = false;
       const b = nearestBlock(parent);
+      const items = b ? lineItems(b) : null;
+      if (items) for (let x: Element | null = parent; x && x !== b; x = parentElement(x)) if (parentElement(x) === b) { run.item = x; break; }
       if (b) {
         let entry = blocks.get(b);
         if (!entry) { entry = { key: counter, runs: [] }; blocks.set(b, entry); }
@@ -256,13 +322,30 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
 
   // ---- 2. blocks → candidate snippets ---------------------------------------------------
   const cands: Cand[] = [];
-  const pushRuns = (block: Element | null, key: number, runs: Run[]) => {
+  const pushRuns = (block: Element | null, key: number, runs: Run[], firstSub = 0): number => {
+    const items = block ? lineItems(block) : null;
+    if (block && items) {
+      if (runs.some((r) => r.vis !== 'visible')) {
+        // Not merged: each item is its own snippet, exactly as without line grouping.
+        let s = firstSub;
+        for (const it of items) { const rs = runs.filter((r) => r.item === it); if (rs.length > 0) s = pushRuns(it, key, rs, s); }
+        return s;
+      }
+      const parts = items.map((it) => normalize(runs.filter((r) => r.item === it).map((r) => r.text).reduce(joinRun, ''))).filter(Boolean);
+      const line = parts.reduce((a, b) => (a === '' ? b : /[:.!?;,]$/.test(a) ? `${a} ${b}` : `${a}${LINE_SEPARATOR}${b}`), '');
+      let s = firstSub;
+      if (line) {
+        const role = roleOf(block, line);
+        for (const c of chunk(red(line))) cands.push({ key: [key, s++], role, text: c, vis: 'visible', block, anchor: block });
+      }
+      return s;
+    }
     const groups: Run[] = [];
     for (const r of runs) {
       const last = groups[groups.length - 1];
       if (last && last.vis === r.vis) last.text = joinRun(last.text, r.text); else groups.push({ ...r });
     }
-    let sub = 0;
+    let sub = firstSub;
     const whole = normalize(groups.filter((g) => g.vis === 'visible').map((g) => g.text).join(' '));
     for (const g of groups) {
       const text = normalize(g.text);
@@ -271,6 +354,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       const role = roleOf(block, g.vis === 'visible' ? whole : text);
       for (const c of chunk(red(text))) cands.push({ key: [key, sub++], role, text: c, vis: g.vis, block, anchor: block });
     }
+    return sub;
   };
   for (const [el, b] of blocks) pushRuns(el, b.key, b.runs);
   if (orphanRuns.length) pushRuns(null, orphanKey, orphanRuns);

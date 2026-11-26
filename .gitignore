@@ -11,3 +11,4 @@ playwright-report/
 evidence/**/raw/
 .DS_Store
 firebase.web-config.local.json
+.claude/worktrees/
