@@ -142,7 +142,7 @@ function minus(a: Map<string, number>, b: Map<string, number>): string[] {
   for (const [k, n] of a) for (let i = (b.get(k) ?? 0); i < n; i++) out.push(k);
   return out;
 }
-const lower = (s: string): string => s.toLowerCase().replace(/\s+/g, ' ').trim();
+const wordsOf = (t: string): string[] => t.toLowerCase().replace(AMOUNT_RE, ' ').replace(/\b(today|now|due|each|per|month|year|monthly|yearly)\b/g, ' ').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 /**
  * Page texts that changed between `before` and `after` other than the total's own snippets and
@@ -165,21 +165,38 @@ export function unexpectedTextChanges(c: DisarmCandidate, op: DisarmOp, before: 
   const b = multiset(before.snippets.filter((s) => !tb.has(s.evidenceId)).map(key));
   const a = multiset(after.snippets.filter((s) => !ta.has(s.evidenceId)).map(key));
   const removed = minus(b, a), added = minus(a, b);
-  const labelL = lower(c.label);
+  const labelWords = new Set(wordsOf(c.label));
+  /** "<name>[:|—|-] [<add-on amount>] [today|due today|now]" → the name part, or null if not that shape. */
+  const parseLine = (text: string): { name: string[]; amount: boolean } | null => {
+    const amt = singleAmount(text);
+    if (amt === null) return (text.match(AMOUNT_RE) ?? []).length > 0 ? null : { name: wordsOf(text), amount: false };
+    if (amt.minor !== c.amount.minor) return null;
+    const m = /^(.*?)\s*(?:US\$|\$|USD\s?)\d[\d,]*(?:\.\d+)?(?:\s+(?:today|due today|now))?$/i.exec(text.trim());
+    return m ? { name: wordsOf((m[1] ?? '').replace(/\s*[:\u2014\u2013-]\s*$/, '')), amount: true } : null;
+  };
+  const isNameLine = (text: string): boolean => {
+    const l = parseLine(text);
+    return l !== null && l.name.length > 0 && l.name.every((w) => labelWords.has(w)); // e.g. "Priority Support"
+  };
+  const gone = op === 'untick' ? removed : added;
+  const goneSet = multiset(gone);
+  // The snapshot in which the add-on's lines exist (before an untick, after a retick).
+  const withLines = [...(op === 'untick' ? before : after).snippets].sort((p, q) => p.order - q.order);
   const isAddonLine = (k: string): boolean => {
     const [vis, text = ''] = k.split('\u0000');
     if (vis !== 'visible') return false;
-    const t = lower(text);
-    const amt = singleAmount(text);
-    if (amt === null) return t.length >= 3 && labelL.includes(t); // e.g. "Priority Support"
-    if (amt.minor !== c.amount.minor) return false;
-    // "[<part of the label>][:|—|-] <add-on amount> [today|due today|now]", e.g. "Priority Support: $4.99 today".
-    const m = /^(.*?)\s*(?:US\$|\$|USD\s?)\d[\d,]*(?:\.\d+)?(?:\s+(?:today|due today|now))?$/i.exec(text.trim());
-    if (!m) return false;
-    const name = lower((m[1] ?? '').replace(/\s*[:—–-]\s*$/, ''));
-    return name === '' || (name.length >= 3 && labelL.includes(name));
+    const l = parseLine(text);
+    if (l === null) return false;
+    if (l.name.length > 0) return isNameLine(text);
+    if (!l.amount) return true; // filler-only ("today")
+    // R7-b: an amount-only line ("$4.99") counts only if the snippet just before it is a NAME line
+    // of the add-on that went away in the same change ("$4.99" of "Data sharing fee" does not).
+    return withLines.some((sn, i) => {
+      const prev = withLines[i - 1];
+      return key(sn) === k && prev !== undefined && (goneSet.get(key(prev)) ?? 0) > 0 && prev.visibility === 'visible' && isNameLine(prev.text);
+    });
   };
-  const allowedGone = op === 'untick' ? removed : added;
+  const allowedGone = gone;
   const wrongWay = op === 'untick' ? added : removed;
   return [...wrongWay, ...allowedGone.filter((k) => !isAddonLine(k))].map((k) => k.split('\u0000')[1] ?? '');
 }

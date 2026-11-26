@@ -21,6 +21,7 @@ function cap(o: { url?: string; rev?: string; snippets: Sn[]; controls: Partial<
 const STORE: Sn[] = [
   { id: 'label', text: 'Add Priority Support — $4.99/month', ctl: 'ctl_addon', role: 'control_label' },
   { id: 'hint', text: 'Optional. Billed today and every month until removed.', ctl: 'ctl_addon', role: 'terms' },
+  { id: 'linename', text: 'Priority Support' },
   { id: 'line', text: '$4.99 today', role: 'price' },
   { id: 'due', text: 'Due today' },
   { id: 'amt', text: '$4.99', role: 'price' },
@@ -120,7 +121,7 @@ describe('verifyObserved (exact cents)', () => {
   it('the add-on\'s own summary lines may disappear on untick (and only on untick)', () => {
     expect(unexpectedTextChanges(cand, 'untick', store(), afterPage('$0.00'))).toEqual([]);
     // The same line APPEARING on an untick is wrong-way.
-    expect(unexpectedTextChanges(cand, 'untick', afterPage('$0.00'), store())).toEqual(['$4.99 today']);
+    expect(unexpectedTextChanges(cand, 'untick', afterPage('$0.00'), store())).toEqual(['Priority Support', '$4.99 today']);
     expect(unexpectedTextChanges(cand, 'retick', afterPage('$0.00'), store())).toEqual([]);
     // Grouped summary line ("name: amount today") is the add-on's own line; another name or amount is not.
     const withLine = (t: string) => cap({ snippets: [...STORE.filter((s) => s.id !== 'line'), { id: 'line', text: t }], controls: [{}] });
@@ -191,6 +192,14 @@ describe('re-review R2 (panel side)', () => {
     expect(own).toMatchObject({ kind: 'mismatch', why: 'page_changed_more', labelChanged: true, changed: true });
     const outside = verifyObserved(cand, 'untick', res(page(base), { outsideAttributesChanged: true, rowPresentationChanged: false }), store());
     expect(outside).toMatchObject({ kind: 'mismatch', why: 'page_changed_more', labelChanged: false, changed: true });
+  });
+  it('R7-b sharedamt: an amount-only "$4.99" removed from ANOTHER line ("Data sharing fee") is unexpected; with its own name line it is fine', () => {
+    const beforeShared = store({}, [...STORE, { id: 'feename', text: 'Data sharing fee' }, { id: 'feeamt', text: '$4.99' }]);
+    const afterShared = page([STORE[0]!, STORE[1]!, { id: 'feename', text: 'Data sharing fee' }, { id: 'due', text: 'Due today' }, { id: 'amt', text: '$0.00' }]);
+    expect(unexpectedTextChanges(cand, 'untick', beforeShared, afterShared)).toEqual(['$4.99']);
+    expect(verifyObserved(cand, 'untick', res(afterShared), beforeShared)).toMatchObject({ kind: 'mismatch', why: 'page_changed_more' });
+    const beforeOwn = store({}, [STORE[0]!, STORE[1]!, { id: 'n', text: 'Priority Support' }, { id: 'a', text: '$4.99' }, { id: 'due', text: 'Due today' }, { id: 'amt', text: '$4.99' }]);
+    expect(unexpectedTextChanges(cand, 'untick', beforeOwn, page(base))).toEqual([]);
   });
   it('R6 harness: text changed in parts the capture skips → never Verified', () => {
     expect(verifyObserved(cand, 'untick', res(page(base), { hiddenAreasChanged: true }), store())).toMatchObject({ kind: 'mismatch', why: 'page_changed_more' });

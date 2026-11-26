@@ -177,18 +177,25 @@ function readableState(doc: Document, snap: Snapshot | null, onlyHarness: boolea
 
 const AMOUNT_TOKEN_RE = /(?:US\$|\$|USD\s?)\d[\d,]*(?:\.\d+)?/g;
 const LINE_FILLER_RE = /\b(today|now|due|each|per|month|year|monthly|yearly)\b/gi;
+const TOTAL_LABEL_ONLY_RE = /^(due today|total due today|amount due today|total due|you pay today|pay today|today's total|total today)\s*:?$/i;
+const TOTAL_EXACT_NODE_RE = /^(due today|total due today|amount due today|total due|you pay today|pay today|today's total|total today)\s*:?\s*(US\$|\$|USD\s?)\d[\d,]*(\.\d+)?$/i;
+const AMOUNT_ONLY_NODE_RE = /^(US\$|\$|USD\s?)\d[\d,]*(\.\d+)?$/;
 
-type Inventory = { texts: Map<string, number>; elements: Map<string, number>; generated: Map<string, number> };
+type Inventory = { texts: Map<string, number>; seq: string[]; elements: Map<string, number>; generated: Map<string, number> };
 const bump = (m: Map<string, number>, k: string): void => { m.set(k, (m.get(k) ?? 0) + 1); };
 /**
- * Whole-document inventory for the untick-cleanliness verdict: every non-blank text node (coarse
- * visibility + text with amounts masked), every element (tag + sorted attributes, excluding the
- * box's own `checked`), and all generated text. null = over MAX_STATE_ELEMENTS (unknown).
+ * Whole-document inventory for the untick-cleanliness verdict: every non-blank text node in
+ * document order (coarse visibility + text), every element (tag + sorted attributes, excluding
+ * the box's own `checked`), and all non-empty generated text. Amounts are masked ONLY in the one
+ * order-total line ("<total label> <amount>" as one node, or a total-label node followed by an
+ * amount-only node); if there is not exactly one such total, nothing is masked (fail closed).
+ * null = over MAX_STATE_ELEMENTS (unknown).
  */
 function inventory(doc: Document, box: Element): Inventory | null {
   const root = docElement(doc);
   if (!root) return null;
-  const texts = new Map<string, number>(), elements = new Map<string, number>(), generated = new Map<string, number>();
+  const elements = new Map<string, number>(), generated = new Map<string, number>();
+  const items: { vis: string; text: string }[] = [];
   let count = 0;
   const element = (el: Element): boolean => {
     if (++count > MAX_STATE_ELEMENTS) return false;
@@ -216,47 +223,65 @@ function inventory(doc: Document, box: Element): Inventory | null {
         vis = r.width > 0 && r.height > 0 ? 'v' : 'z';
       }
     } catch { vis = 'u'; }
-    bump(texts, `${vis}|${text}`);
+    items.push({ vis, text });
   }
-  return { texts, elements, generated };
+  // The order total: exactly one visible candidate, else none is masked.
+  const totals: number[] = [];
+  items.forEach((it, i) => {
+    if (it.vis !== 'v') return;
+    if (TOTAL_EXACT_NODE_RE.test(it.text)) totals.push(i);
+    else if (AMOUNT_ONLY_NODE_RE.test(it.text) && i > 0 && items[i - 1]?.vis === 'v' && TOTAL_LABEL_ONLY_RE.test(items[i - 1]?.text ?? '')) totals.push(i);
+  });
+  const masked = totals.length === 1 ? totals[0] : -1;
+  const seq = items.map((it, i) => `${it.vis}|${i === masked ? `¤total|${it.text.replace(AMOUNT_TOKEN_RE, '¤')}` : it.text}`);
+  const texts = new Map<string, number>();
+  for (const k of seq) bump(texts, k);
+  return { texts, seq, elements, generated };
 }
 const minusKeys = (a: Map<string, number>, b: Map<string, number>): string[] => {
   const out: string[] = [];
   for (const [k, n] of a) for (let i = b.get(k) ?? 0; i < n; i++) out.push(k);
   return out;
 };
+const wordsOf = (t: string): string[] => t.toLowerCase().replace(AMOUNT_TOKEN_RE, ' ').replace(LINE_FILLER_RE, ' ').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
 /**
  * Untick cleanliness, decided here (the content script is the authority for Undo):
  *  - no element and no generated (::before/::after/::marker) text added anywhere (removals allowed);
- *  - texts compared with amounts masked: nothing may appear; a text may disappear only if it is
- *    visible and is one of the add-on's own line items (its amount, if any, equals the add-on's,
- *    and its remaining words are part of the label, e.g. "Priority Support", "$4.99 today").
+ *  - no text appears, and no amount changes anywhere except in the one order-total line (R7-a);
+ *  - a text may disappear only if it is visible and is one of the add-on's own lines:
+ *      * a NAME line: its amount (if any) equals the label's and its words are a subset of the
+ *        label's words (e.g. "Priority Support");
+ *      * an AMOUNT-ONLY line ("$4.99", "today"-style fillers allowed): only if the text just before
+ *        it is a NAME line removed in the same change (R7-b: "$4.99" of "Data sharing fee" is not);
+ *      * a filler-only text ("today").
  */
 function untickWasClean(before: Inventory, after: Inventory, label: string): boolean {
-  if (minusKeys(after.generated, before.generated).length > 0) return false; // no new generated text
+  if (minusKeys(after.generated, before.generated).length > 0) return false;
   if (minusKeys(after.elements, before.elements).length > 0) return false;
-  const mask = (m: Map<string, number>): Map<string, number> => {
-    const out = new Map<string, number>();
-    for (const [k, n] of m) for (let i = 0; i < n; i++) bump(out, k.replace(AMOUNT_TOKEN_RE, '\u00A4'));
-    return out;
-  };
-  const mb = mask(before.texts), ma = mask(after.texts);
-  if (minusKeys(ma, mb).length > 0) return false; // something appeared (new text, or text revealed)
+  if (minusKeys(after.texts, before.texts).length > 0) return false; // something appeared or an amount changed
+  const removed = new Map<string, number>();
+  for (const k of minusKeys(before.texts, after.texts)) bump(removed, k);
+  if (removed.size === 0) return true;
   const labelAmounts = (label.match(AMOUNT_TOKEN_RE) ?? []).map((x) => x.replace(/\s+/g, ''));
-  const labelL = label.toLowerCase();
-  // Removed texts, with their ORIGINAL amounts (from the unmasked before-inventory).
-  const removedRaw = minusKeys(before.texts, after.texts);
-  const removedMasked = minusKeys(mb, ma);
-  if (removedMasked.length === 0) return true;
-  for (const k of removedMasked) {
-    const [vis, ...rest] = k.split('|');
-    const maskedText = rest.join('|');
-    if (vis !== 'v') return false;
-    const raw = removedRaw.find((r) => r.replace(AMOUNT_TOKEN_RE, '\u00A4') === k);
-    const amounts = raw ? (raw.split('|').slice(1).join('|').match(AMOUNT_TOKEN_RE) ?? []).map((x) => x.replace(/\s+/g, '')) : [];
-    if (amounts.length > 1 || (amounts.length === 1 && !labelAmounts.includes(amounts[0] ?? ''))) return false;
-    const words = maskedText.replace(/\u00A4/g, ' ').replace(LINE_FILLER_RE, ' ').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-    if (words !== '' && (words.length < 3 || !labelL.includes(words))) return false;
+  const labelWords = new Set(wordsOf(label));
+  const textOf = (k: string): string => k.slice(k.indexOf('|') + 1);
+  const amountsOf = (k: string): string[] => (textOf(k).match(AMOUNT_TOKEN_RE) ?? []).map((x) => x.replace(/\s+/g, ''));
+  const amountOk = (k: string): boolean => { const a = amountsOf(k); return a.length === 0 || (a.length === 1 && labelAmounts.includes(a[0] ?? '')); };
+  const isNameLine = (k: string): boolean => {
+    if (!k.startsWith('v|') || !amountOk(k)) return false;
+    const w = wordsOf(textOf(k));
+    return w.length > 0 && w.every((x) => labelWords.has(x));
+  };
+  for (const [k] of removed) {
+    if (!k.startsWith('v|') || !amountOk(k)) return false;
+    const w = wordsOf(textOf(k));
+    if (w.length > 0) { if (!isNameLine(k)) return false; continue; }
+    if (amountsOf(k).length === 0) continue; // filler-only ("today")
+    // Amount-only: some occurrence must directly follow a NAME line removed in the same change.
+    let ok = false;
+    before.seq.forEach((s, i) => { const prev = before.seq[i - 1]; if (s === k && prev !== undefined && removed.has(prev) && isNameLine(prev)) ok = true; });
+    if (!ok) return false;
   }
   return true;
 }
