@@ -5,8 +5,9 @@
  * suggests policy/terms/cancel (+ their pathname, never query/fragment), checkbox/radio/select
  * state + label, the document title/lang and the URL origin+path.
  * What is never read: input/textarea values, contenteditable text, <select> options of
- * sensitive fields, non-rendered nodes (display:none, visibility:hidden, hidden, template…),
- * <script>/<style>/<noscript>, cross-origin frames, arbitrary attributes, cookies, storage.
+ * sensitive fields, non-rendered nodes (display:none, hidden, template…), text whose own computed
+ * visibility is hidden/collapse, <script>/<style>/<noscript>, cross-origin frames, shadow-root
+ * internals (counted in coverage.shadowRootsSkipped), arbitrary attributes, cookies, storage.
  * Attributes consulted (never emitted): href (pathname only), lang, type, autocomplete,
  * name/id (sensitivity classification, radio/select group scope), aria-label(ledby), role,
  * aria-hidden, inert, contenteditable.
@@ -15,10 +16,10 @@
  */
 import { MAX_SNIPPETS, MAX_SNIPPET_CHARS, type ControlObs, type Snippet } from '@sd/domain';
 import {
-  attr, byId, closest, contains, docBody, docElement, docTitle, docURL, hasAttr, iframeContentDocument, inputChecked,
-  inputDisabled, inputLabels, inputType, isContentEditable, isRendered, nodeType, optionText, parentElement, qsaDoc, rectOf,
-  scrollHeight, scrollOffsets, scrollWidth, selectDisabled, selectLabels, selectSelectedOptions, style, tagName,
-  textData, textRect, treeWalker,
+  anyShadowRoot, attr, byId, clientWidth, closest, contains, docBody, docElement, docTitle, docURL, firstLineRect, hasAttr,
+  hasChildren, iframeContentDocument, inputChecked, inputDisabled, inputLabels, inputType, isContentEditable, isDisplayed,
+  isRendered, labelControl, nodeType, optionText, parentElement, qsaDoc, rectOf, scrollHeight, scrollOffsets, scrollWidth,
+  selectDisabled, selectLabels, selectSelectedOptions, style, tagName, textAssignedSlot, textData, textRect, treeWalker,
 } from './dom.js';
 import { VisibilityOracle, type Verdict } from './visibility.js';
 import { addCounts, redact, zeroCounts, type RedactionCounts } from './redact.js';
@@ -49,15 +50,37 @@ const INVISIBLE_CHARS = /\p{Cf}/gu; // format chars: soft hyphen, zero-width, bi
 const ROLE_RANK: Record<Snippet['role'], number> = { total: 0, price: 1, control_label: 2, terms: 3, button_label: 4, policy_link: 5, notice: 6, heading: 7, other: 8 };
 
 type Run = { text: string; vis: Verdict };
-type Cand = { key: [number, number]; role: Snippet['role']; text: string; vis: Verdict; block: Element | null; forced?: boolean };
-type CtlDraft = { kind: ControlObs['kind']; label: Cand; state: string; disabled: boolean; group: string | null };
+/** `anchor`: the element whose DOM position attributes the snippet to a control (block, link or control). */
+type Cand = { key: [number, number]; role: Snippet['role']; text: string; vis: Verdict; block: Element | null; anchor: Element | null; forced?: boolean };
+type CtlDraft = { el: Element; kind: ControlObs['kind']; label: Cand; state: string; disabled: boolean; group: string | null };
+/** Ancestors at which the "exactly one control" attribution walk stops (page-level containers). */
+const ATTRIBUTION_STOP = new Set(['BODY', 'HTML', 'MAIN', 'FORM']);
+const CONTROL_SELECTOR = 'input[type="checkbox" i], input[type="radio" i], select';
 
 export type Snapshot = {
   snippets: Snippet[]; controls: ControlObs[]; revision: string; title: string; language: string; sanitizedUrl: string;
-  coverage: { crossOriginFrames: number; truncated: boolean; excludedSensitiveFields: number };
-  /** Internal diagnostics; NOT part of the CaptureResult contract (see capture-report.md). */
-  redactions: RedactionCounts;
+  coverage: { crossOriginFrames: number; truncated: boolean; excludedSensitiveFields: number; redactions: number; shadowRootsSkipped: number };
+  /** Per-type breakdown (diagnostics; the contract carries the total in coverage.redactions). */
+  redactionsByType: RedactionCounts;
 };
+
+/**
+ * Join two adjacent text runs. Adjacent inline elements (`<span>…72 hours.</span><span>Cancellation…`)
+ * render with visual separation but no whitespace in the DOM; insert one space after sentence
+ * punctuation before a letter so sentences are not glued. Digits are never split ("$9." + "99").
+ */
+function joinRun(a: string, b: string): string {
+  return /[.!?;:]$/.test(a) && /^\p{L}/u.test(b) ? `${a} ${b}` : a + b;
+}
+/** Path → safe display: each segment percent-decoded, then id-like segments masked and PII redacted. */
+function sanitizePath(pathname: string, red: (s: string) => string): string {
+  return pathname.split('/').map((seg) => {
+    let d = seg;
+    try { d = decodeURIComponent(seg); } catch { /* keep raw */ }
+    if (/\d{6,}/.test(d) || (d.length >= 20 && /^[A-Za-z0-9_-]+$/.test(d) && /\d/.test(d) && /[A-Za-z]/.test(d))) return '[id]';
+    return red(d);
+  }).join('/');
+}
 
 const normalize = (s: string): string => s.normalize('NFC').replace(INVISIBLE_CHARS, '').replace(/\s+/g, ' ').trim();
 
@@ -123,6 +146,15 @@ function isSensitiveField(el: Element): boolean {
 export const DEMO_CONTROLS_ATTR = 'data-sd-demo-controls';
 export type SnapshotOptions = { demoStoreOrigins: readonly string[] };
 
+/** True when `node` lies inside the demo-store harness UI that this build excludes on this origin. */
+export function isExcludedDemoNode(doc: Document, node: Node, opts: SnapshotOptions): boolean {
+  let origin: string;
+  try { origin = new URL(docURL(doc)).origin; } catch { return false; }
+  if (!opts.demoStoreOrigins.includes(origin)) return false;
+  const el = nodeType(node) === Node.ELEMENT_NODE ? node as Element : parentElement(node);
+  return el !== null && closest(el, `[${DEMO_CONTROLS_ATTR}]`) !== null;
+}
+
 export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigins: [] }): Snapshot {
   let pageOrigin = '';
   try { pageOrigin = new URL(docURL(doc)).origin; } catch { /* opaque */ }
@@ -135,9 +167,12 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   const red = (s: string): string => { const r = redact(s); redactions = addCounts(redactions, r.counts); return r.text; };
 
   const roots = new Set<Element>([html, body].filter((x): x is HTMLElement => x !== null));
-  const docW = Math.max(html ? scrollWidth(html) : 0, body ? scrollWidth(body) : 0);
+  let docW = Math.max(html ? scrollWidth(html) : 0, body ? scrollWidth(body) : 0);
   const docH = Math.max(html ? scrollHeight(html) : 0, body ? scrollHeight(body) : 0);
-  const oracle = new VisibilityOracle({ left: 0, top: 0, right: docW, bottom: docH }, roots);
+  // overflow-x hidden/clip on the root: content beyond the viewport width is unreachable (review H1).
+  const clipsX = (el: Element | null) => el !== null && /^(hidden|clip)$/.test(style(el).overflowX);
+  if (html && (clipsX(html) || clipsX(body))) docW = Math.min(docW, clientWidth(html));
+  const oracle = new VisibilityOracle(doc, { left: 0, top: 0, right: docW, bottom: docH }, roots);
   const scroll = scrollOffsets();
 
   // ---- 1. walk rendered text ------------------------------------------------------------
@@ -160,6 +195,16 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   const linkOf = new Map<Element, Element | null>();
   let counter = 0;
   let textNodes = 0;
+  let pendingBreak = false;
+  let shadowRootsSkipped = 0;
+  /** A shadow root counts as a coverage gap when it holds its own non-empty text (slots alone do not). */
+  const shadowHasText = (sr: ShadowRoot): boolean => {
+    const w = treeWalker(doc, sr, (n: Node) => {
+      if (nodeType(n) === Node.TEXT_NODE) return normalize(textData(n as Text)) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+      return SKIP_TAGS.has(tagName(n as Element).toUpperCase()) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+    });
+    return w.nextNode() !== null;
+  };
   let orphanKey = -1; const orphanRuns: Run[] = [];
 
   if (body) {
@@ -170,7 +215,13 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       if (SKIP_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
       if (excludeDemo && hasAttr(el, DEMO_CONTROLS_ATTR)) return NodeFilter.FILTER_REJECT;
       if (el instanceof HTMLElement && isContentEditable(el)) return NodeFilter.FILTER_REJECT;
-      if (!isRendered(el)) return style(el).display === 'contents' ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_REJECT;
+      // No box (display:none / content-visibility:hidden): never read. visibility:hidden is NOT a
+      // reason to reject the subtree — a descendant may be visibility:visible (review M3); it is
+      // decided per text node from the text's own computed style.
+      if (!isDisplayed(el)) return style(el).display === 'contents' ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_REJECT;
+      const sr = anyShadowRoot(el);
+      if (sr && hasChildren(sr) && shadowHasText(sr)) shadowRootsSkipped += 1;
+      if (tag === 'BR') pendingBreak = true;
       counter += 1;
       if ((tag === 'A' || tag === 'AREA') && hasAttr(el, 'href')) links.set(el, { key: counter, runs: [] });
       return NodeFilter.FILTER_SKIP;
@@ -181,8 +232,11 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       const t = n as Text;
       const parent = parentElement(t);
       if (!parent) continue;
-      const vis = oracle.verdict(parent, textRect(doc, t), scroll);
-      const run: Run = { text: textData(t), vis };
+      const styleParent = textAssignedSlot(t) ?? parent; // slotted text takes the slot's style
+      if (style(styleParent).visibility !== 'visible') continue; // not rendered: never read
+      const vis = oracle.verdict(styleParent, parent, textRect(doc, t), firstLineRect(doc, t), scroll);
+      const run: Run = { text: pendingBreak ? ` ${textData(t)}` : textData(t), vis };
+      pendingBreak = false;
       const b = nearestBlock(parent);
       if (b) {
         let entry = blocks.get(b);
@@ -201,7 +255,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
     const groups: Run[] = [];
     for (const r of runs) {
       const last = groups[groups.length - 1];
-      if (last && last.vis === r.vis) last.text += r.text; else groups.push({ ...r });
+      if (last && last.vis === r.vis) last.text = joinRun(last.text, r.text); else groups.push({ ...r });
     }
     let sub = 0;
     const whole = normalize(groups.filter((g) => g.vis === 'visible').map((g) => g.text).join(' '));
@@ -210,7 +264,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       if (!text) continue;
       // Role from the visible text of the block (suspicious runs never set a block's role).
       const role = roleOf(block, g.vis === 'visible' ? whole : text);
-      for (const c of chunk(red(text))) cands.push({ key: [key, sub++], role, text: c, vis: g.vis, block });
+      for (const c of chunk(red(text))) cands.push({ key: [key, sub++], role, text: c, vis: g.vis, block, anchor: block });
     }
   };
   for (const [el, b] of blocks) pushRuns(el, b.key, b.runs);
@@ -218,15 +272,15 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
 
   const baseUrl = docURL(doc);
   for (const [a, l] of links) {
-    const visible = normalize(l.runs.filter((r) => r.vis === 'visible').map((r) => r.text).join(''));
+    const visible = normalize(l.runs.filter((r) => r.vis === 'visible').map((r) => r.text).reduce(joinRun, ''));
     if (!visible || !POLICY_LINK_RE.test(visible)) continue;
     let path = '';
     try {
       const u = new URL(attr(a, 'href') ?? '', baseUrl);
-      if (u.protocol === 'http:' || u.protocol === 'https:') path = u.pathname.slice(0, 120);
+      if (u.protocol === 'http:' || u.protocol === 'https:') path = sanitizePath(u.pathname, red).slice(0, 120);
     } catch { /* unparsable href: text only */ }
-    const text = red(normalize(path ? `${visible} (link: ${path})` : visible)).slice(0, MAX_SNIPPET_CHARS);
-    cands.push({ key: [l.key, 0], role: 'policy_link', text, vis: 'visible', block: null });
+    const text = normalize(path ? `${red(visible)} (link: ${path})` : red(visible)).slice(0, MAX_SNIPPET_CHARS);
+    cands.push({ key: [l.key, 0], role: 'policy_link', text, vis: 'visible', block: null, anchor: a });
   }
 
   // ---- 3. controls (state + label; never values) -----------------------------------------
@@ -249,8 +303,9 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   let excludedSensitiveFields = 0;
   for (const el of qsaDoc(doc, 'input, textarea, select, [contenteditable]')) if (isSensitiveField(el)) excludedSensitiveFields += 1;
   let controlKey = 1e9;
-  for (const el of qsaDoc(doc, 'input[type="checkbox" i], input[type="radio" i], select')) {
-    if (isSensitiveField(el) || inDemo(el)) continue;
+  const allControls = qsaDoc(doc, CONTROL_SELECTOR).filter((el) => !inDemo(el));
+  for (const el of allControls) {
+    if (isSensitiveField(el)) continue;
     const isSelect = tagName(el).toUpperCase() === 'SELECT';
     const kind: ControlObs['kind'] = isSelect ? 'select' : (inputType(el as HTMLInputElement).toLowerCase() as 'checkbox' | 'radio');
     const labelEls: Element[] = Array.from((isSelect ? selectLabels(el as HTMLSelectElement) : inputLabels(el as HTMLInputElement)) ?? []);
@@ -261,7 +316,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       const aria = normalize(attr(el, 'aria-label') ?? '');
       if (!aria) continue;
       // Accessible name that is not rendered text: kept, but can never ground a definite fact.
-      label = { key: [controlKey++, 0], role: 'control_label', text: red(aria).slice(0, MAX_SNIPPET_CHARS), vis: 'suspicious', block: null };
+      label = { key: [controlKey++, 0], role: 'control_label', text: red(aria).slice(0, MAX_SNIPPET_CHARS), vis: 'suspicious', block: null, anchor: el };
       cands.push(label);
     }
     if (!isRendered(el) && label.vis !== 'visible') continue;
@@ -273,7 +328,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       state = opt ? red(normalize(optionText(opt))).slice(0, 120) : '';
     } else state = inputChecked(el as HTMLInputElement) ? 'checked' : 'unchecked';
     const disabled = isSelect ? selectDisabled(el as HTMLSelectElement) : inputDisabled(el as HTMLInputElement);
-    drafts.push({ kind, label, state, disabled, group: kind === 'checkbox' ? null : sanitizeGroup(attr(el, 'name')) });
+    drafts.push({ el, kind, label, state, disabled, group: kind === 'checkbox' ? null : sanitizeGroup(attr(el, 'name')) });
   }
 
   // ---- 4. deterministic bounded selection -------------------------------------------------
@@ -297,18 +352,49 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
     selected = cands.filter((c) => keep.has(c));
   }
   const idOf = new Map<Cand, string>();
-  const snippets: Snippet[] = selected.map((c) => {
+  for (const c of selected) {
     const order = Math.min(orderOf(c), 100000);
-    const evidenceId = `ev_${sha256Hex(`${c.role}\u0000${order}\u0000${c.text}`).slice(0, 20)}`;
-    idOf.set(c, evidenceId);
-    return { evidenceId, role: c.role, text: c.text, visibility: c.vis, order };
-  });
+    idOf.set(c, `ev_${sha256Hex(`${c.role}\u0000${order}\u0000${c.text}`).slice(0, 20)}`);
+  }
   const controls: ControlObs[] = [];
+  const controlIdOf = new Map<Element, string>();
   drafts.forEach((d, i) => {
     const labelEvidenceId = idOf.get(d.label);
     if (!labelEvidenceId) { truncated = true; return; }
     const controlId = `ctl_${sha256Hex(`${d.kind}\u0000${i}\u0000${labelEvidenceId}\u0000${d.group ?? ''}`).slice(0, 24)}`;
+    controlIdOf.set(d.el, controlId);
     controls.push({ controlId, kind: d.kind, labelEvidenceId, state: d.state, disabled: d.disabled, group: d.group });
+  });
+
+  // Structural attribution of text to a control (contract Snippet.controlId). Evidence is DOM
+  // position only, never wording: (1) inside a <label> whose control (for= or wrapping) is that
+  // control; (2) the nearest ancestor (below body/main/form) that contains exactly ONE checkout
+  // control of the page. A label for some other/unreported control, or an ancestor with several
+  // controls, yields no attribution.
+  const ownerMemo = new Map<Element, string | null>();
+  const ownerOf = (start: Element | null): string | null => {
+    if (!start) return null;
+    const hit = ownerMemo.get(start);
+    if (hit !== undefined) return hit;
+    let out: string | null = null;
+    const lab = closest(start, 'label');
+    const labelled = lab instanceof HTMLLabelElement ? labelControl(lab) : null;
+    if (lab && labelled) out = controlIdOf.get(labelled) ?? null;
+    else {
+      for (let e: Element | null = start; e && !ATTRIBUTION_STOP.has(tagName(e).toUpperCase()); e = parentElement(e)) {
+        const inside = allControls.filter((c) => contains(e as Element, c));
+        if (inside.length === 1) { out = controlIdOf.get(inside[0] as Element) ?? null; break; }
+        if (inside.length > 1) break;
+      }
+    }
+    ownerMemo.set(start, out);
+    return out;
+  };
+  const snippets: Snippet[] = selected.map((c) => {
+    const s: Snippet = { evidenceId: idOf.get(c) as string, role: c.role, text: c.text, visibility: c.vis, order: Math.min(orderOf(c), 100000) };
+    const owner = ownerOf(c.anchor);
+    if (owner) s.controlId = owner;
+    return s;
   });
 
   // ---- 5. coverage: frames are never traversed --------------------------------------------
@@ -319,19 +405,23 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
     if (r.width < MIN_FRAME_PX || r.height < MIN_FRAME_PX) continue; // tracking pixels are not a coverage gap
     const inner = f instanceof HTMLIFrameElement ? iframeContentDocument(f) : null;
     if (!inner) crossOriginFrames += 1;
-    else if (docBody(inner)?.hasChildNodes()) truncated = true; // same-origin frame content not captured (H scope)
+    else { const b = docBody(inner); if (b && hasChildren(b)) truncated = true; } // same-origin frame content not captured (H scope)
   }
 
   // ---- 6. page metadata, sanitised -------------------------------------------------------
   let sanitizedUrl: string;
   try {
     const u = new URL(baseUrl);
-    sanitizedUrl = (u.protocol === 'http:' || u.protocol === 'https:') ? `${u.origin}${red(u.pathname)}` : u.protocol;
+    sanitizedUrl = (u.protocol === 'http:' || u.protocol === 'https:') ? `${u.origin}${sanitizePath(u.pathname, red)}` : u.protocol;
   } catch { sanitizedUrl = ''; }
   const langRaw = (html ? attr(html, 'lang') : null) ?? '';
   const language = /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(langRaw) ? langRaw.slice(0, 16) : 'und';
   const title = red(normalize(docTitle(doc))).slice(0, 200);
 
   const revision = `sha256:${sha256Hex(canonicalJson({ snippets, controls } as unknown as Json))}`;
-  return { snippets, controls, revision, title, language, sanitizedUrl: sanitizedUrl.slice(0, 300), coverage: { crossOriginFrames, truncated, excludedSensitiveFields }, redactions };
+  const total = redactions.email + redactions.card + redactions.phone + redactions.address + redactions.iban;
+  return {
+    snippets, controls, revision, title, language, sanitizedUrl: sanitizedUrl.slice(0, 300),
+    coverage: { crossOriginFrames, truncated, excludedSensitiveFields, redactions: total, shadowRootsSkipped }, redactionsByType: redactions,
+  };
 }

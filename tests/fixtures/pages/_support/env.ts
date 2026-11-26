@@ -20,6 +20,7 @@ export const SHOP = 'http://shop.sd-fixture.test';
 export const FRAME = 'http://frame.sd-fixture.test';
 const PAGES = resolve('tests/fixtures/pages');
 const DIST = resolve('apps/extension/dist/test');
+const WEB_DIST = resolve('apps/web/dist');
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript' };
 export const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; frame-src http://frame.sd-fixture.test; object-src 'none'; base-uri 'none'";
 
@@ -28,7 +29,17 @@ export async function startFixtureServer(): Promise<FixtureServer> {
   const requests: string[] = [];
   const server: Server = createServer((req, res) => {
     requests.push(`${req.headers.host ?? ''}${req.url ?? ''}`);
-    const path = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname);
+    let path = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname);
+    // /u/<anything>/<file>: serve <file>, so tests can put synthetic PII in the URL path (review M2).
+    if (path.startsWith('/u/')) path = `/${path.split('/').pop() ?? ''}`;
+    // Lane D's built fictional store (apps/web/dist), so capture can be checked on the real demo page.
+    if (path === '/store/' || path.startsWith('/assets/')) {
+      const f = resolve(WEB_DIST, path === '/store/' ? 'store/index.html' : `.${path}`);
+      if (f.startsWith(WEB_DIST + sep) && TYPES[extname(f)] && existsSync(f)) {
+        res.writeHead(200, { 'content-type': TYPES[extname(f)]!, 'content-security-policy': PAGE_CSP, 'cache-control': 'no-store' });
+        res.end(readFileSync(f)); return;
+      }
+    }
     const file = resolve(PAGES, `.${path}`);
     const servable = file.startsWith(PAGES + sep) && !file.includes(`${sep}_support${sep}`) && !file.includes(`${sep}extension-harness${sep}`) && TYPES[extname(file)] && existsSync(file);
     if (!servable) { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found'); return; }
@@ -100,9 +111,9 @@ export async function openFixture(e: Env, path: string, origin: string = SHOP): 
 export type HarnessCapture = { ok: true; result: CaptureResultLike } | { ok: false; code: string; message: string };
 export type CaptureResultLike = {
   type: string; requestId: string; sanitizedUrl: string; revision: string; capturedAt: string; language: string; title: string;
-  snippets: { evidenceId: string; role: string; text: string; visibility: 'visible' | 'suspicious'; order: number }[];
+  snippets: { evidenceId: string; role: string; text: string; visibility: 'visible' | 'suspicious'; order: number; controlId?: string }[];
   controls: { controlId: string; kind: string; labelEvidenceId: string; state: string; disabled: boolean; group: string | null }[];
-  coverage: { crossOriginFrames: number; truncated: boolean; excludedSensitiveFields: number };
+  coverage: { crossOriginFrames: number; truncated: boolean; excludedSensitiveFields: number; redactions?: number; shadowRootsSkipped?: number };
 };
 export type HarnessApi = {
   tabIdFor: (url: string) => Promise<number>;

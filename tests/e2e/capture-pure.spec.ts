@@ -24,7 +24,7 @@ test('canonicalJson sorts keys recursively and is order-independent', () => {
   expect(canonicalJson({ x: 1, y: 2 })).toBe(canonicalJson({ y: 2, x: 1 }));
 });
 
-const cases: [string, string, Partial<Record<'email' | 'card' | 'phone' | 'address', number>>][] = [
+const cases: [string, string, Partial<Record<'email' | 'card' | 'phone' | 'address' | 'iban', number>>][] = [
   ['Receipt to jane.fictional@example.com today', 'Receipt to [email] today', { email: 1 }],
   ['Visa ending in 4242', 'Visa ending in [card]', { card: 1 }],
   ['card ends with ••4242.', 'card ends with [card].', { card: 1 }],
@@ -39,6 +39,16 @@ const cases: [string, string, Partial<Record<'email' | 'card' | 'phone' | 'addre
   ['1600 Fictional Ave Suite 200', '[address]', { address: 1 }],
   ['Springfield, OR 97477', 'Springfield, [address]', { address: 1 }],
   ['London SW1A 1AA', 'London [address]', { address: 1 }],
+  // Independent review H3/M1 (26 Nov): full PAN after a brand word, IBANs, more phone formats, +tag emails.
+  ['Visa 4242 4242 4242 4242', 'Visa [card]', { card: 1 }],
+  ['Mastercard 5555-5555-5555-4444 expires 12/29', 'Mastercard [card] expires 12/29', { card: 1 }],
+  ['card number 4111111111111111 on file', 'card number [card] on file', { card: 1 }],
+  ['Refunds go to DE89 3704 0044 0532 0130 00.', 'Refunds go to [iban].', { iban: 1 }],
+  ['IBAN GB82WEST12345698765432', 'IBAN [iban]', { iban: 1 }],
+  ['Write to jane+promo@example.co.uk', 'Write to [email]', { email: 1 }],
+  ['Support +44 20 7946 0958', 'Support [phone]', { phone: 1 }],
+  ['Tel: (020) 7946 0958', 'Tel: [phone]', { phone: 1 }],
+  ['Mobile 07700 900123', 'Mobile [phone]', { phone: 1 }],
 ];
 for (const [input, expected, counts] of cases) {
   test(`redacts: ${input}`, () => {
@@ -58,9 +68,12 @@ const keep = [
   'Plan ID 12345678 (8 digits)',
   'Call us during business hours',
   '7 Day Trial',
+  'Visa ending soon: offer valid for 12 months',
+  'Contact us within 30 days for a refund',
+  'Plan US 2026 edition',
 ];
 for (const k of keep) test(`does not redact: ${k}`, () => {
   const r = redact(k);
   expect(r.text).toBe(k);
-  expect(r.counts).toEqual({ email: 0, card: 0, phone: 0, address: 0 });
+  expect(r.counts).toEqual({ email: 0, card: 0, phone: 0, address: 0, iban: 0 });
 });

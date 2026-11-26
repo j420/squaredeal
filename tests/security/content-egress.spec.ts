@@ -21,7 +21,7 @@ import { CONTENT_FORBIDDEN } from '../../apps/extension/content.build.mjs';
 
 const CANARY = 'SDCANARY';
 const hostOf = (h: Hit): string => h.sni ?? (/\r\nHost: ([^\r\n:]+)/i.exec(h.bytes.toString('latin1'))?.[1] ?? `raw:${h.first.slice(0, 40)}`);
-const FIXTURE_PATHS = /^shop\.sd-fixture\.test\/(canary-inputs\.html|hidden-injection\.html|mutating-total\.html|honest-trial\.html|fixture\.css|hidden-injection\.css|mutating-total\.js|favicon\.ico)(\?.*)?$/;
+const FIXTURE_PATHS = /^shop\.sd-fixture\.test\/(canary-inputs\.html|hidden-injection\.html|mutating-total\.html|honest-trial\.html|attack-hiding\.html|shadow-content\.html|structure\.html|fixture\.css|hidden-injection\.css|attack-hiding\.css|mutating-total\.js|favicon\.ico)(\?.*)?$/;
 
 let BASELINE_HOSTS = new Set<string>();
 test.beforeAll(async () => {
@@ -43,7 +43,7 @@ const udpCanary = (e: Env) => e.sink.udp.filter((u) => u.bytes.toString('latin1'
 test('capture + live MutationObserver on canary-laden pages: zero sink hits beyond baseline (TCP+UDP), zero extra merchant-origin requests', async () => {
   const e = await launch();
   try {
-    for (const path of ['canary-inputs.html?email=SDCANARY-QUERY', 'hidden-injection.html', 'honest-trial.html']) {
+    for (const path of ['canary-inputs.html?email=SDCANARY-QUERY', 'hidden-injection.html', 'honest-trial.html', 'attack-hiding.html', 'shadow-content.html', 'structure.html']) {
       const { tabId } = await openFixture(e, path);
       const r = await capture(e, tabId);
       expect(JSON.stringify(r)).not.toContain(CANARY);

@@ -184,3 +184,58 @@ What the tests establish:
 - Each debounced recheck after a mutation is a full snapshot. It runs at most once per 300 ms, or 1.5 s under continuous mutation, and only after a user-initiated capture.
 - `sd.revisionChanged` goes through `chrome.runtime.sendMessage`, so any open extension page receives it. The orchestrator filters by tab and frame. The message carries only the revision hash.
 - User-selected text capture (§5.1) and the G2 highlight / Disarm action paths are not implemented in this lane.
+
+---
+
+## Round 2: fixes for the lead's independent review (26 Nov, ~16:30 UTC)
+
+I merged the lead branch (2b79fa8, which adds the contract fields `Snippet.controlId`, `coverage.redactions` and `coverage.shadowRootsSkipped`). I then reproduced every finding in real Chromium with new attack fixtures before fixing it. Each item below names the test that now covers it.
+
+| Item | Fix | Test |
+|---|---|---|
+| **H1** hiding techniques reported as `visible` | `visibility.ts` now **fails closed**, and anything not positively established as perceivable is `suspicious`. It walks the **flattened tree**: `assignedSlot`, then the parent, then the shadow host. That closes the slot bypass for opacity, colour, `aria-hidden`/`inert` and clipping. It flags `filter`, `mask-image`, any `clip-path` and `mix-blend-mode` other than none/normal anywhere in the chain. A background image or gradient means contrast is unknown, so the text is `suspicious`; an unparseable colour is `suspicious` too. Colours are normalised to sRGB through a detached `OffscreenCanvas`, so `oklch()`, `color()` and `color-mix()` are compared rather than skipped. There is now an occlusion check: `elementsFromPoint` at the centre of the first line box. The document's width is clipped to the viewport when the root has `overflow-x: hidden` or `clip`. | `capture-review` H1: 15 techniques, each `suspicious`; the 4 plain paragraphs stay `visible` |
+| **H2** shadow-root text silently missing | Open shadow roots (and closed ones, via `chrome.dom.openOrClosedShadowRoot`) that hold their own text are counted in `coverage.shadowRootsSkipped`. A root that only slots light-DOM text is not counted, because that text is captured. | `capture-review` H2 (`shadowRootsSkipped = 2`, text absent, slotted text visible); `shadowRootsSkipped = 0` asserted on the honest page and the store |
+| **H3** "Visa 4242 4242 4242 4242" leaked 12 digits | Card numbers are redacted first, then masked forms, then "ending in 1234". The last-4 pattern now refuses a group of 4 digits that continues into more digits. | `capture-pure`: 3 new card cases |
+| **M1** IBAN, international phones, +tag emails | Added IBAN redaction (`[iban]`, 15 or more characters, country + check digits) and a number after a contact keyword in any national format. +tag emails were already covered and now have a test. | `capture-pure`: 6 new positive cases and 3 must-not-redact cases |
+| **M2** percent-encoded email in the URL path | Each path segment is `decodeURIComponent`-ed, then redacted. Segments with 6 or more consecutive digits, or long token-like strings, become `[id]`. This applies to `sanitizedUrl` and to policy-link paths. | `capture-review` M2 (`/u/acct/[email]/orders/[id]/…`, link `/help/cancel/[email]/[id]`) |
+| **M3** visible text inside a `visibility:hidden` wrapper was dropped | The walker now rejects a subtree only when it has no box (display / content-visibility). Each text node is decided by its own computed `visibility`. | `capture-review` M3 |
+| **M4** main-thread jank under continuous mutation | At most one snapshot runs per interval. The interval is 1 s, doubles up to 3 s while rechecks find no semantic change, resets on a change, and is never less than 10× the last snapshot's cost. Mutations confined to the excluded demo UI are ignored. | `capture-review` M4: after 7 s of spinner churn there are 0 notices, and a real change is reported in 2779–2782 ms (bound: 4500 ms) |
+| Glued sentences | A space is inserted when one run ends in `.!?;:` and the next starts with a letter (digits are never split, so `$9.` + `99` stays intact). `<br>` counts as a space. | `capture-review` separators |
+| **L4** forbidden constructs | `CONTENT_FORBIDDEN` now also bans `import(`, `new Worker` / `SharedWorker`, `.submit(`, `requestSubmit`, `.click(`, `.dispatchEvent(`, `.focus(`, `scrollTo` and `scrollIntoView`. The build fails if `content.js` contains any of them, and the security spec scans for them. | `content-egress` bundle scan |
+| Contract | `coverage.redactions` (total) and `coverage.shadowRootsSkipped` are filled. **`Snippet.controlId`** is attributed from DOM structure only. Rule 1: the text is inside a `<label>` whose control (`for=` or wrapping) is that control. Rule 2: the nearest ancestor that contains exactly **one** checkout control (radio, checkbox or select) on the page; the walk stops at `body`, `main` and `form`. A label belonging to another or unreported control, or an ancestor holding several controls, gives no attribution. | `capture-review` controlId; `capture-store` |
+
+**Real store check (`tests/e2e/capture-store.spec.ts`).** This captures lane D's built `apps/web/dist/store` with the real extension at 1280 px and 600 px.
+- All checkout text is `visible`. The only `suspicious` snippet is the screen-reader-only legend "Plan", which uses `clip-path: inset(50%)`; that is correct.
+- The demo controls are excluded.
+- Every radio's label and its price have that radio's `controlId`.
+- "Order summary" is not attributed to any control.
+- Observation: the "Extras" heading **is** attributed to the add-on checkbox, because its card contains exactly one control. That is structurally correct, but extraction should use `role` and not treat a heading as a price.
+
+**Fail-closed trade-offs (real sites).** Text over a gradient or image background, inside a `filter`, `clip-path`, `mask` or blend container, or under a "stretched link" overlay or cookie banner will be `suspicious`. In that case the product shows less, rather than trusting text it cannot verify. Remaining limits:
+- Occlusion is only checked for text inside the viewport (the content script never scrolls).
+- Overlays with `pointer-events: none` are invisible to hit-testing.
+- Shadow-root internals are counted, not traversed.
+
+**Commands (after the merge, final code):**
+```
+$ pnpm install --frozen-lockfile                 → Done
+$ npx tsc -p tsconfig.json --noEmit              → (no output)
+$ npx eslint .                                   → (no output)
+$ npx depcruise packages apps --config .dependency-cruiser.cjs
+✔ no dependency violations found (147 modules, 425 dependencies cruised)
+$ pnpm test:unit
+ Test Files  32 passed (32)
+      Tests  495 passed (495)
+$ pnpm build
+[content] …/dist/test/content.js (172141 bytes; demo-store origins: http://shop.sd-fixture.test)
+[content] …/dist/control/content.js (172112 bytes; demo-store origins: none)
+[build] RESULT: release BLOCKED — not a releasable build.   (owner Firebase config, unchanged)
+$ node scripts/verify-release.mjs
+verify:release — test: OK (18 files, tree sha256 84ccc795903b276f…)
+$ npx playwright test --trace off                (all projects)
+[observation] revision notice latency after 7 s of churn: 2782 ms
+185 passed (2.0m)
+```
+After that run I added `capture-store.spec.ts` (2 tests, both passing). The final full run is recorded below.
+
+**Final full run (all committed code, incl. capture-store):** `npx playwright test --trace off` → `187 passed (2.0m)`.
