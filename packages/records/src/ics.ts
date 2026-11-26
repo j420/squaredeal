@@ -11,7 +11,8 @@
  * property allowlist (no METHOD/ATTENDEE/ORGANIZER/ATTACH/URL), deterministic UID, UTC 'Z' times.
  * A reminder is advisory: never proof that anything was cancelled.
  */
-import { Temporal, addDuration, epochSec, instantFromEpochSec, type Instant } from '@sd/domain';
+import { Temporal, epochSec, instantFromEpochSec, type Instant } from '@sd/domain';
+import { resolveTimeRef } from './zone.js';
 import { sha256Hex } from './util.js';
 import type { ReceiptRecord } from './receipt.js';
 
@@ -25,6 +26,8 @@ export type ReminderInput = {
   inclusivity: 'before' | 'at_or_before' | null;
   effectiveOn: 'request' | 'completion' | null;
   processing: { maxSec: string; maxClosed: boolean } | null;
+  /** Set when the cutoff is the earliest over all possible merchant zones (zone not evidenced). */
+  cutoffNote: string | null;
   /** Configurable safety buffer before the latest safe request, seconds. */
   bufferSec: string;
   /** Creation time (explicit clock); also the "now" below which a reminder is pointless. */
@@ -36,7 +39,7 @@ export type ReminderTime = { ok: true; at: Instant; assumptions: string[] } | { 
 export function computeReminder(r: ReminderInput): ReminderTime {
   if (r.cutoff === null) return { ok: false, reason: 'cutoff_unknown' };
   if (!/^(0|[1-9]\d{0,12})$/.test(r.bufferSec)) return { ok: false, reason: 'invalid_buffer' };
-  const assumptions: string[] = [];
+  const assumptions: string[] = r.cutoffNote === null ? [] : [r.cutoffNote];
   let dmax = 0n;
   if (r.effectiveOn !== 'request') {
     if (r.processing === null) return { ok: false, reason: 'processing_unknown' };
@@ -56,9 +59,13 @@ export function reminderInputFromReceipt(rec: ReceiptRecord, opts: { bufferSec: 
   const c = rec.cancellation;
   const det = <T>(f: { kind: string; value?: T }): T | null => (f.kind === 'observed' || f.kind === 'derived' ? (f.value as T) : null);
   const cut = det(c.cutoff);
-  const cutoff = cut === null ? null : cut.kind === 'absolute' ? cut.at : addDuration(rec.purchaseAt, cut.offset, rec.decision.zone);
+  // Review H-1: a relative calendar cutoff without an evidenced merchant zone may fall up to ~26 h
+  // earlier than in the default zone. Use the earliest instant over every possible zone: never late.
+  const b = cut === null ? null : resolveTimeRef(cut, rec.purchaseAt, rec.decision.zone, rec.decision.zoneEvidenced);
+  const cutoff = b === null ? null : b.earliest;
+  const cutoffNote = b !== null && !b.exact ? 'merchant time zone not evidenced: used the earliest possible cutoff over all time zones' : null;
   return {
-    receiptId: rec.receiptId, kind: 'cancel_reminder', merchantLabel: rec.merchantLabel, cutoff,
+    receiptId: rec.receiptId, kind: 'cancel_reminder', merchantLabel: rec.merchantLabel, cutoff, cutoffNote,
     inclusivity: det(c.inclusivity), effectiveOn: det(c.effectiveOn), processing: det(c.processing),
     bufferSec: opts.bufferSec, dtstamp: opts.dtstamp,
   };

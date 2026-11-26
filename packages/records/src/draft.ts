@@ -29,14 +29,26 @@ function formatTimePoint(t: TimePoint): string | null {
 }
 const quoteText = (q: string): string => sanitizeLabel(q, 300);
 
-export type DraftFacts = { strings: string[] };
+/**
+ * `strings`: grounding facts (formatted amounts/dates, original quotes) — may ground digits.
+ * `labels`: user/merchant display labels — untrusted; never ground anything (review M-3).
+ */
+export type DraftFacts = { strings: string[]; labels: string[] };
 export type RequestDraft = { text: string; facts: DraftFacts; kind: Reconciliation['modelConsistency'] };
 
 export const BANNED_DRAFT_WORDS = /\b(fraud\w*|scam\w*|illegal\w*|unlawful\w*|violat\w*|laws?|legal\w*|statut\w*|chargeback\w*|disputes?|lawsuit|sue|demand\w*|guarantee\w*|safe|verified|wrongdoing|stole\w*|theft|deceptive|must refund)\b/i;
 
+/** A label is usable in a draft only if it carries no digits, links/addresses or banned wording. */
+export function labelUsable(label: string): boolean {
+  return label.length > 0 && !/\d/.test(label) && !/https?:|www\.|@/.test(label) && !BANNED_DRAFT_WORDS.test(label);
+}
+
 export function checkDraftGrounded(text: string, facts: DraftFacts): { ok: true } | { ok: false; reason: string } {
+  for (const l of facts.labels) if (!labelUsable(l)) return { ok: false, reason: 'unusable label' };
   let rest = text;
-  for (const f of [...facts.strings].sort((a, b) => b.length - a.length)) if (f.length > 0) rest = rest.split(f).join(' ');
+  // Labels are blanked (they ground nothing); then grounding facts of ≥3 characters are removed.
+  for (const l of [...facts.labels].sort((a, b) => b.length - a.length)) if (l.length > 0) rest = rest.split(l).join(' ');
+  for (const f of [...facts.strings].sort((a, b) => b.length - a.length)) if (f.length >= 3) rest = rest.split(f).join(' ');
   if (/\d/.test(rest)) return { ok: false, reason: 'ungrounded number or date' };
   const banned = BANNED_DRAFT_WORDS.exec(rest);
   if (banned) return { ok: false, reason: `banned wording: ${banned[0]}` };
@@ -50,8 +62,10 @@ export class DraftGroundingError extends Error {
 
 export function buildRequestDraft(receipt: ReceiptRecord, rec: { observed: ObservedCharge; result: Reconciliation }): RequestDraft {
   const zone = receipt.decision.zone;
-  const merchant = sanitizeLabel(receipt.merchantLabel, 60) || 'the merchant';
-  const plan = sanitizeLabel(receipt.planLabel, 60) || 'plan';
+  // Review M-3: untrusted labels with digits, links or banned wording fall back to neutral wording.
+  const m = sanitizeLabel(receipt.merchantLabel, 60), pl = sanitizeLabel(receipt.planLabel, 60);
+  const merchant = labelUsable(m) ? m : 'the merchant';
+  const plan = labelUsable(pl) ? pl : 'plan';
   const purchased = formatDay(receipt.purchaseAt, zone);
   const amount = rec.observed.amount ? formatMoney(rec.observed.amount) : null;
   const when = rec.observed.at ? formatTimePoint(rec.observed.at) : null;
@@ -76,7 +90,7 @@ export function buildRequestDraft(receipt: ReceiptRecord, rec: { observed: Obser
   }
   lines.push('', 'Thank you.');
   const text = lines.join('\n');
-  const facts: DraftFacts = { strings: [merchant, plan, purchased, ...(amount ? [amount] : []), ...(when ? [when] : []), ...quotes] };
+  const facts: DraftFacts = { strings: [purchased, ...(amount ? [amount] : []), ...(when ? [when] : []), ...quotes], labels: [merchant, plan] };
   const g = checkDraftGrounded(text, facts);
   if (!g.ok) throw new DraftGroundingError(g.reason);
   return { text, facts, kind: rec.result.modelConsistency };

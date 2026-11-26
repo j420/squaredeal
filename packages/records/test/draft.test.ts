@@ -75,6 +75,20 @@ describe('F37/F20 local request draft', () => {
     expect(d.text.split('\n').some((l) => l.startsWith('PS:'))).toBe(false);
   });
 
+  it('review M-3: untrusted labels cannot smuggle amounts, dates or legal wording, and never ground digits', () => {
+    const r = receiptFor('intro');
+    const c = charge(1499, '2027-02-26T15:00:00Z', 'plus_monthly');
+    const evil = { ...r, planLabel: 'Plus 2027 - you owe me 500 USD by law', merchantLabel: 'Shop www.x.test' };
+    const d = buildRequestDraft(evil, { observed: c, result: reconcile(c, evil) });
+    expect(d.text).not.toMatch(/500|owe|law|www/);
+    expect(d.text).toContain('my plan with the merchant');
+    // a one-character label can no longer ground every digit
+    const g = checkDraftGrounded('Hello 1 2 3', { strings: [], labels: ['1'] });
+    expect(g.ok).toBe(false);
+    expect(checkDraftGrounded('Pay 12 now', { strings: ['12'], labels: ['Shop'] })).toEqual({ ok: false, reason: 'ungrounded number or date' });
+    expect(checkDraftGrounded('Shop Plus', { strings: [], labels: ['Shop Plus'] })).toEqual({ ok: true });
+  });
+
   it('approval is bound to the exact text: any edit requires re-approval', async () => {
     const { d } = draftFor('intro', charge(1499, '2027-02-26T15:00:00Z', 'plus_monthly'));
     const a = await approveDraft(d.text);

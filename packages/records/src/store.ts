@@ -8,13 +8,15 @@
  *
  * Integrity: per-receipt hash chain. Event i stores {seq:i, prevDigest}; digest_i = SHA-256 of its
  * exact stored plaintext; the encrypted head record stores the last seq + digest, the receipt
- * record digest and the evidence digests. Loading verifies all of it, so truncation, dropping,
- * reordering, substitution across ids/stores and partial rollback are detected.
+ * record digest and the evidence digests. Loading verifies all of it, so dropping, reordering or
+ * inserting events, an event set that disagrees with its head (truncation or a stale head), and
+ * moving records across ids, stores or receipts are detected.
  *
  * Honest threat model (ADR-008): this protects against casual disk inspection, corruption and
  * record substitution. It does NOT protect against an attacker who can run code in the extension
- * origin or read the live profile (the key is usable there by design), and a *whole-database*
- * rollback to an earlier self-consistent copy is not detectable without an external anchor.
+ * origin or read the live profile (the key is usable there by design). A *coordinated* rollback —
+ * restoring an older head together with its matching older events for one receipt, or the whole
+ * database to an earlier copy — is self-consistent and NOT detectable without an external anchor.
  */
 import { openDB, deleteDB, type IDBPDatabase } from 'idb';
 import { EvidenceSchema, ReceiptEventSchema, type Evidence, type ReceiptEvent } from '@sd/domain';
@@ -87,7 +89,13 @@ function dedupe(existing: readonly ReceiptEvent[], e: ReceiptEvent): 'duplicate'
 
 class EncryptedRecordStore implements RecordStore {
   readonly persistence = 'encrypted' as const;
-  constructor(private db: IDBPDatabase, private key: CryptoKey, readonly mode: 'real' | 'demo', private readonly name: DbName, private readonly migrations: DataMigrations) {}
+  /** Appends from this instance run one at a time (review L-2); other instances are handled by retry. */
+  private appendQueue: Promise<unknown> = Promise.resolve();
+  constructor(private db: IDBPDatabase, private key: CryptoKey, readonly mode: 'real' | 'demo', private readonly name: DbName,
+    private readonly migrations: DataMigrations, private readonly state: ConnState, private readonly deleteTimeoutMs: number) {}
+
+  /** Closed by close()/deleteAll(), or by another context deleting/upgrading the database (review M-4). */
+  private live(): void { if (this.state.closed) throw new RecordsError('store_closed', 'this store was closed; reopen it'); }
 
   private async decode(store: DataStoreName, id: string, raw: unknown, current: number): Promise<{ text: string; body: unknown }> {
     const text = await openEnvelope(this.key, store, id, raw);
@@ -106,6 +114,7 @@ class EncryptedRecordStore implements RecordStore {
   private payload(body: unknown, dv: number = RECEIPT_DATA_VERSION): string { return JSON.stringify({ dv, body }); }
 
   async saveReceipt(r: ReceiptRecord, evidence: Evidence[] = []): Promise<void> {
+    this.live();
     const receipt = checkReceipt(r);
     const evs = checkEvidence(evidence);
     const id = receipt.receiptId;
@@ -145,6 +154,7 @@ class EncryptedRecordStore implements RecordStore {
 
   /** Full verified load: head, receipt digest, contiguous hash chain, evidence digests. */
   async loadReceipt(receiptId: string): Promise<LoadedReceipt> {
+    this.live();
     const id = ReceiptIdSchema.parse(receiptId);
     const { head } = await this.readHead(id);
     const rRaw = await this.db.get('receipts', id);
@@ -187,9 +197,17 @@ class EncryptedRecordStore implements RecordStore {
     return { receipt, events, evidence };
   }
 
-  async appendEvent(input: ReceiptEvent): Promise<'appended' | 'duplicate'> {
+  appendEvent(input: ReceiptEvent): Promise<'appended' | 'duplicate'> {
+    const run = this.appendQueue.then(() => this.appendOnce(input));
+    this.appendQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async appendOnce(input: ReceiptEvent): Promise<'appended' | 'duplicate'> {
+    this.live();
     const e = checkEvent(input, this.mode);
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (attempt > 0) await new Promise((ok) => setTimeout(ok, 5 + Math.floor(Math.random() * 20 * attempt))); // jittered backoff vs other instances
       const loaded = await this.loadReceipt(e.receiptId); // verify before extending the chain
       if (dedupe(loaded.events, e) === 'duplicate') return 'duplicate';
       const { raw: headRaw, head } = await this.readHead(e.receiptId);
@@ -214,10 +232,12 @@ class EncryptedRecordStore implements RecordStore {
   }
 
   async listReceiptIds(): Promise<string[]> {
+    this.live();
     return (await this.db.getAllKeys('heads')).map(String).sort();
   }
 
   async deleteReceipt(receiptId: string): Promise<void> {
+    this.live();
     const id = ReceiptIdSchema.parse(receiptId);
     const tx = this.db.transaction(['receipts', 'heads', 'events', 'evidence'], 'readwrite');
     await tx.objectStore('receipts').delete(id);
@@ -231,22 +251,30 @@ class EncryptedRecordStore implements RecordStore {
     if (left !== undefined) throw new RecordsError('write_failed', 'deletion could not be verified');
   }
 
-  /** Crypto-erase: clear every store including the key, then delete the database. */
+  /**
+   * Crypto-erase: clear every store including the key, then delete the database. Other open stores
+   * of this database close themselves on request; a view that does not (e.g. a stale tab with an
+   * old build) makes deletion fail with a typed error after a timeout instead of hanging (review M-4).
+   * The data and key are already cleared at that point.
+   */
   async deleteAll(): Promise<void> {
+    this.live();
     const all = ['keyRecords', 'receipts', 'heads', 'events', 'evidence'] as const;
     const tx = this.db.transaction([...all], 'readwrite');
     await Promise.all(all.map((s) => tx.objectStore(s).clear()));
     await tx.done;
+    this.state.closed = true;
     this.db.close();
-    await deleteDB(this.name);
+    await deleteDatabase(this.name, this.deleteTimeoutMs);
   }
 
   async exportReceipt(receiptId: string): Promise<ReceiptExport> {
+    this.live();
     const l = await this.loadReceipt(receiptId);
     return { format: 'square-deal-receipt-export', formatVersion: 1, unencrypted: true, warning: EXPORT_WARNING, ...l };
   }
 
-  close(): void { this.db.close(); }
+  close(): void { this.state.closed = true; this.db.close(); }
 }
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -255,15 +283,30 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return true;
 }
 
-export type OpenOptions = { db: DbName; migrations?: DataMigrations };
+type ConnState = { closed: boolean };
+
+/** Delete a database; resolves when deleted, rejects with a typed error if another view blocks it. */
+async function deleteDatabase(name: DbName, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const blocked = new Promise<never>((_, ko) => { timer = setTimeout(() => ko(new RecordsError('delete_blocked', 'delete blocked by another open view of this database; data and key were cleared')), timeoutMs); });
+  try {
+    await Promise.race([deleteDB(name), blocked]);
+  } finally { clearTimeout(timer); }
+}
+
+export type OpenOptions = { db: DbName; migrations?: DataMigrations; /** deleteAll/resetDemo blocked-view timeout, ms (default 5000). */ deleteTimeoutMs?: number };
 
 /** Open (creating if needed) an encrypted store. Throws RecordsError; never degrades to plaintext. */
 export async function openEncryptedStore(opts: OpenOptions): Promise<RecordStore> {
   if (typeof globalThis.crypto?.subtle === 'undefined' || typeof CryptoKey === 'undefined') throw new RecordsError('crypto_unavailable', 'WebCrypto unavailable');
   if (typeof indexedDB === 'undefined') throw new RecordsError('idb_unavailable', 'IndexedDB unavailable');
   let db: IDBPDatabase;
+  const state: ConnState = { closed: false };
   try {
     db = await openDB(opts.db, DB_VERSION, {
+      // Another context wants to delete/upgrade this database: close and refuse further use.
+      blocking() { state.closed = true; db.close(); },
+      terminated() { state.closed = true; },
       // Structural migrations only (ADR-008); data migrations run lazily on read.
       upgrade(d, oldVersion) {
         if (oldVersion < 1) {
@@ -286,7 +329,7 @@ export async function openEncryptedStore(opts: OpenOptions): Promise<RecordStore
       rec = await db.get('keyRecords', KEY_ID) as { id: string; key: unknown } | undefined;
     }
     if (!rec || !isUsableKey(rec.key)) throw new RecordsError('key_unavailable', 'stored key missing or not a non-extractable AES-GCM-256 CryptoKey');
-    return new EncryptedRecordStore(db, rec.key, opts.db === 'sd-private' ? 'real' : 'demo', opts.db, opts.migrations ?? {});
+    return new EncryptedRecordStore(db, rec.key, opts.db === 'sd-private' ? 'real' : 'demo', opts.db, opts.migrations ?? {}, state, opts.deleteTimeoutMs ?? 5000);
   } catch (e) {
     db.close();
     if (e instanceof RecordsError) throw e;
@@ -295,8 +338,8 @@ export async function openEncryptedStore(opts: OpenOptions): Promise<RecordStore
 }
 
 /** Wipe the synthetic demo database (demo reset). */
-export async function resetDemo(): Promise<void> {
-  await deleteDB('sd-demo');
+export async function resetDemo(timeoutMs = 5000): Promise<void> {
+  await deleteDatabase('sd-demo', timeoutMs);
 }
 
 /**
