@@ -3,6 +3,10 @@
  * gathers plain facts from the live page and this module decides whether the ONE allowed change
  * may happen. Unit-tested in apps/extension/test/disarm-guard.test.ts. Wording rules are shared
  * with the panel preview (@sd/domain classifyOptional / isDemoStorePage).
+ *
+ * The "optional" decision is a fail-closed HEURISTIC over rendered text, generated content and a
+ * few attributes — not proof. It gates one fictional demo-store control in H only; the /store/
+ * path rule is defence in depth (a same-origin page can rewrite its path), the origin is the boundary.
  */
 import { ACTION_TOKEN_TTL_MS, EXPECTED_FOR, isDemoStorePage, type DisarmRefusal, type DisarmRequest, type OptionalVerdict } from '@sd/domain';
 
@@ -58,8 +62,11 @@ export type DisarmFacts = {
   remembered: RememberedIdentity | null;
   /** The control with request.controlId in a fresh snapshot, or null. */
   target: TargetFacts | null;
-  /** This document's Square Deal unticked this very element earlier (required for retick). */
-  untickedByUs: boolean;
+  /**
+   * Label digest of this very element at the moment this document's Square Deal unticked it, or
+   * null if it never did (required for retick: Undo restores only the box the user approved).
+   */
+  untickedLabelDigest: string | null;
 };
 
 /** First failing check, in a fixed order; null = the change may be performed. */
@@ -79,7 +86,9 @@ export function evaluateDisarm(req: DisarmRequest, f: DisarmFacts): DisarmRefusa
   if (req.op === 'retick') {
     // Undo restores what Square Deal itself changed; the page may since call the box "required",
     // so wording checks are skipped — identity, revision and state checks above still apply.
-    return f.untickedByUs ? null : 'not_undoable';
+    if (f.untickedLabelDigest === null) return 'not_undoable';
+    // The page relabelled the box after our untick (e.g. into a consent box): never re-tick it.
+    return f.untickedLabelDigest === t.labelDigest ? null : 'identity_mismatch';
   }
   if (t.required || t.wording === 'mandatory') return 'mandatory_control';
   if (t.generatedContent !== 'none') return 'unverifiable_label';

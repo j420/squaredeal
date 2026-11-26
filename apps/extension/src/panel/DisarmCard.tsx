@@ -26,6 +26,8 @@ export type DisarmApi = {
   readonly orchestrator: ActionOrchestrator;
   /** The tab the shown capture was read from, or null. */
   capturedTab(): number | null;
+  /** RAW URL of that tab (not percent-decoded), or null. The offer is decided on it like content.js does. */
+  tabUrl(tabId: number): Promise<string | null>;
 };
 
 type Prepared = { tabId: number; documentId: string | null };
@@ -44,9 +46,20 @@ export const NO_CHANGE_COPY = 'Page didn’t change as expected; nothing else to
 
 export function DisarmCard({ capture, currentRevision, api }: { capture: CaptureResult; currentRevision: string | null; api: DisarmApi }): ReactNode {
   const [view, setView] = useState<View>({ kind: 'idle' });
+  /** undefined = still looking up the tab's raw URL. */
+  const [rawUrl, setRawUrl] = useState<string | null | undefined>(undefined);
   // A NEW check of the page (new capture) starts over; staleness notices keep the shown outcome.
-  useEffect(() => { setView({ kind: 'idle' }); }, [capture.requestId, capture.revision]);
-  const plan = planDisarm(capture, api.demoOrigins);
+  useEffect(() => {
+    setView({ kind: 'idle' });
+    setRawUrl(undefined);
+    const tab = api.capturedTab();
+    let live = true;
+    if (tab === null) setRawUrl(null);
+    else void api.tabUrl(tab).then((u) => { if (live) setRawUrl(u); }, () => { if (live) setRawUrl(null); });
+    return () => { live = false; };
+  }, [capture.requestId, capture.revision, api]);
+  if (rawUrl === undefined) return null;
+  const plan = planDisarm(capture, api.demoOrigins, rawUrl);
 
   if (plan.kind === 'none' && view.kind === 'idle') return null;
 
@@ -79,10 +92,14 @@ export function DisarmCard({ capture, currentRevision, api }: { capture: Capture
           ? { cand: { ...cand, controlId: afterControlId, revision: after.revision, totalAfter: observed ?? cand.totalAfter }, base: after }
           : null;
       if (check.kind === 'verified') {
-        setView({ kind: 'verified', op: v.op, label: cand.label, observed: check.observedTotal, undo: undoFrom(check.afterControlId, check.after, check.observedTotal) });
+        // The label shown is what the page shows NOW for that control.
+        const label = check.afterLabel;
+        const undo = undoFrom(check.afterControlId, check.after, check.observedTotal);
+        setView({ kind: 'verified', op: v.op, label, observed: check.observedTotal, undo: undo ? { ...undo, cand: { ...undo.cand, label } } : null });
       } else {
+        // No Undo if the page relabelled the control: re-ticking could tick something the user never saw.
         setView({ kind: 'failed', op: v.op, why: check.why, modeledTo: modeled(cand, v.op).to, observed: check.observedTotal, unexpected: check.unexpected,
-          undo: check.changed ? undoFrom(check.afterControlId, check.after, check.observedTotal) : null });
+          undo: check.changed && !check.labelChanged ? undoFrom(check.afterControlId, check.after, check.observedTotal) : null });
       }
     }, () => setView({ kind: 'unknown', op: v.op }));
   };
@@ -101,7 +118,9 @@ export function DisarmCard({ capture, currentRevision, api }: { capture: Capture
         </>
       ) : null}
       {plan.kind === 'unsupported' && view.kind === 'idle' ? (
-        <p className="sd-muted">{plan.reason === 'several_addons' ? 'More than one optional box is ticked; Square Deal supports one at a time and won’t guess.' : 'Square Deal couldn’t read one clear total and add-on price, so it won’t offer to change anything.'}</p>
+        <p className="sd-muted">{plan.reason === 'several_addons' ? 'More than one optional box is ticked; Square Deal supports one at a time and won’t guess.'
+          : plan.reason === 'page_incomplete' ? 'Square Deal can’t see this whole page, so it won’t offer to change anything.'
+          : 'Square Deal couldn’t read one clear total and add-on price, so it won’t offer to change anything.'}</p>
       ) : null}
       {plan.kind === 'candidate' && view.kind === 'idle' ? (
         <>
@@ -114,7 +133,7 @@ export function DisarmCard({ capture, currentRevision, api }: { capture: Capture
       {view.kind === 'working' ? <p role="status">Changing one box on the page…</p> : null}
       {view.kind === 'verified' ? (
         <div role="status" className="sd-disarm__result">
-          <p><strong>Verified on the page:</strong> “{view.label}” is now {view.op === 'untick' ? 'unticked' : 'ticked'} and the page total shows {fmt(view.observed)}, as modeled.</p>
+          <p><strong>Verified in the page text Square Deal can read:</strong> “{view.label}” is now {view.op === 'untick' ? 'unticked' : 'ticked'} and the page total shows {fmt(view.observed)}, as modeled.</p>
           <p className="sd-muted">Square Deal changed only this box. It did not press Buy or submit anything. This is what the page shows, not a confirmation from the merchant.</p>
           {undoButton(view.undo)}
         </div>

@@ -118,7 +118,16 @@ test('ESLint: page-acting constructs are banned in src/content/** except content
   };
   const other = lint('apps/extension/src/content/__probe__.ts');
   for (let line = 1; line <= 7; line++) expect(other.has(line), `ban fires on probe line ${line}`).toBe(true);
-  // The single audited write path may use the extraction/apply/setter pattern.
+  // No whole-file exemption: the same constructs are flagged in action.ts too…
   const action = lint('apps/extension/src/content/action.ts');
-  for (const line of [1, 2, 3]) expect(action.has(line), `allowed in action.ts: line ${line}`).toBe(false);
+  for (let line = 1; line <= 7; line++) expect(action.has(line), `ban fires in action.ts on probe line ${line}`).toBe(true);
+  // …and the real action.ts gets past lint ONLY through five inline, justified disables, each
+  // directly above one of the F32 write-site lines.
+  const src = readFileSync('apps/extension/src/content/action.ts', 'utf8').split('\n');
+  const disables = src.map((l, i) => [l, src[i + 1] ?? ''] as const).filter(([l]) => /eslint-disable/.test(l));
+  expect(disables).toHaveLength(5);
+  for (const [l, next] of disables) {
+    expect(l).toMatch(/eslint-disable-next-line no-restricted-(properties|syntax) -- .*F32/);
+    expect(next).toMatch(/getOwnPropertyDescriptor\(HTMLInputElement\.prototype, 'checked'\)\?\.set|EventTarget\.prototype\.dispatchEvent|Reflect\.apply\((checkedSetter|eventDispatch), el, /);
+  }
 });

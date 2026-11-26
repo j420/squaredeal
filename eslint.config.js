@@ -118,18 +118,13 @@ export default tseslint.config(
     },
   },
   {
-    // Content scripts additionally cannot navigate or open tabs, and (except F32's action.ts) cannot act on the page.
+    // Content scripts additionally cannot navigate or open tabs, and cannot act on the page. The only
+    // exception is F32's single write site in content/action.ts, via inline, justified eslint-disable lines.
     files: ['apps/extension/src/content/**/*.ts'],
-    ignores: ['apps/extension/src/content/action.ts'],
     rules: {
       'no-restricted-properties': ['error', ...CONTENT_PROPS, ...PAGE_ACTING_PROPS],
       'no-restricted-syntax': ['error', ...EXTENSION_SYNTAX, ...PAGE_ACTING_SYNTAX],
     },
-  },
-  {
-    // F32: the one audited page write (prototype setter + input/change dispatch). Navigation/egress bans still apply.
-    files: ['apps/extension/src/content/action.ts'],
-    rules: { 'no-restricted-properties': ['error', ...CONTENT_PROPS] },
   },
   {
     // Tests may assert presence with non-null assertions; production code may not.

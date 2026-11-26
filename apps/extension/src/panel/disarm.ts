@@ -21,6 +21,9 @@ import {
 const AMOUNT_RE = /(?:US\$|\$|USD\s?)\d[\d,]*(?:\.\d+)?/g;
 const TOTAL_LABEL_RE = /^(due today|total due today|amount due today|total due|you pay today|pay today|today's total|total today)\b/i;
 const AMOUNT_ONLY_RE = /^\s*(US\$|\$|USD\s?)\d[\d,]*(\.\d+)?\s*$/;
+/** A whole-snippet total: exactly "<total label>[:] <amount>", nothing else (e.g. "Due today: $4.99"). */
+const TOTAL_EXACT_RE = /^(due today|total due today|amount due today|total due|you pay today|pay today|today's total|total today)\s*:?\s*(US\$|\$|USD\s?)\d[\d,]*(\.\d+)?$/i;
+const maskAmounts = (t: string): string => t.replace(AMOUNT_RE, '\u00A4');
 
 /** Exactly one USD amount in `text`, else null. */
 export function singleAmount(text: string): Money | null {
@@ -36,7 +39,12 @@ export function dueTodayTotal(c: CaptureResult): { amount: Money; evidenceIds: s
   vis.forEach((s, i) => {
     if (!TOTAL_LABEL_RE.test(s.text)) return;
     const own = singleAmount(s.text);
-    if (own) { found.push({ amount: own, evidenceIds: [s.evidenceId] }); return; }
+    if (own) {
+      // Only an exact "<label> <amount>" line is a total; "Due today $5.00 — order placed" is not.
+      if (TOTAL_EXACT_RE.test(s.text.trim())) found.push({ amount: own, evidenceIds: [s.evidenceId] });
+      else found.push({ amount: own, evidenceIds: [] }); // counts as a (disqualifying) competing total
+      return;
+    }
     if ((s.text.match(AMOUNT_RE) ?? []).length > 0) return; // several amounts: ambiguous
     const next = vis[i + 1];
     if (next && next.order === s.order + 1 && AMOUNT_ONLY_RE.test(next.text)) {
@@ -44,7 +52,8 @@ export function dueTodayTotal(c: CaptureResult): { amount: Money; evidenceIds: s
       if (a) found.push({ amount: a, evidenceIds: [s.evidenceId, next.evidenceId] });
     }
   });
-  return found.length === 1 ? found[0] ?? null : null;
+  const one = found.length === 1 ? found[0] ?? null : null;
+  return one && one.evidenceIds.length > 0 ? one : null;
 }
 
 export type DisarmCandidate = {
@@ -53,7 +62,7 @@ export type DisarmCandidate = {
 export type DisarmPlan =
   | { kind: 'none' }
   | { kind: 'guidance'; labels: string[] }
-  | { kind: 'unsupported'; reason: 'several_addons' | 'no_total' | 'no_amount' }
+  | { kind: 'unsupported'; reason: 'several_addons' | 'no_total' | 'no_amount' | 'page_incomplete' }
   | { kind: 'candidate'; candidate: DisarmCandidate };
 
 /** Shared wording verdict for one control in a capture (preview approximation of the content check). */
@@ -82,10 +91,21 @@ function checkedOptionalBoxes(c: CaptureResult): { controlId: string; label: str
   return out;
 }
 
-export function planDisarm(c: CaptureResult, demoOrigins: readonly string[]): DisarmPlan {
+/** Square Deal cannot see the whole page: truncated, shadow-DOM text skipped, or cross-origin frames. */
+export function captureIncomplete(c: CaptureResult): boolean {
+  return c.coverage.truncated || (c.coverage.shadowRootsSkipped ?? 0) > 0 || c.coverage.crossOriginFrames > 0;
+}
+
+/**
+ * `rawUrl`: the tab's RAW URL (not the capture's sanitized, percent-decoded path). The page is a
+ * demo store page only if BOTH the raw URL and the capture's URL say so (same rule as content.js).
+ */
+export function planDisarm(c: CaptureResult, demoOrigins: readonly string[], rawUrl: string | null = null): DisarmPlan {
   const boxes = checkedOptionalBoxes(c);
   if (boxes.length === 0) return { kind: 'none' };
-  if (!isDemoStorePage(c.sanitizedUrl, demoOrigins)) return { kind: 'guidance', labels: boxes.map((b) => b.label) };
+  const demo = rawUrl !== null && isDemoStorePage(rawUrl, demoOrigins) && isDemoStorePage(c.sanitizedUrl, demoOrigins);
+  if (!demo) return { kind: 'guidance', labels: boxes.map((b) => b.label) };
+  if (captureIncomplete(c)) return { kind: 'unsupported', reason: 'page_incomplete' };
   if (boxes.length !== 1 || !boxes[0]) return { kind: 'unsupported', reason: 'several_addons' };
   const box = boxes[0];
   const amount = singleAmount(box.label);
@@ -105,14 +125,16 @@ export function modeled(c: DisarmCandidate, op: DisarmOp): { from: Money; to: Mo
   return op === 'untick' ? { from: c.totalBefore, to: c.totalAfter } : { from: c.totalAfter, to: c.totalBefore };
 }
 
-export type MismatchWhy = 'value_unchanged' | 'total_differs' | 'total_unreadable' | 'other_controls_changed' | 'page_changed_more' | 'control_lost';
+export type MismatchWhy = 'value_unchanged' | 'total_differs' | 'total_unreadable' | 'other_controls_changed' | 'page_changed_more' | 'control_lost' | 'page_unverifiable';
 export type Verification =
-  | { kind: 'verified'; observedTotal: Money; afterControlId: string; after: CaptureResult }
+  | { kind: 'verified'; observedTotal: Money; afterControlId: string; after: CaptureResult; afterLabel: string }
   | { kind: 'mismatch'; observedTotal: Money | null; why: MismatchWhy;
       /** Square Deal's change did take effect (the box now has the target value): Undo is offered. */
       changed: boolean; afterControlId: string | null; after: CaptureResult;
       /** For 'page_changed_more': up to 3 of the unexpected page texts (page text stays in the panel). */
-      unexpected: string[] };
+      unexpected: string[];
+      /** The control's own label text is different after the change (never offer Undo then). */
+      labelChanged: boolean };
 
 const multiset = (xs: string[]): Map<string, number> => { const m = new Map<string, number>(); for (const x of xs) m.set(x, (m.get(x) ?? 0) + 1); return m; };
 function minus(a: Map<string, number>, b: Map<string, number>): string[] {
@@ -130,9 +152,16 @@ const lower = (s: string): string => s.toLowerCase().replace(/\s+/g, ' ').trim()
  * "required", a changed label) is an unexpected change.
  */
 export function unexpectedTextChanges(c: DisarmCandidate, op: DisarmOp, before: CaptureResult, after: CaptureResult): string[] {
-  const totalIds = (x: CaptureResult): Set<string> => new Set(dueTodayTotal(x)?.evidenceIds ?? []);
   const key = (s: CaptureResult['snippets'][number]): string => `${s.visibility}\u0000${s.text}`;
-  const tb = totalIds(before), ta = totalIds(after);
+  const totalOf = (x: CaptureResult) => {
+    const t = dueTodayTotal(x);
+    const ids = new Set(t?.evidenceIds ?? []);
+    return { ids, masked: x.snippets.filter((s) => ids.has(s.evidenceId)).sort((p, q) => p.order - q.order).map((s) => maskAmounts(s.text)).join('\u0001') };
+  };
+  const tB = totalOf(before), tA = totalOf(after);
+  // The total's snippets are excluded only if, with the amount masked, they read exactly the same.
+  const sameTotalShape = tB.ids.size > 0 && tB.masked === tA.masked;
+  const tb = sameTotalShape ? tB.ids : new Set<string>(), ta = sameTotalShape ? tA.ids : new Set<string>();
   const b = multiset(before.snippets.filter((s) => !tb.has(s.evidenceId)).map(key));
   const a = multiset(after.snippets.filter((s) => !ta.has(s.evidenceId)).map(key));
   const removed = minus(b, a), added = minus(a, b);
@@ -161,23 +190,37 @@ export function verifyObserved(c: DisarmCandidate, op: DisarmOp, r: Extract<Disa
   const want = op === 'untick' ? 'unchecked' : 'checked';
   const afterCtl = r.afterControlId ? r.after.controls.find((x) => x.controlId === r.afterControlId) : undefined;
   const changed = r.observedState === want && afterCtl?.state === want;
-  const mismatch = (why: MismatchWhy, unexpected: string[] = []): Verification =>
-    ({ kind: 'mismatch', observedTotal: observed, why, changed, afterControlId: r.afterControlId, after: r.after, unexpected: unexpected.slice(0, 3).map((t) => t.slice(0, 120)) });
-  if (!r.afterControlId || !afterCtl) return mismatch(r.observedState === want ? 'control_lost' : 'value_unchanged');
-  if (!changed) return mismatch('value_unchanged');
+  const labelOf = (x: CaptureResult, id: string | null): string | null => {
+    const ctl = id ? x.controls.find((k) => k.controlId === id) : undefined;
+    return ctl ? x.snippets.find((s) => s.evidenceId === ctl.labelEvidenceId)?.text ?? null : null;
+  };
+  const beforeLabel = labelOf(before, c.controlId) ?? c.label;
+  const afterLabel = labelOf(r.after, r.afterControlId);
+  const labelChanged = afterLabel !== null && afterLabel !== beforeLabel;
+  const mismatch = (why: MismatchWhy, unexpected: string[] = []): Verification => ({
+    kind: 'mismatch', observedTotal: observed, why, changed, afterControlId: r.afterControlId, after: r.after,
+    unexpected: unexpected.slice(0, 3).map((t) => t.slice(0, 120)), labelChanged: labelChanged || (afterLabel === null && changed),
+  });
+  // What Square Deal cannot see, it cannot verify.
+  if (captureIncomplete(before) || captureIncomplete(r.after)) return mismatch('page_unverifiable');
+  // Side effects first (so the copy never claims "nothing else" when something else changed).
   if (r.otherControlsChanged) return mismatch('other_controls_changed');
   const extra = unexpectedTextChanges(c, op, before, r.after);
   if (extra.length > 0) return mismatch('page_changed_more', extra);
+  if (r.outsideAttributesChanged) return mismatch('page_changed_more', ['(the page changed the look of other parts of the page)']);
+  if (!r.afterControlId || !afterCtl) return mismatch(r.observedState === want ? 'control_lost' : 'value_unchanged');
+  if (!changed) return mismatch('value_unchanged');
   if (!observed) return mismatch('total_unreadable');
   const target = modeled(c, op).to;
   if (observed.currency !== target.currency || observed.minor !== target.minor) return mismatch('total_differs');
-  return { kind: 'verified', observedTotal: observed, afterControlId: r.afterControlId, after: r.after };
+  return { kind: 'verified', observedTotal: observed, afterControlId: r.afterControlId, after: r.after, afterLabel: afterLabel ?? beforeLabel };
 }
 
 /** Failure copy chosen by the reason: never claims "nothing else" when something else changed. */
 export function mismatchCopy(why: MismatchWhy): string {
   switch (why) {
     case 'value_unchanged': return 'Page didn’t change as expected; nothing else touched.';
+    case 'page_unverifiable': return 'Square Deal can’t see this whole page (some of it is hidden from it), so it can’t confirm the result. It changed only this one box — look at the page before you continue.';
     case 'control_lost': return 'The box is no longer where Square Deal read it, so the result can’t be confirmed. Square Deal changed only that one box — look at the page.';
     case 'other_controls_changed': return 'The page changed more than expected: another option on the page changed too. Square Deal changed only this one box — look at the page before you continue.';
     case 'page_changed_more': return 'The page changed more than expected: other text on the page changed too. Square Deal changed only this one box — look at the page before you continue.';

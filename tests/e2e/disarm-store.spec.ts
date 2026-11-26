@@ -133,7 +133,7 @@ test('preview → confirm: the add-on is unticked, the page total drops by exact
 
   // Step 2: explicit confirm → one change, observed and verified to the cent.
   await card.getByRole('button', { name: 'Confirm: untick it' }).click();
-  await expect(card.getByText('Verified on the page:', { exact: false })).toBeVisible({ timeout: 10_000 });
+  await expect(card.getByText('Verified in the page text Square Deal can read:', { exact: false })).toBeVisible({ timeout: 10_000 });
   await expect(card.getByText(`“${LABEL}” is now unticked and the page total shows $0.00, as modeled.`, { exact: false })).toBeVisible();
   await expect(page.locator('#addon')).not.toBeChecked();
   const after = await pageTotal(page);
@@ -297,7 +297,7 @@ test('page does not follow the change: copy follows the reason, Undo only when S
     await card.getByRole('button', { name: 'Confirm: untick it' }).click();
     await expect(card.getByText(expected[hostile].copy, { exact: false })).toBeVisible({ timeout: 10_000 });
     await expect(card.getByText('Modeled total $0.00; the page shows $4.99.', { exact: false })).toBeVisible();
-    await expect(card.getByText('Verified on the page:', { exact: false })).toHaveCount(0);
+    await expect(card.getByText('Verified in the page text Square Deal can read:', { exact: false })).toHaveCount(0);
     await expect(card.getByRole('button', { name: 'Undo (tick it again)' })).toHaveCount(expected[hostile].undo);
     if (hostile === 'swallow') await expect(card.getByText('nothing else touched', { exact: false })).toHaveCount(0);
     await expect(page.getByTestId('total')).toHaveText('Due today $4.99');

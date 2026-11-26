@@ -77,7 +77,11 @@ async function main(): Promise<void> {
     },
     send: (tabId, documentId, msg) => chrome.tabs.sendMessage(tabId, msg, documentId ? { frameId: 0, documentId } : { frameId: 0 }),
   });
-  const disarm: DisarmApi = { demoOrigins: __SD_DEMO_STORE_ORIGINS__, orchestrator: actions, capturedTab: () => capturedTab };
+  const disarm: DisarmApi = {
+    demoOrigins: __SD_DEMO_STORE_ORIGINS__, orchestrator: actions, capturedTab: () => capturedTab,
+    // Raw tab URL (needs the activeTab/host grant the check already used); never sent anywhere.
+    tabUrl: async (tabId) => (await chrome.tabs.get(tabId)).url ?? null,
+  };
 
   createRoot(root).render(
     <StrictMode>

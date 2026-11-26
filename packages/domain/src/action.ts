@@ -92,6 +92,8 @@ export const DisarmResultSchema = z.discriminatedUnion('status', [
     afterControlId: ControlIdSchema.nullable(),
     /** Any OTHER reported control changed value/disabled state between before and after. */
     otherControlsChanged: z.boolean(),
+    /** class/style/hidden/aria-hidden/inert/open/disabled changed on an element OUTSIDE the control's row while settling. */
+    outsideAttributesChanged: z.boolean(),
     /** Fresh read-only capture after the page settled (same contract and limits as sd.capture). */
     after: CaptureResultSchema,
   }),
@@ -99,8 +101,18 @@ export const DisarmResultSchema = z.discriminatedUnion('status', [
 export type DisarmResult = z.infer<typeof DisarmResultSchema>;
 
 // ---- shared rules: the panel preview AND the content-script enforcement use exactly these ----
+//
+// HEURISTIC, NOT PROOF. These rules decide from rendered English text whether a checkbox is
+// evidenced as optional. They are deliberately fail-closed (anything ambiguous → refuse), but a
+// page can always present information in ways no text rule sees. They gate ONE fictional demo
+// control in H; they are not a general "this box is safe to untick" detector.
 
-/** Demo pages = a build-time demo-store origin AND the store path (that origin also serves /studio/ and /preview/). */
+/**
+ * Demo pages = a build-time demo-store origin AND the store path (that origin also serves
+ * /studio/ and /preview/). Decided on the RAW URL path (no percent-decoding: "%2F" is never a
+ * slash). The path rule is defence in depth only: a same-origin page can rewrite its own path with
+ * history.replaceState, so the real boundary is the origin (the store belongs on its own origin).
+ */
 export const DEMO_STORE_PATH_PREFIX = '/store/';
 export function isDemoStorePage(url: string, demoOrigins: readonly string[]): boolean {
   let u: URL;
@@ -109,28 +121,41 @@ export function isDemoStorePage(url: string, demoOrigins: readonly string[]): bo
   return u.origin !== 'null' && demoOrigins.includes(u.origin) && u.pathname.startsWith(DEMO_STORE_PATH_PREFIX);
 }
 
+/** NFKC fold (fullwidth → ASCII), apostrophe-likes → "'", invisible format chars dropped, spaces collapsed. */
+export function foldText(x: string): string {
+  return x.normalize('NFKC').replace(/\p{Cf}/gu, '')
+    .replace(/[‘’‛ʼʹʻ′`´＇]/g, "'").replace(/\s+/g, ' ').trim();
+}
+/** After folding, any non-ASCII LETTER (Cyrillic "о" in "оptional", Greek, …) makes a text unverifiable. */
+export const NON_ASCII_LETTER_RE = /[^\P{L}A-Za-z]/u;
 export const OPTIONAL_WORD_RE = /\boptional\b/i;
-/** Any negation in a text that also says "optional" makes that evidence unusable (fail closed). */
-export const NEGATION_RE = /\b(not|no|non|never|nor|cannot|without)\b|n['’]t\b|\bnon-/i;
+/** Negation anywhere in ANY of the control's texts makes "optional" evidence unusable (fail closed). */
+export const NEGATION_RE = /\b(not|no|non|never|nor|cannot|without|neither|unless|except)\b|n't\b|\bnon-/i;
 export const MANDATORY_RE = /\b(required|requires|mandatory|compulsory|must|obligatory|i agree|i accept|i consent|i have read|i understand|terms (and|&) conditions|terms of (service|use)|privacy policy)\b/i;
+/** Mandatory-LIKE wording: not proof of "mandatory", but it contradicts "optional" → unknown. */
+export const MANDATORY_LIKE_RE = /\b(needed|necessary|essential|needs?|keep (it |this )?(ticked|checked|selected)|leave (it |this )?(ticked|checked|selected)|can't (be )?remov\w*|cannot (be )?remov\w*|don't untick|do not untick|included automatically|auto-?added)\b/i;
 /** A bare asterisk is the conventional "required" marker. */
 export const REQUIRED_MARK_RE = /\*/;
 
 export type OptionalVerdict = 'optional' | 'mandatory' | 'unknown';
 /**
- * Decide from visible text only.
+ * Decide from visible text only (every text is folded with foldText first).
  *  - `label`: the control's own visible label text.
  *  - `description`: the control's own visible description (content script: aria-describedby
  *    targets; panel preview: the visible snippet right after the label, attributed to the control).
  *  - `attributed`: every other visible text structurally attributed to the control.
- *  - `generated`: CSS-generated (::before/::after) text on label/control/container/description.
- * Mandatory wording or a required mark → 'mandatory'. "optional" together with ANY negation in
- * the same text → 'unknown'. Otherwise 'optional' only if the label or its own description says so.
+ *  - `generated`: CSS-generated (::before/::after/::marker) text around the control.
+ * Mandatory wording or a required mark → 'mandatory'. Non-ASCII letters, negation or
+ * mandatory-like wording in ANY of these texts → 'unknown'. Otherwise 'optional' only if the
+ * label or its own description says so.
  */
 export function classifyOptional(t: { label: string; description: readonly string[]; attributed: readonly string[]; generated?: readonly string[] }): OptionalVerdict {
-  const generated = t.generated ?? [];
-  const all = [t.label, ...t.description, ...t.attributed, ...generated];
-  if (all.some((x) => MANDATORY_RE.test(x)) || REQUIRED_MARK_RE.test(t.label) || generated.some((x) => REQUIRED_MARK_RE.test(x))) return 'mandatory';
-  if (all.some((x) => OPTIONAL_WORD_RE.test(x) && NEGATION_RE.test(x))) return 'unknown';
-  return [t.label, ...t.description].some((x) => OPTIONAL_WORD_RE.test(x)) ? 'optional' : 'unknown';
+  const label = foldText(t.label);
+  const description = t.description.map(foldText);
+  const generated = (t.generated ?? []).map(foldText);
+  const all = [label, ...description, ...t.attributed.map(foldText), ...generated];
+  if (all.some((x) => MANDATORY_RE.test(x)) || REQUIRED_MARK_RE.test(label) || generated.some((x) => REQUIRED_MARK_RE.test(x))) return 'mandatory';
+  if (all.some((x) => NON_ASCII_LETTER_RE.test(x))) return 'unknown';
+  if (all.some((x) => NEGATION_RE.test(x) || MANDATORY_LIKE_RE.test(x))) return 'unknown';
+  return [label, ...description].some((x) => OPTIONAL_WORD_RE.test(x)) ? 'optional' : 'unknown';
 }

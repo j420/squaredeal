@@ -33,32 +33,32 @@ beforeAll(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REAC
 let root: Root | null = null, host: HTMLElement | null = null;
 afterEach(() => { act(() => root?.unmount()); host?.remove(); root = null; host = null; });
 
-function render(capture: CaptureResult, reply: (m: DisarmRequest) => unknown) {
+async function render(capture: CaptureResult, reply: (m: DisarmRequest) => unknown) {
   const sent: DisarmRequest[] = [];
   const orchestrator = createActionOrchestrator({ locate: async () => 'DOC-1', send: async (_t, _d, m) => { sent.push(m); return reply(m); } });
   const mint = vi.spyOn(orchestrator, 'mint');
-  const api: DisarmApi = { demoOrigins: [DEMO], orchestrator, capturedTab: () => 7 };
+  const api: DisarmApi = { demoOrigins: [DEMO], orchestrator, capturedTab: () => 7, tabUrl: async () => capture.sanitizedUrl };
   host = document.createElement('div'); document.body.append(host);
   root = createRoot(host);
-  act(() => root!.render(<DisarmCard capture={capture} currentRevision={capture.revision} api={api} />));
+  await act(async () => { root!.render(<DisarmCard capture={capture} currentRevision={capture.revision} api={api} />); await new Promise((r) => setTimeout(r, 0)); });
   return { sent, mint, text: () => host!.textContent ?? '', button: (name: string) => [...host!.querySelectorAll('button')].find((b) => b.textContent === name) };
 }
 const click = async (b: HTMLButtonElement | undefined) => { expect(b).toBeDefined(); await act(async () => { b!.click(); await new Promise((r) => setTimeout(r, 0)); }); };
 const performed = (m: DisarmRequest, after: CaptureResult, observedState = 'unchecked') => ({
   type: 'sd.actionObserved', requestId: m.requestId, token: m.token, op: m.op, controlId: m.controlId, status: 'performed',
-  observedState, afterControlId: 'ctl_addon', otherControlsChanged: false, after: { ...after, requestId: m.requestId },
+  observedState, afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, after: { ...after, requestId: m.requestId },
 });
 
 describe('DisarmCard', () => {
-  it('non-demo origin: guidance text only, no buttons, nothing minted or sent', () => {
-    const v = render(page({ url: 'https://merchant.example/checkout', total: '$4.99', state: 'checked' }), () => undefined);
+  it('non-demo origin: guidance text only, no buttons, nothing minted or sent', async () => {
+    const v = await render(page({ url: 'https://merchant.example/checkout', total: '$4.99', state: 'checked' }), () => undefined);
     expect(v.text()).toContain(`You can untick “${LABEL}” yourself on the page.`);
     expect(host!.querySelectorAll('button')).toHaveLength(0);
     expect(v.mint).not.toHaveBeenCalled();
   });
 
   it('two steps: preview changes nothing; confirm sends exactly one request; verified result shown; Undo is a new confirmed action', async () => {
-    const v = render(page({ total: '$4.99', state: 'checked' }), (m) => m.op === 'untick'
+    const v = await render(page({ total: '$4.99', state: 'checked' }), (m) => m.op === 'untick'
       ? performed(m, page({ rev: REV2, total: '$0.00', state: 'unchecked' }))
       : performed(m, page({ rev: REV1, total: '$4.99', state: 'checked' }), 'checked'));
     await click(v.button('Preview untick'));
@@ -79,7 +79,7 @@ describe('DisarmCard', () => {
   });
 
   it('box changed but total differs → reason-specific copy (not "nothing else touched"), no "Verified", Undo offered', async () => {
-    const v = render(page({ total: '$4.99', state: 'checked' }), (m) => performed(m, page({ rev: REV2, total: '$4.99', state: 'unchecked' })));
+    const v = await render(page({ total: '$4.99', state: 'checked' }), (m) => performed(m, page({ rev: REV2, total: '$4.99', state: 'unchecked' })));
     await click(v.button('Preview untick'));
     await click(v.button('Confirm: untick it'));
     expect(v.text()).toContain('The page total isn’t what Square Deal modeled.');
@@ -90,7 +90,7 @@ describe('DisarmCard', () => {
   });
 
   it('box did not change → "Page didn’t change as expected; nothing else touched.", no Undo', async () => {
-    const v = render(page({ total: '$4.99', state: 'checked' }), (m) => performed(m, page({ rev: REV2, total: '$4.99', state: 'checked' }), 'checked'));
+    const v = await render(page({ total: '$4.99', state: 'checked' }), (m) => performed(m, page({ rev: REV2, total: '$4.99', state: 'checked' }), 'checked'));
     await click(v.button('Preview untick'));
     await click(v.button('Confirm: untick it'));
     expect(v.text()).toContain(NO_CHANGE_COPY);
@@ -103,7 +103,7 @@ describe('DisarmCard', () => {
     ['send threw', () => { throw new Error('message port closed'); }],
     ['malformed reply', () => ({ type: 'sd.actionObserved' })],
   ])('after a send: %s → "outcome unknown", never "Not changed."', async (_n, reply) => {
-    const v = render(page({ total: '$4.99', state: 'checked' }), reply);
+    const v = await render(page({ total: '$4.99', state: 'checked' }), reply);
     await click(v.button('Preview untick'));
     await click(v.button('Confirm: untick it'));
     expect(v.sent).toHaveLength(1);
@@ -113,7 +113,7 @@ describe('DisarmCard', () => {
   });
 
   it('content refusal is shown with fixed copy', async () => {
-    const v = render(page({ total: '$4.99', state: 'checked' }), (m) => ({ type: 'sd.actionObserved', requestId: m.requestId, token: m.token, op: m.op, controlId: m.controlId, status: 'refused', reason: 'stale_revision' }));
+    const v = await render(page({ total: '$4.99', state: 'checked' }), (m) => ({ type: 'sd.actionObserved', requestId: m.requestId, token: m.token, op: m.op, controlId: m.controlId, status: 'refused', reason: 'stale_revision' }));
     await click(v.button('Preview untick'));
     await click(v.button('Confirm: untick it'));
     expect(v.text()).toContain('Not changed. The page changed since it was checked, so nothing was changed. Check the page again.');
@@ -124,7 +124,7 @@ describe('DisarmCard', () => {
     const orchestrator = createActionOrchestrator({ locate: async () => null, send: async (_t, _d, m) => { sent.push(m); return undefined; } });
     host = document.createElement('div'); document.body.append(host); root = createRoot(host);
     const c = page({ total: '$4.99', state: 'checked' });
-    act(() => root!.render(<DisarmCard capture={c} currentRevision={REV2} api={{ demoOrigins: [DEMO], orchestrator, capturedTab: () => 7 }} />));
+    await act(async () => { root!.render(<DisarmCard capture={c} currentRevision={REV2} api={{ demoOrigins: [DEMO], orchestrator, capturedTab: () => 7, tabUrl: async () => c.sanitizedUrl }} />); await new Promise((r) => setTimeout(r, 0)); });
     const btn = (n: string) => [...host!.querySelectorAll('button')].find((b) => b.textContent === n);
     await click(btn('Preview untick'));
     await click(btn('Confirm: untick it'));

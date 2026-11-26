@@ -4,6 +4,8 @@ import { CaptureResultSchema, type CaptureResult, type ControlObs, type DisarmRe
 import { dueTodayTotal, mismatchCopy, modeled, planDisarm, singleAmount, unexpectedTextChanges, verifyObserved, type DisarmCandidate } from '../src/panel/disarm.js';
 
 const DEMO = 'http://shop.sd-fixture.test';
+/** The raw tab URL equals the capture's URL in these synthetic cases. */
+const planOf = (c: CaptureResult, o: readonly string[]) => planDisarm(c, o, c.sanitizedUrl);
 const REV1 = `sha256:${'1'.repeat(64)}`, REV2 = `sha256:${'2'.repeat(64)}`;
 type Sn = { id: string; text: string; ctl?: string; vis?: 'visible' | 'suspicious'; role?: 'other' | 'price' | 'control_label' | 'terms' | 'total' };
 
@@ -45,18 +47,18 @@ describe('amounts and totals', () => {
 
 describe('planDisarm', () => {
   it('demo store, checked optional add-on: one candidate with exact modeled totals', () => {
-    const p = planDisarm(store(), [DEMO]);
+    const p = planOf(store(), [DEMO]);
     expect(p).toEqual({ kind: 'candidate', candidate: {
       controlId: 'ctl_addon', revision: REV1, label: 'Add Priority Support — $4.99/month',
       amount: { currency: 'USD', minor: '499' }, totalBefore: { currency: 'USD', minor: '499' }, totalAfter: { currency: 'USD', minor: '0' },
     } });
   });
   it('a non-demo origin gets guidance only, never a candidate', () => {
-    expect(planDisarm(store({}, STORE, 'https://merchant.example/checkout'), [DEMO])).toEqual({ kind: 'guidance', labels: ['Add Priority Support — $4.99/month'] });
-    expect(planDisarm(store(), [])).toMatchObject({ kind: 'guidance' }); // a build with no demo store
+    expect(planOf(store({}, STORE, 'https://merchant.example/checkout'), [DEMO])).toEqual({ kind: 'guidance', labels: ['Add Priority Support — $4.99/month'] });
+    expect(planOf(store(), [])).toMatchObject({ kind: 'guidance' }); // a build with no demo store
     // The demo origin also hosts the studio and the preview: only /store/ may be acted on.
-    expect(planDisarm(store({}, STORE, `${DEMO}/preview/`), [DEMO])).toMatchObject({ kind: 'guidance' });
-    expect(planDisarm(store({}, STORE, `${DEMO}/studio/`), [DEMO])).toMatchObject({ kind: 'guidance' });
+    expect(planOf(store({}, STORE, `${DEMO}/preview/`), [DEMO])).toMatchObject({ kind: 'guidance' });
+    expect(planOf(store({}, STORE, `${DEMO}/studio/`), [DEMO])).toMatchObject({ kind: 'guidance' });
   });
   it.each<[string, CaptureResult]>([
     ['unchecked', store({ state: 'unchecked' })],
@@ -74,26 +76,26 @@ describe('planDisarm', () => {
     ['consent wording in the label', store({}, STORE.map((s) => s.id === 'label' ? { ...s, text: 'I agree to the Terms and Conditions (optional extras $4.99)' } : s))],
     ['hidden label', store({}, STORE.map((s) => s.id === 'label' ? { ...s, vis: 'suspicious' as const } : s))],
   ])('no candidate when: %s', (_n, c) => {
-    expect(planDisarm(c, [DEMO]).kind).toBe('none');
+    expect(planOf(c, [DEMO]).kind).toBe('none');
   });
   it('unsupported (no change offered) when the total or price is not clear, or several add-ons are ticked', () => {
-    expect(planDisarm(store({}, STORE.filter((s) => s.id !== 'amt')), [DEMO])).toEqual({ kind: 'unsupported', reason: 'no_total' });
-    expect(planDisarm(store({}, STORE.map((s) => s.id === 'label' ? { ...s, text: 'Add Priority Support' } : s)), [DEMO])).toEqual({ kind: 'unsupported', reason: 'no_amount' });
+    expect(planOf(store({}, STORE.filter((s) => s.id !== 'amt')), [DEMO])).toEqual({ kind: 'unsupported', reason: 'no_total' });
+    expect(planOf(store({}, STORE.map((s) => s.id === 'label' ? { ...s, text: 'Add Priority Support' } : s)), [DEMO])).toEqual({ kind: 'unsupported', reason: 'no_amount' });
     const two = cap({ snippets: [...STORE, { id: 'label2', text: 'Add gift wrap — $1.00', ctl: 'ctl_two' }, { id: 'hint2', text: 'Optional.', ctl: 'ctl_two' }],
       controls: [{}, { controlId: 'ctl_two', labelEvidenceId: 'ev_label2' }] });
-    expect(planDisarm(two, [DEMO])).toEqual({ kind: 'unsupported', reason: 'several_addons' });
+    expect(planOf(two, [DEMO])).toEqual({ kind: 'unsupported', reason: 'several_addons' });
     // Add-on price above the page total: the arithmetic cannot be right → no offer.
-    expect(planDisarm(store({}, STORE.map((s) => s.id === 'amt' ? { ...s, text: '$1.00' } : s)), [DEMO])).toEqual({ kind: 'unsupported', reason: 'no_total' });
+    expect(planOf(store({}, STORE.map((s) => s.id === 'amt' ? { ...s, text: '$1.00' } : s)), [DEMO])).toEqual({ kind: 'unsupported', reason: 'no_total' });
   });
 });
 
 describe('verifyObserved (exact cents)', () => {
-  const cand = (planDisarm(store(), [DEMO]) as { candidate: DisarmCandidate }).candidate;
+  const cand = (planOf(store(), [DEMO]) as { candidate: DisarmCandidate }).candidate;
   const afterPage = (total: string, state = 'unchecked') => cap({ rev: REV2, requestId: 'req_aaaaaaaaaaaa',
     snippets: [STORE[0]!, STORE[1]!, { id: 'due', text: 'Due today' }, { id: 'amt', text: total, role: 'price' }], controls: [{ state }] });
   const res = (after: CaptureResult, over: Partial<Extract<DisarmResult, { status: 'performed' }>> = {}): Extract<DisarmResult, { status: 'performed' }> => ({
     type: 'sd.actionObserved', requestId: 'req_aaaaaaaaaaaa', token: 'a'.repeat(32), op: 'untick', controlId: 'ctl_addon', status: 'performed',
-    observedState: 'unchecked', afterControlId: 'ctl_addon', otherControlsChanged: false, after, ...over,
+    observedState: 'unchecked', afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, after, ...over,
   });
   it('verified when the page shows exactly the modeled total and the box changed', () => {
     expect(verifyObserved(cand, 'untick', res(afterPage('$0.00')), store())).toMatchObject({ kind: 'verified', observedTotal: { minor: '0' }, afterControlId: 'ctl_addon' });
@@ -105,7 +107,7 @@ describe('verifyObserved (exact cents)', () => {
     ['box re-ticked by the page', res(afterPage('$0.00', 'checked'), { observedState: 'checked' }), 'value_unchanged'],
     ['other controls changed too', res(afterPage('$0.00'), { otherControlsChanged: true }), 'other_controls_changed'],
     ['control vanished', res(afterPage('$0.00'), { afterControlId: null }), 'control_lost'],
-    ['total unreadable', res(cap({ rev: REV2, snippets: [STORE[0]!, STORE[1]!], controls: [{ state: 'unchecked' }] })), 'total_unreadable'],
+    ['total vanished (a page change, never Verified)', res(cap({ rev: REV2, snippets: [STORE[0]!, STORE[1]!], controls: [{ state: 'unchecked' }] })), 'page_changed_more'],
     ['page also says "Order placed"', res(cap({ rev: REV2, snippets: [...afterPage('$0.00').snippets.map((x) => ({ id: x.evidenceId.slice(3), text: x.text, ...(x.controlId ? { ctl: x.controlId } : {}) })), { id: 'ord', text: 'Order placed: #F-0001 (fictional)' }], controls: [{ state: 'unchecked' }] })), 'page_changed_more'],
     ['hint turned into "required" after the untick', res(cap({ rev: REV2, snippets: [STORE[0]!, { id: 'hint', text: 'Priority Support is required for financed orders.', ctl: 'ctl_addon' }, { id: 'due', text: 'Due today' }, { id: 'amt', text: '$0.00' }], controls: [{ state: 'unchecked' }] })), 'page_changed_more'],
   ])('mismatch: %s', (_n, r, why) => {
@@ -133,5 +135,50 @@ describe('verifyObserved (exact cents)', () => {
     }
     expect(mismatchCopy('other_controls_changed')).toContain('The page changed more than expected');
     expect(mismatchCopy('page_changed_more')).toContain('The page changed more than expected');
+  });
+});
+
+describe('re-review R2 (panel side)', () => {
+  const cand = (planOf(store(), [DEMO]) as { candidate: DisarmCandidate }).candidate;
+  const page = (snips: Sn[], over: { state?: string; coverage?: Partial<CaptureResult['coverage']> } = {}): CaptureResult => {
+    const c = cap({ rev: REV2, requestId: 'req_aaaaaaaaaaaa', snippets: snips, controls: [{ state: over.state ?? 'unchecked' }] });
+    return { ...c, coverage: { ...c.coverage, ...over.coverage } };
+  };
+  const base: Sn[] = [STORE[0]!, STORE[1]!, { id: 'due', text: 'Due today' }, { id: 'amt', text: '$0.00', role: 'price' }];
+  const res = (after: CaptureResult, over: Partial<Extract<DisarmResult, { status: 'performed' }>> = {}): Extract<DisarmResult, { status: 'performed' }> => ({
+    type: 'sd.actionObserved', requestId: 'req_aaaaaaaaaaaa', token: 'a'.repeat(32), op: 'untick', controlId: 'ctl_addon', status: 'performed',
+    observedState: 'unchecked', afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, after, ...over,
+  });
+  it('R2-2 totalsneak: a total line whose words changed (amount masked) is a page change, never Verified', () => {
+    const before = store({}, [STORE[0]!, STORE[1]!, { id: 'due', text: 'Due today $4.99' }]);
+    const sneaky = page([STORE[0]!, STORE[1]!, { id: 'due', text: 'Due today $0.00 — order #F-0001 placed, card charged' }]);
+    expect(verifyObserved(cand, 'untick', res(sneaky), before)).toMatchObject({ kind: 'mismatch', why: 'page_changed_more' });
+    // A whole-snippet total must be exactly "<label> <amount>".
+    expect(dueTodayTotal(sneaky)).toBeNull();
+    const honest = page([STORE[0]!, STORE[1]!, { id: 'due', text: 'Due today $0.00' }]);
+    expect(verifyObserved(cand, 'untick', res(honest), before)).toMatchObject({ kind: 'verified' });
+  });
+  it('R2-3: a truncated / shadow-skipped / cross-origin-framed capture is never Verified (page_unverifiable)', () => {
+    for (const coverage of [{ truncated: true }, { shadowRootsSkipped: 1 }, { crossOriginFrames: 1 }]) {
+      expect(verifyObserved(cand, 'untick', res(page(base, { coverage })), store())).toMatchObject({ kind: 'mismatch', why: 'page_unverifiable' });
+    }
+    const truncatedBefore: CaptureResult = { ...store(), coverage: { ...store().coverage, truncated: true } };
+    expect(verifyObserved(cand, 'untick', res(page(base)), truncatedBefore)).toMatchObject({ why: 'page_unverifiable' });
+    expect(planOf(truncatedBefore, [DEMO])).toEqual({ kind: 'unsupported', reason: 'page_incomplete' });
+    expect(mismatchCopy('page_unverifiable')).not.toContain('nothing else touched');
+  });
+  it('R2-1 labelswap: label changed after the change → mismatch with labelChanged (no Undo)', () => {
+    const swapped = page([{ ...STORE[0]!, text: 'I agree to share my data with partners — $4.99' }, STORE[1]!, { id: 'due', text: 'Due today' }, { id: 'amt', text: '$0.00' }]);
+    expect(verifyObserved(cand, 'untick', res(swapped), store())).toMatchObject({ kind: 'mismatch', why: 'page_changed_more', labelChanged: true, changed: true });
+  });
+  it('R2-4: visual attribute changes outside the control row → page_changed_more; R2-8: side effects reported before "value unchanged"', () => {
+    expect(verifyObserved(cand, 'untick', res(page(base), { outsideAttributesChanged: true }), store())).toMatchObject({ why: 'page_changed_more' });
+    expect(verifyObserved(cand, 'untick', res(page(base, { state: 'checked' }), { observedState: 'checked', otherControlsChanged: true }), store())).toMatchObject({ why: 'other_controls_changed' });
+  });
+  it('R2-7: the offer is decided on the RAW tab URL as well (no %2F decoding), like content.js', () => {
+    const decoded = store({}, STORE, `${DEMO}/store/x`); // what a sanitized, percent-decoded path may look like
+    expect(planDisarm(decoded, [DEMO], `${DEMO}/x%2Fstore%2Fx`).kind).toBe('guidance');
+    expect(planDisarm(decoded, [DEMO], null).kind).toBe('guidance');
+    expect(planDisarm(decoded, [DEMO], `${DEMO}/store/x`).kind).toBe('candidate');
   });
 });

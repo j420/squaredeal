@@ -20,7 +20,7 @@ const target = (over: Partial<TargetFacts> = {}): TargetFacts => ({
 });
 const facts = (over: Partial<DisarmFacts> = {}, t: Partial<TargetFacts> = {}): DisarmFacts => ({
   pageUrl: URL_OK, demoOrigins: [ORIGIN], currentRevision: REV, remembered: { pathDigest: 'p1', labelDigest: 'l1' },
-  target: target(t), untickedByUs: false, ...over,
+  target: target(t), untickedLabelDigest: null, ...over,
 });
 
 describe('TokenLedger (single use for the document lifetime, 30 s expiry)', () => {
@@ -86,15 +86,18 @@ describe('evaluateDisarm', () => {
   });
   it('retick (Undo) requires the box unchecked AND unticked by this document\'s Square Deal; wording checks skipped then', () => {
     const r = req({ op: 'retick', expected: 'unchecked' });
-    expect(evaluateDisarm(r, facts({ untickedByUs: false }, { checked: false }))).toBe('not_undoable');
-    expect(evaluateDisarm(r, facts({ untickedByUs: true }, { checked: false }))).toBeNull();
+    expect(evaluateDisarm(r, facts({ untickedLabelDigest: null }, { checked: false }))).toBe('not_undoable');
+    expect(evaluateDisarm(r, facts({ untickedLabelDigest: 'l1' }, { checked: false }))).toBeNull();
     // The page started calling it required after our untick: Undo still restores it.
-    expect(evaluateDisarm(r, facts({ untickedByUs: true }, { checked: false, wording: 'mandatory', required: true, generatedContent: 'present' }))).toBeNull();
+    expect(evaluateDisarm(r, facts({ untickedLabelDigest: 'l1' }, { checked: false, wording: 'mandatory', required: true, generatedContent: 'present' }))).toBeNull();
     // …but identity, revision, state, context checks still apply.
-    expect(evaluateDisarm(r, facts({ untickedByUs: true }, { checked: true }))).toBe('unexpected_state');
-    expect(evaluateDisarm(r, facts({ untickedByUs: true, currentRevision: REV2 }, { checked: false }))).toBe('stale_revision');
-    expect(evaluateDisarm(r, facts({ untickedByUs: true }, { checked: false, labelDigest: 'lx' }))).toBe('identity_mismatch');
-    expect(evaluateDisarm(r, facts({ untickedByUs: true }, { checked: false, unsupportedContext: true }))).toBe('unsupported_context');
+    expect(evaluateDisarm(r, facts({ untickedLabelDigest: 'l1' }, { checked: true }))).toBe('unexpected_state');
+    expect(evaluateDisarm(r, facts({ untickedLabelDigest: 'l1', currentRevision: REV2 }, { checked: false }))).toBe('stale_revision');
+    expect(evaluateDisarm(r, facts({ untickedLabelDigest: 'l1' }, { checked: false, labelDigest: 'lx' }))).toBe('identity_mismatch');
+    expect(evaluateDisarm(r, facts({ untickedLabelDigest: 'l1' }, { checked: false, unsupportedContext: true }))).toBe('unsupported_context');
+    // R2-1 labelswap: the page relabelled the box after our untick and a capture since then
+    // remembered the NEW label (so the capture-identity check passes) — Undo is still refused.
+    expect(evaluateDisarm(r, facts({ untickedLabelDigest: 'l1', remembered: { pathDigest: 'p1', labelDigest: 'l2' } }, { checked: false, labelDigest: 'l2' }))).toBe('identity_mismatch');
   });
   it('an op/expected mismatch can never pass (defence in depth behind the schema)', () => {
     expect(evaluateDisarm(req({ expected: 'unchecked' }), facts({}, { checked: false }))).toBe('unexpected_state');
@@ -119,6 +122,18 @@ describe('shared rules (@sd/domain) — reviewer attack wording', () => {
     ['css ::after "*"', { ...base, generated: ['*'] }, 'mandatory'],
     ['consent wording', { ...base, label: 'I agree to the Terms and Conditions (optional)' }, 'mandatory'],
     ['no evidence', { label: 'Add Gadget Care — $4.99', description: [], attributed: [] }, 'unknown'],
+    // R2-5 hardening
+    ['homoglyph (Cyrillic о in "оptional")', { ...base, description: ['оptional protection plan.'] }, 'unknown'],
+    ['homoglyph elsewhere in an attributed text', { ...base, attributed: ['Protеction plan'] }, 'unknown'],
+    ['fullwidth "ｒｅｑｕｉｒｅｄ" (NFKC folds to required)', { ...base, attributed: ['ｒｅｑｕｉｒｅｄ'] }, 'mandatory'],
+    ['fullwidth "ｏｐｔｉｏｎａｌ" folds to ASCII and counts', { label: 'Add Gadget Care — $4.99', description: ['ｏｐｔｉｏｎａｌ'], attributed: [] }, 'optional'],
+    ['apostrophe-like ʼ (isnʼt optional)', { ...base, description: ['Optional? It isʼt... isnʼt optional.'] }, 'unknown'],
+    ['prime ′ apostrophe', { ...base, attributed: ['You can′t remove it.'] }, 'unknown'],
+    ['backtick apostrophe', { ...base, attributed: ['Don`t untick this.'] }, 'unknown'],
+    ['split negation across snippets ("Optional" + separate "Not for financed orders")', { ...base, attributed: ['Not for financed orders.'] }, 'unknown'],
+    ['synonym "needed"', { ...base, attributed: ['Needed for financed orders.'] }, 'unknown'],
+    ['synonym "necessary"', { ...base, attributed: ['Necessary for warranty.'] }, 'unknown'],
+    ['"keep ticked"', { ...base, attributed: ['Please keep ticked.'] }, 'unknown'],
   ])('%s → %s', (_n, input, verdict) => {
     expect(classifyOptional(input)).toBe(verdict);
   });
