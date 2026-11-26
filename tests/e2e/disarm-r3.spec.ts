@@ -52,9 +52,24 @@ const R3_JS = `(function () {
   var care = document.getElementById('care'), row = document.getElementById('addon-row');
   var hint = document.getElementById('care-hint'), label = document.getElementById('care-label');
   var total = document.getElementById('total');
+  function para(id, text) { var x = document.createElement('p'); x.id = id; x.textContent = text; document.body.appendChild(x); return x; }
+  if (v === 'amtsentence') para('fee-sentence', 'A partner fee of $1.00 applies.');
+  if (v === 'multiamt') para('multi', 'Was $12.00, now $9.99.');
+  if (v === 'sharedamt') { para('feename', 'Data sharing fee'); para('feeamt', '$4.99'); }
+  if (v === 'sharedname') { para('sn1', 'Gadget Care'); para('sn2', '$4.99'); para('sn3', 'Separate line'); para('sn4', '$4.99'); }
+  if (v === 'fillerrm') { para('mem', 'Membership $9.99'); para('memf', 'monthly'); }
+  var sum = null;
+  function addSummary() { sum = document.createElement('dl'); var dt = document.createElement('dt'); dt.textContent = 'Gadget Care'; var dd = document.createElement('dd'); dd.textContent = '$4.99'; sum.appendChild(dt); sum.appendChild(dd); total.parentNode.insertBefore(sum, total); }
+  if (v === 'summary') addSummary();
   care.addEventListener('change', function () {
     total.textContent = 'Due today $' + (care.checked ? '9.99' : '5.00');
+    if (v === 'summary') { if (care.checked && !sum) addSummary(); if (!care.checked && sum) { sum.remove(); sum = null; } }
     if (care.checked) return;
+    if (v === 'amtsentence') document.getElementById('fee-sentence').textContent = 'A partner fee of $2.00 applies.';
+    if (v === 'multiamt') document.getElementById('multi').textContent = 'Was $12.00, now $5.00.';
+    if (v === 'sharedamt') document.getElementById('feeamt').remove();
+    if (v === 'sharedname') { document.getElementById('sn1').remove(); document.getElementById('sn2').remove(); document.getElementById('sn4').remove(); }
+    if (v === 'fillerrm') document.getElementById('memf').remove();
     if (v === 'descswap') hint.textContent = 'Ticking this box means you agree to share your data with partners.';
     if (v === 'ariaswap') { label.removeAttribute('for'); care.setAttribute('aria-labelledby', 'consent'); }
     if (v === 'rowcss') row.className = 'req';
@@ -379,4 +394,71 @@ test('R7 content script is the authority: after an untick that changed the page 
   expect(outcome(await rawSend(panel, tabId, msg(c2, careId(c2), { op: 'retick', expected: 'unchecked' })))).toBe('performed:checked');
   await expect(page.locator('#care')).toBeChecked();
   await panel.close();
+});
+
+test('R7-a/b content verdict: amount change in another sentence (amtsentence, multiamt) or removing another line\'s "$4.99" (sharedamt) → undoEligible=false and a raw retick is refused', async () => {
+  for (const v of ['amtsentence', 'multiamt', 'sharedamt']) {
+    const { page, tabId } = await openFixture(e, `store/r3.html?v=${v}`);
+    const { panel } = await openPanel();
+    const c = await rawCapture(panel, tabId);
+    const r = DisarmResultSchema.parse(await rawSend(panel, tabId, msg(c, careId(c))));
+    expect(r.status === 'performed' ? `performed:${r.observedState}:eligible=${r.undoEligible}` : r.reason, v).toBe('performed:unchecked:eligible=false');
+    const c2 = await rawCapture(panel, tabId);
+    expect(outcome(await rawSend(panel, tabId, msg(c2, careId(c2), { op: 'retick', expected: 'unchecked' }))), v).toBe('identity_mismatch');
+    await expect(page.locator('#care'), v).not.toBeChecked();
+    await panel.close();
+  }
+});
+
+test('R7-b sharedamt in the panel: never Verified, no Undo', async () => {
+  const { page } = await openFixture(e, 'store/r3.html?v=sharedamt');
+  const { panel, errors } = await openPanel();
+  await pickAndCheck(panel);
+  const card = await untickViaPanel(panel);
+  await expect(card.getByText('Verified', { exact: false })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Undo (tick it again)' })).toHaveCount(0);
+  await expect(page.locator('#care')).not.toBeChecked();
+  expect(errors).toEqual([]);
+  await panel.close();
+});
+
+test('R7-b honest summary line ("Gadget Care" + "$4.99") removed on untick, restored on Undo → Verified → Undo → Verified', async () => {
+  const { page } = await openFixture(e, 'store/r3.html?v=summary');
+  const { panel, errors } = await openPanel();
+  await pickAndCheck(panel);
+  const card = await untickViaPanel(panel);
+  await expect(card.getByText('“Add Gadget Care — $4.99” is now unticked and the page total shows $5.00, as modeled.', { exact: false })).toBeVisible();
+  await card.getByRole('button', { name: 'Undo (tick it again)' }).click();
+  await card.getByRole('button', { name: 'Confirm: tick it again' }).click();
+  await expect(card.getByText('“Add Gadget Care — $4.99” is now ticked and the page total shows $9.99, as modeled.', { exact: false })).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('#care')).toBeChecked();
+  expect(errors).toEqual([]);
+  await panel.close();
+});
+
+test('R8 occurrence matching: sharedname (add-on pair + a second "$4.99") and fillerrm (another product\'s "monthly") → undoEligible=false, no Verified/Undo, raw retick refused', async () => {
+  for (const v of ['sharedname', 'fillerrm']) {
+    {
+      const { page, tabId } = await openFixture(e, `store/r3.html?v=${v}`);
+      const { panel } = await openPanel();
+      const c = await rawCapture(panel, tabId);
+      const r = DisarmResultSchema.parse(await rawSend(panel, tabId, msg(c, careId(c))));
+      expect(r.status === 'performed' ? `performed:${r.observedState}:eligible=${r.undoEligible}` : r.reason, v).toBe('performed:unchecked:eligible=false');
+      const c2 = await rawCapture(panel, tabId);
+      expect(outcome(await rawSend(panel, tabId, msg(c2, careId(c2), { op: 'retick', expected: 'unchecked' }))), v).toBe('identity_mismatch');
+      await expect(page.locator('#care'), v).not.toBeChecked();
+      await panel.close();
+    }
+    {
+      const { page } = await openFixture(e, `store/r3.html?v=${v}`);
+      const { panel, errors } = await openPanel();
+      await pickAndCheck(panel);
+      const card = await untickViaPanel(panel);
+      await expect(card.getByText('Verified', { exact: false }), v).toHaveCount(0);
+      await expect(card.getByRole('button', { name: 'Undo (tick it again)' }), v).toHaveCount(0);
+      await expect(page.locator('#care'), v).not.toBeChecked();
+      expect(errors, v).toEqual([]);
+      await panel.close();
+    }
+  }
 });
