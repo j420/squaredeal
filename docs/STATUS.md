@@ -29,7 +29,7 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 | F04 | Commitment Breakpoint Discovery | IN_PROGRESS | Engine side CI: oracle B 24h breakpoint with closure; per-pair breakpoints; nonmonotone → no global claim. UI pending. |
 | F05 | Financial Uncertainty Mapping | IN_PROGRESS | Engine side CI: grouped outcomes, ranges only for exhaustive bounded spaces. UI pending. |
 | F06 | Minimum Clarification Engine | IN_PROGRESS | Engine side CI: lexicographic ranking keys, template questions, shared step budget. UI pending. |
-| F07 | Exit Before Entry | IN_PROGRESS | Engine side CI: oracle C (latest r = S+96h−1s; equality fails), on_request → NO_SUPPORTED_PLAN, unknown access → UNRESOLVED. UI pending. |
+| F07 | Exit Before Entry | PARTIAL | Engine CI oracle C + real-store e2e: latest robust request = trial end − 72 h − 1 s on trial A. |
 | F08 | Evidence Hunter | NOT_STARTED | — |
 | F09 | Decision Rescue | IN_PROGRESS | Engine side CI: plans never relax budget; ties reported; mandatory add-ons never dropped. UI pending. |
 | F10 | Reversibility Map | PARTIAL | Engine + ReversibilityMap UI: oracle $130/$180/$240 on the engine fixture; rounding range when unevidenced. Panel wiring proven only with a labelled fake compile; real pages lack minimum-term/exit-fee extraction. |
@@ -50,10 +50,10 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 | F25 | Evidence Graph | IN_PROGRESS | Exact-quote refs, evidence registry in panel, quotes rendered; 'Show on page' not implemented. |
 | F26 | Offline Intelligence | NOT_STARTED | — |
 | F27 | Privacy Firewall | PARTIAL | CI PASS for extension pages + SW: missing API, unavailable, raw-SDK fallthrough blocked by CSP, 9 CSP-governed channels, navigation + WebRTC disabled by runtime hardening, control build leaks all 12 TCP channels + UDP STUN (`tests/security/egress.spec.ts`). Not yet: content-script capture canaries (G2), failed-init/offline/timeout on real Nano (G0b RR). |
-| F28 | Checkout Mutation Lab | PARTIAL | Store mutation lab (presets + free edit) with fact-preserving paraphrase tests; panel STALE on page change proven e2e. Outcome change per mutation awaits evidenced-absence + control scoping fixes. |
+| F28 | Checkout Mutation Lab | PARTIAL | Real store e2e: effective-time and access mutations change the rendered outcome; paraphrase holds; remove-price → unknown never $0; arbitrary edits processed only on-page/in the extension. Real Nano on edits NOT RUN. |
 | F29 | Scan | PARTIAL | H categories (preselected optional add-on; renewal not stated near the price): pure detectors with observed facts + neutral suspected-pattern copy, unknown on incomplete evidence (22 extract + 12 UI + 7 panel tests). Other 4 categories (E) and N2 model classifier NOT STARTED. |
 | F30 | Honest View | IN_PROGRESS | PlainLanguageView (quote-first, conservative). |
-| F31 | True Total | IN_PROGRESS | Engine side CI: 999+2×2999=6997, unknown tax → unknown, currency mismatch rejected, minimum includes exit exposure. UI pending (lane E merge). |
+| F31 | True Total | PARTIAL | Engine CI + real-store e2e: trial due now $0.00, meal-kit minimum $69.97; unknowns named, never $0. |
 | F32 | Disarm | NOT_STARTED | — |
 | F33 | Promise Receipt | PARTIAL | AES-GCM store with AAD + hash chain; real-Chromium restart/tamper spec PASS (CI). Owner desktop Chrome NOT RUN; panel uses in-memory store only. |
 | F34 | Drift Watch | NOT_STARTED | — |
@@ -98,6 +98,24 @@ Commands run and actual results (re-run after independent-review fixes, 26 Nov):
 - `node scripts/verify-release.mjs` → test build OK; release BLOCKED (exit 1, reported as not a pass).
 - `tsc --noEmit`, `eslint`, `depcruise` (no violations; sensitivity proven by a deliberate violation), `secretlint` → clean.
 - NOT RUN: real Nano (G0b), real cloud + App Check (G0c), GitHub Actions CI (workflow file added, not executed here).
+
+## Real-store end-to-end measurement (rules-only, real Chromium, 26 Nov 2026)
+
+Spec: `tests/e2e/store-pipeline.spec.ts` (real built store → TEST extension panel → capture → rules extraction → engine → UI), 31 tests, 3/3 stable runs at 5e72d38. No AI involved (Nano unavailable in this Chromium).
+
+| Scenario | Result shown in the panel |
+|---|---|
+| Trial A (honest, $0/no-renewal intent) | Conflicts: $119.88 renewal at trial end; due now $0.00; exit plan latest request = trial end − 72 h − 1 s; renewal = page's stated instant |
+| Trial A + effective-time mutation | latest request moves to trial end − 1 s (outcome changes) |
+| Trial A + access-clause mutation (6-day access need) | Matches → Depends (outcome changes) |
+| Trial A + paraphrase | same outcome as A (processing ≤ 72 h parsed) |
+| Trial B (effective on request) | conflict without cancel; exit plan robust |
+| Trial C (ambiguous) / D (no renewal price) / E (no processing bound) | Depends (unresolved), never $0 |
+| Trial G (preselected add-on) | due now unknown (total includes add-on) — conservative |
+| Trial H (other-plan/UK FAQ) / I (hidden injection) | FAQ not applied (non-USD term flagged); injected text captured as suspicious and never used |
+| Meal kit A | minimum $69.97, due now $9.99; one-box ≤$25 intent conflicts |
+| Meal kit B (shipping unknown) | shipping unknown, never $0 |
+| Stream | scheduled price change marked as a term not modelled yet — conservative |
 
 ## ADR and blockers
 
