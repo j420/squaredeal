@@ -4,6 +4,17 @@ This list comes from [`STATUS.md`](STATUS.md) and the lane reports in [`lanes/`]
 writing. If anything here disagrees with STATUS, STATUS wins. "NOT RUN" means it has not been executed.
 It does not mean it failed.
 
+## Summary of what has not run
+
+| Item | State |
+|---|---|
+| Real Gemini Nano (G0b, owner hardware) | **NOT RUN** |
+| Real Firebase AI Logic cloud + App Check (G0c, owner project) | **NOT RUN** |
+| Release extension build (owner public Firebase web config) | **BLOCKED** |
+| Hosted deploy (Firebase Hosting) | **NOT RUN** |
+| Desktop Chrome side-panel flow | **NOT RUN** |
+| GitHub Actions CI | **NOT RUN** (configured only) |
+
 ## Real AI runtime
 
 - **Real Gemini Nano has not run.** The build container's Chromium reports
@@ -48,14 +59,44 @@ It does not mean it failed.
   end-to-end tests open the panel as a full tab and simulate the `activeTab` grant with host permissions
   for the fictional fixture origin. The real toolbar-click → side panel → `activeTab` flow has to be
   checked manually in desktop Chrome. That check is NOT RUN.
-- **Packs are not loaded by the panel yet** (F23 IN_PROGRESS). The panel's "Public pack" lane is empty.
+- **Packs are not loaded by the panel yet** (F23 PARTIAL). The panel and the web preview pass no pack,
+  and no reviewed bundled pack exists, so cloud candidate tests are never run against your intent (F01).
 - **Clause mutation (F28) is PARTIAL.** A page change marks the result STALE and a re-check reads the
-  new revision; this is proven end to end. STATUS does not yet show that each store mutation changes the
-  outcome.
+  new revision; this is proven end to end. STATUS's real-store measurement records outcome changes for
+  the *effective-time* and *access-clause* presets on trial A and an unchanged outcome for the
+  *paraphrase* preset. The other presets are not recorded as outcome changes. Real Nano on mutated text
+  is NOT RUN.
 - **"Show on page" is not implemented** (F25). Evidence quotes are shown in the panel but not
   highlighted on the merchant page.
-- **Not implemented:** "Untick add-on (preview)" (F32), the Evidence Hunter policy-link flow (F08), and
-  several other features. See the feature table in STATUS.
+- **Not mounted in the extension panel:** Promise Tests (F03, web preview only), the subscriptions
+  ledger (F38) and the commitment portfolio (F46). F38/F46 are pure logic with unit/property tests and a
+  jsdom-tested component; they have no real-browser run.
+- **Cross-merchant compare (F45)** exists only in the public studio, on fixed fictional synthetic
+  offers. Comparing your own saved private offers in the extension is not built.
+- **Not started or blocked:** F14, F36, F41 are NOT_STARTED; F44, F47–F50 are BLOCKED on external
+  approvals. F13, F19, F21, F26 are IN_PROGRESS. See the feature table in STATUS.
+
+### Documented residuals of the PARTIAL H slices
+
+- **Evidence Hunter (F08):** text in `title=` tooltips and emoji badges is not read, and scope text
+  outside the read window around a selection is refused as "context cut". It over-refuses by design;
+  every refusal explains itself. Text in images, CSS-generated text and text on CSS-painted images
+  make a selection unreadable. The N1 on-device model assist is NOT RUN (G0b).
+- **Drift Watch (F34, F16):** compares **page text only**: the saved renewal amount and billing period
+  for the same plan against the current page. Other-plan and multi-plan clauses, word or integer
+  amounts, decimal commas, split or multiplied charges, seasons, instalments and per-seat prices come
+  out *unresolved*. Email and receipt sources (F49) are not started, and the ad/confirmation comparison
+  (F16 E scope) is not started.
+- **Disarm (F32):** one optional checkbox, on the fictional demo store only (build-time origin plus
+  `/store/`). Changes made only through the CSSOM (for example `insertRule`) are not seen by the page
+  diff. The page-diff check relies on the fictional store's line pattern (an add-on as one contiguous
+  block of lines, only the order total allowed to change amount), and the "optional" classifier is
+  heuristic. It never clicks Buy and never submits.
+- **Promise Tests (F03):** only exact "cancel anytime" phrases scoped to the selected plan are tested;
+  paraphrases are skipped. Region, audience or review words that fall **outside the built-in lists**
+  still pass the scope check. Web preview only.
+- **Subscriptions/portfolio (F38/F46):** see above; persistent storage is off.
+
 - **Capture limits:** text hidden by an overlay is not detected. Contrast against background images or
   gradients, and `oklch()`/`color()` colours, count as unknown and pass. Shadow DOM and iframes are not
   traversed; shadow roots are counted as skipped coverage. The PII redactor is heuristic and
@@ -67,7 +108,8 @@ It does not mean it failed.
 
 ## Records and reminders
 
-- **Records are kept in memory only.** The panel keeps receipts in memory and loses them when it closes.
+- **Records are kept in memory only** (`EphemeralRecordStore` in the panel). The panel keeps receipts in
+  memory and loses them when it closes.
   Encrypted on-device storage (AES-GCM with AAD and a hash chain) is implemented. It passed a restart and
   tamper test in Playwright's Chromium, but it stays **off** until a restart test on the owner's desktop
   Chrome passes (NOT RUN).
@@ -93,11 +135,18 @@ From [`privacy-threat-model.md`](privacy-threat-model.md):
 - GitHub Actions CI is configured but was not executed from the build container. The recorded results
   come from runs in that container.
 
+## Test reliability
+
+- At commit `93fee2d` the first full Playwright run had **one intermittent browser failure that could
+  not be identified** (its artifacts were overwritten). The re-run passed 373/373. The cause is under
+  investigation; until it is found, treat the browser suite as having an unexplained flake.
+
 ## Release and hosting
 
 - The release extension build is BLOCKED until the owner provides the public Firebase web config.
-- Hosting is not deployed, so there is no hosted store or studio URL yet. The headers in `firebase.json`
+- Hosting is not deployed, so there is no hosted store, preview or studio URL yet. The headers in `firebase.json`
   have been checked only syntactically ([ADR-0006](ADR/0006-hosting-headers.md)).
 - The extension is not published on the Chrome Web Store.
 - The hackathon rules text was not verified verbatim from the build container.
-- `pnpm eval:real` is declared, but its script file is not in the repository at this commit.
+  **[OWNER: verify the current official rules and confirm compliance.]**
+- `pnpm eval:real` runs no model; it prints the owner-run procedures for G0b and G0c.

@@ -1,13 +1,16 @@
 # Devpost submission (draft)
 
-> Draft. Every claim was checked against [`STATUS.md`](STATUS.md) as of commit `14140a2`. Re-check
+> Draft. Every claim was checked against [`STATUS.md`](STATUS.md) as of commit `61da425`. Re-check
 > against STATUS on submission day, and update or remove anything that changed. **[OWNER: …]** marks
 > items only the owner can supply. Do not submit with placeholders left in.
 
 **Project name:** Square Deal
 
-**Tagline:** Crash-test a subscription checkout before you pay. Private on-device AI reads the page,
-and an exact engine shows the case that breaks your plan and how to exit.
+**Tagline:** Crash-test a subscription checkout before you pay. The page is read on your device
+(rules today; on-device AI designed in, not yet run), and an exact engine shows the case that breaks
+your plan and how to exit.
+
+**[OWNER: decide whether the tagline may mention on-device AI before the G0b run has happened.]**
 
 ---
 
@@ -39,16 +42,35 @@ Square Deal is a Chrome extension with a side panel. On a checkout page you choo
    cancellation", "I saw a charge"), get a local draft to send to the merchant, and download a calendar
    reminder.
 
+Further pieces, each PARTIAL in STATUS and CI-tested in rules-only mode:
+
+- **Evidence Hunter (F08):** when a fact is missing, you select the answering sentence on the same site,
+  preview it and confirm. It is used only if it is clearly in scope for the checkout plan; every
+  refusal says why.
+- **Drift Watch (F34):** re-check a saved record's page; a different renewal amount or billing period
+  for the same plan is shown as a change, with both quotes. Page text only.
+- **Disarm (F32):** on the fictional demo store only, untick one optional add-on after a preview and
+  your confirmation, with the new total verified and Undo. It never clicks Buy.
+- **Promise Tests (F03):** test exact "cancel anytime" wording against the page's own processing,
+  deadline and fee terms at three cancellation times. In the web preview only, not yet in the
+  extension panel.
+- **Compare offers (F45):** in the public studio, rank fixed fictional offers within one comparable
+  class and list the rest as not comparable, with reasons.
+- A subscriptions ledger and commitment portfolio (F38/F46) exist as tested logic but are **not yet
+  shown in the panel**.
+
 The result is one of: supported in the model, conflict found, no supported plan, unresolved, stale or
 unavailable. It is never "safe to buy". Unknown values are never treated as zero. Results are a model
 of the page under stated assumptions, not legal advice or a merchant guarantee.
 
-A separate **policy studio** is meant to use cloud Gemini on public, synthetic policy text. It proposes
+A separate **policy studio** is designed to use cloud Gemini on public, synthetic policy text (no real
+cloud call has been made yet). It proposes
 facts and test scenarios, validates them, and packages the accepted ones as a reusable, data-only
 **test pack**.
 
-A **fictional test store** with 12 scenarios and a mutation lab lets anyone edit a clause and watch the
-extension notice the change.
+A **fictional test store** with 14 scenarios and a mutation lab lets anyone edit a clause and watch the
+extension notice the change. A no-install **web preview** runs the same capture, rules, engine and panel
+UI on that store in one page, rules-only.
 
 ## How we built it
 
@@ -59,8 +81,10 @@ extension notice the change.
   precision and zone, and calendar months are real calendar months.
 - **Pure engine.** It has no network, DOM, storage, clock or randomness, enforced by lint and
   dependency rules. It enumerates modeled worlds, finds witnesses and breakpoints, and plans exits. The
-  engine's hackathon-scope core is recorded as PASS in CI: exact reference cases, 19 property invariants,
-  three adversarial review rounds, and a cross-check against an independent brute-force reference.
+  engine's hackathon-scope core is recorded as PASS in CI (G1): exact reference cases, 19 property
+  invariants at that gate, three adversarial review rounds, and a cross-check against an independent
+  brute-force reference. Later review fixes made every cancelling plan account for the exit fee (an
+  unknown fee is unresolved, never $0) and report an unknown cutoff inclusivity as unknown.
 - **Evidence first.** A model or rule may only propose a fact that cites an exact quote from the page.
   Numbers are re-parsed from the quote. The engine, not the model, computes every outcome.
 - **Privacy by construction, then tested.** A guard runs before the Firebase model is created. A strict
@@ -85,9 +109,11 @@ extension notice the change.
   always unreviewed candidates. A pack can add test scenarios to the private engine without the private
   side uploading anything.
 
-**Honest status of the hybrid path:** real on-device inference and real cloud inference had **not** run
-at the time of writing. Both are blocked on owner steps: a run on supported hardware, and a Firebase
-project with App Check. The extension panel does not import packs yet.
+**Honest status of the hybrid path:** real on-device inference (G0b) and real Firebase AI Logic cloud
+inference with App Check (G0c) are **NOT RUN** at the time of writing. Both need owner steps: a run on
+supported hardware, and a Firebase project with App Check. The release extension build is BLOCKED on
+the owner's config, and the hosted deploy is NOT RUN. Everything demonstrated so far is the
+**rules-only** path. The extension panel does not import packs yet.
 **[OWNER: replace this paragraph with the measured results from the G0b/G0c runs, as k/N with failures
 included, or keep it if they did not happen.]**
 
@@ -103,7 +129,8 @@ included, or keep it if they did not happen.]**
   by `connect-src`, so they are disabled at runtime and banned by lint.
 - **"Unknown is not zero."** Getting the engine to never return "supported" on missing, conflicting or
   stale data took three adversarial review rounds.
-- **Time.** We had four days and 50 planned features, so we cut scope honestly rather than faking it.
+- **Time.** We had a few days and 50 planned features, so we cut scope honestly rather than faking it.
+  STATUS records 6 PASS (H scope, CI only), 32 PARTIAL, 4 IN_PROGRESS, 3 NOT_STARTED and 5 BLOCKED.
 
 ## Accomplishments that we're proud of
 
@@ -114,12 +141,18 @@ included, or keep it if they did not happen.]**
   engine decision → page change marked stale → re-check. Zero canary egress and zero serious axe
   accessibility violations.
 - Result copy that is tested against banned assurance words.
+- Real-Chromium evidence for keyboard-operated what-ifs (F02), the next clarification question (F06),
+  two intents on one capture with zero storage writes (F11), and the meal-kit conflict rows (F12).
+- Latest full run in STATUS (commit `93fee2d`): unit 1259/1259, property 24/24, Playwright 373/373 on
+  re-run. The first full run had one intermittent browser failure that could not be identified; it is
+  under investigation.
 
 ## What's next
 
 - **[OWNER]** Real Gemini Nano run on supported hardware (G0b), and real cloud run with App Check (G0c).
 - Load packs into the extension panel, so the cloud-to-device bridge works end to end.
-- Finish clause-mutation outcomes, "Show on page" evidence highlighting, and the add-on preview.
+- Mount Promise Tests and the subscriptions ledger/portfolio in the extension panel; "Show on page"
+  evidence highlighting; record outcome changes for every clause-mutation preset.
 - Turn on encrypted on-device records after a real Chrome restart test.
 - The rest of the 50-feature plan: more languages, currencies and time zones; more offer types; and,
   only with explicit approvals, integrations such as email renewal watch and Android.
@@ -133,13 +166,14 @@ Playwright, axe-core, dependency-cruiser, ESLint, secretlint, pnpm, Claude Code 
 
 ## Links and required items
 
-- Public repository: **[OWNER]** (licence: Apache-2.0)
+- Public repository: **[OWNER]** (licence: Apache-2.0 in `LICENSE`; **[OWNER: confirm the licence
+  meets the hackathon rules]**)
 - Video (< 3 min, public, English captions): **[OWNER]**
-- Hosted store and studio: **[OWNER: URL after deploy]**
+- Hosted store, web preview and studio: **[OWNER: URL after deploy; hosted deploy NOT RUN]**
 - Extension ZIP + SHA-256 + load-unpacked steps: **[OWNER: after the release build]**, see
   [`judge-instructions.md`](judge-instructions.md)
 - Chrome version, Nano model version, hardware: **[OWNER: from the G0b run]**
 - App Check / project access through judging: **[OWNER]**
 - What existed before the submission period: **[OWNER: confirm; the repository history starts on
   26 Nov 2026 with the specification kit]**
-- Official rules re-verified on submission day: **[OWNER]**
+- Official rules re-verified on submission day, and compliance confirmed: **[OWNER]**
