@@ -327,3 +327,103 @@ test.describe('F12 intent matching on the real store (WP4)', () => {
     expect(fig(o, /^Minimum/)).toBe('$26.99');
   });
 });
+
+// ── WP-C (F13, H simple scope): option search in the exit plan on the real meal-kit page ─────────
+// The panel runs planExits with searchOptions. A real capture never claims a complete option list
+// (compile.ts: optionsComplete false), so the engine never treats a switch as working in every
+// modeled case here: the incomplete-option label appears and no "Switch to …" is suggested. The
+// expected rendering is derived from the engine itself (same rules → compile steps, in Node, with
+// option search), never from a hard-coded answer.
+test.describe('F13 option search on the real store (WP-C)', () => {
+  const NO_AUTO = /we will switch|we(?:’|')ll switch|switching for you|switch(?:ed)? (?:it )?for you|automatically (?:switch|change|select)|auto-?(?:switch|change|select)|we changed|we selected/i;
+
+  async function openChecked(c: Case): Promise<{ store: Page; panel: Page; tabId: number; consoleErrors: string[] }> {
+    const { page: store } = await openStore(c);
+    const panel = await e.ctx.newPage();
+    const consoleErrors: string[] = [];
+    panel.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+    panel.on('pageerror', (err) => consoleErrors.push(err.message));
+    await panel.goto(`chrome-extension://${e.id}/panel.html`);
+    await panel.getByRole('button', { name: 'Refresh tab list' }).click();
+    await panel.getByRole('combobox', { name: 'Tab to check' }).selectOption({ label: `${TITLE} — ${SHOP}` });
+    await panel.getByRole('button', { name: 'Check this page' }).click();
+    await expect(panel.getByText(/^Read: |Couldn.t read the page/).first()).toBeVisible({ timeout: 15_000 });
+    await panel.getByLabel('Most you want to pay in total (US dollars, optional)').fill(c.budget ?? '25.00');
+    await panel.getByLabel('Check charges up to (UTC)').fill(utcMinute(HORIZON));
+    await panel.getByLabel('Requirement').selectOption('eq');
+    await panel.getByLabel('Units').fill('1');
+    await panel.getByRole('button', { name: 'Review requirements' }).click();
+    await panel.getByRole('button', { name: 'Confirm requirements' }).click();
+    await panel.locator('.sd-exit').first().waitFor({ timeout: 5_000 });
+    const tabId = await e.harness.evaluate((u) => globalThis.__sdCaptureHarness.tabIdFor(u), store.url());
+    return { store, panel, tabId, consoleErrors };
+  }
+
+  /** The engine's own option-search decision for the same capture and intent (diagnostic replay of the controller steps). */
+  async function engineFor(tabId: number, budgetMinor: string) {
+    const { compileOffer, mergeRulesAndModel, rulesExtract, validateProposal } = await import('@sd/extract');
+    const { planExits } = await import('@sd/engine');
+    const cap = (await capture(e, tabId)) as never as import('@sd/domain').CaptureResult;
+    const now = instant(Date.now() - (Date.now() % 1000));
+    const intent: Intent = {
+      id: 'intent_f13', revision: 'r1', currency: 'USD', horizonEnd: `${utcMinute(HORIZON)}:00Z`, recurrencePolicy: 'no_renewal_charge',
+      explicitlyConfirmed: true, confirmedAt: now, maxTotal: { currency: 'USD', minor: budgetMinor }, quantity: { op: 'eq', n: 1 },
+    };
+    const rules = validateProposal(rulesExtract(cap), cap).proposal;
+    const offer = (await compileOffer(mergeRulesAndModel(rules, null), cap, { now, merchantKey: 'shop.sd-fixture.test', zone: 'UTC' })).offer;
+    return { offer, d: planExits({ offer, intent, now, searchOptions: true }) };
+  }
+
+  const changesOption = (ps: { recommended: { optionId: string } | null; baseline: { optionId: string } } | null | undefined): boolean =>
+    ps?.recommended ? ps.recommended.optionId !== ps.baseline.optionId : false;
+
+  for (const c of [
+    { scenario: 'mealkit-intro-a', mutation: 'none', meal: true },
+    { scenario: 'mealkit-intro-a', mutation: 'none', meal: true, budget: '30.00' },
+    { scenario: 'mealkit-intro-a', mutation: 'none', meal: true, plan: 'one-time', budget: '30.00' },
+  ] satisfies Case[]) {
+    test(`F13 ${c.plan ? keyOf(c) : `${keyOf(c)} [budget $${c.budget ?? '25.00'}]`}: the exit plan shows what the option search decides; nothing is switched for you`, async () => {
+      const { store, panel, tabId, consoleErrors } = await openChecked(c);
+      const checkedBefore = await store.locator('input[name="plan"]:checked').getAttribute('id');
+      const exit = panel.locator('.sd-exit').first();
+      const text = ((await exit.textContent()) ?? '').replace(/\s+/g, ' ');
+      const plan = (await exit.locator('.sd-plan').count()) > 0 ? ((await exit.locator('.sd-plan').textContent()) ?? '').trim() : '';
+      const { offer, d } = await engineFor(tabId, String(Math.round(Number(c.budget ?? '25.00') * 100)));
+      const ps = d.planSearch;
+      console.log(`[observation] F13 ${keyOf(c)}: engine state=${d.state} optionsComplete=${offer.optionsComplete} recommended=${ps?.recommended?.optionId ?? 'none'} message=${ps?.message ?? ''} rendered plan="${plan}" text="${text}"`);
+
+      // The search compared the other option on the page (only options the capture holds).
+      expect(offer.options.length).toBeGreaterThan(1);
+      expect(new Set(ps?.candidates.map((x) => x.plan.optionId))).toEqual(new Set(offer.options.map((o) => o.id)));
+      expect(offer.optionsComplete).toBe(false);
+      // Rendered recommendation follows the engine exactly.
+      if (ps?.recommended) {
+        const rec = ps.recommended;
+        const label = offer.options.find((o) => o.id === rec.optionId)?.label ?? '';
+        expect(plan.startsWith(rec.optionId === offer.selectedOptionId ? 'Buy the option shown' : `Switch to ${label}`)).toBe(true);
+      } else {
+        expect(plan).toBe('');
+      }
+      // Incomplete option list: never a switch to another option, and the list is labelled.
+      expect(changesOption(ps)).toBe(false);
+      expect(plan).not.toMatch(/^Switch to /);
+      expect(text).toMatch(/the page may have options we didn’t see/i);
+      // A switch that meets every requirement but rests on the incomplete list is shown as not suggested.
+      for (const k of ps?.candidates ?? []) {
+        if (k.plan.optionId === ps?.baseline.optionId || k.violated.length > 0 || k.unresolved.length > 0 || !k.coverageComplete) continue;
+        const label = offer.options.find((o) => o.id === k.plan.optionId)?.label ?? '';
+        const row = exit.locator('.sd-table tbody tr', { hasText: `Switch to ${label}` }).first();
+        await expect(row).toContainText('Not suggested: the page may have options we didn’t see');
+      }
+      expect(text).toContain('Discounts that depend on other choices aren’t modeled.');
+      // Copy and controls: nothing switches, selects or changes the merchant page.
+      expect(text).not.toMatch(NO_AUTO);
+      expect(text).toContain('Square Deal never cancels, buys or changes anything for you.');
+      expect(await exit.locator('button, a[href], input, select').count()).toBe(0);
+      expect(await panel.getByRole('button', { name: /switch|select (?:this|the) option|apply/i }).count()).toBe(0);
+      expect(await store.locator('input[name="plan"]:checked').getAttribute('id')).toBe(checkedBefore);
+      expect(consoleErrors).toEqual([]);
+      await panel.close();
+    });
+  }
+});

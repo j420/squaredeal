@@ -457,7 +457,7 @@ export class PanelController {
     const plan = { optionId: offer.selectedOptionId, addOnIds: offer.addOns.filter((a) => a.initiallySelected).map((a) => a.id), purchaseAt: now, cancelRequestAt: cancelAt };
     let base: Omit<Computed, 'packTests' | 'promiseTests'>;
     try {
-      base = { verify: evaluate({ ...input, plans: [plan] }), plan: planExits(input), total: trueTotal(input), cancelAt };
+      base = { verify: evaluate({ ...input, plans: [plan] }), plan: exitPlanFor(input), total: trueTotal(input), cancelAt };
     } catch {
       // EngineInputError: the compiled offer/intent is outside what the engine accepts. Fail closed (no pack tests either).
       try { return { verify: evaluate({ ...input, unavailable: true }), plan: null, total: null, packTests: null, cancelAt, promiseTests: null }; } catch { return { verify: null, plan: null, total: null, packTests: null, cancelAt, promiseTests: null }; }
@@ -481,6 +481,21 @@ export class PanelController {
     } catch { return null; }
   }
 }
+
+/**
+ * F13: the exit plan also compares the other options inspected on the page (planExits with
+ * searchOptions). Comparing options multiplies the candidate plans; when that comparison hits the
+ * engine's candidate-plan cap but the selected option alone does not, the complete selected-option
+ * search is shown instead (a truncated search would hide a plan the complete one finds). The panel
+ * then names no other option: the view's option note appears only when options were compared.
+ */
+function exitPlanFor(input: { offer: Offer; intent: Intent; now: Instant }): EngineDecision {
+  const searched = planExits({ ...input, searchOptions: true });
+  if (input.offer.options.length < 2 || !candidateCapped(searched)) return searched;
+  const selectedOnly = planExits(input);
+  return candidateCapped(selectedOnly) ? searched : selectedOnly;
+}
+const candidateCapped = (d: EngineDecision): boolean => d.coverage.gaps.some((g) => g.kind === 'cap' && g.factor === 'candidate_plans');
 
 /**
  * F03: exact "cancel anytime" sentences from the capture's evidence (rules, no model), at most

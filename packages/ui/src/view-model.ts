@@ -655,6 +655,12 @@ export type ExitPlanView = {
   reasons: string[];
   candidates: { key: string; text: string; result: string; worst: string }[];
   note: string;
+  /**
+   * F13: set when the search compared other options inspected on the page. States the limits of the
+   * option comparison (each option's price as stated; discounts that depend on other choices are not
+   * modeled). Null when only the selected option was checked.
+   */
+  optionsNote: string | null;
   /** Some cited evidence is the user's own note: the chip text, else null (wording only; state unchanged). */
   userReportChip: string | null;
 };
@@ -681,11 +687,23 @@ export function exitPlanView(d: EngineDecision, offer?: Offer, registry?: Readon
     const factor = d.coverage.gaps.find((g) => g.kind === 'cap');
     reasons.push(capText(factor?.kind === 'cap' ? factor.factor : 'candidate_plans'));
   }
-  if (ps?.message === 'no matching option among inspected choices') reasons.push('No option we could see on the page fits, and the page may have options we didn’t see.');
-  if (d.state === 'UNRESOLVED' && reasons.length === 0) reasons.push('Some plans may work, but it depends on terms the page doesn’t state clearly.');
+  // F13: another option was compared. With an incomplete option list the engine never treats an
+  // option change as working in every modeled case, so no switch is suggested; the label says why.
+  const optionSearch = ps ? ps.candidates.some((c) => c.plan.optionId !== ps.baseline.optionId) : false;
+  const optionsIncomplete = optionSearch && (offer ? !offer.optionsComplete : d.coverage.gaps.some((g) => g.kind === 'options_incomplete'));
+  const notSuggested = (c: PlanCandidate): boolean => optionsIncomplete && ps !== null && c.plan.optionId !== ps.baseline.optionId
+    && !c.robust && c.violated.length === 0 && c.unresolved.length === 0 && c.coverageComplete;
+  const anyNotSuggested = ps?.candidates.some(notSuggested) ?? false;
+  const noOptionFits = ps?.message === 'no matching option among inspected choices' && ps.candidates.every((c) => c.violated.length > 0);
+  const optionReason = anyNotSuggested || (optionsIncomplete && !noOptionFits) ? OPTIONS_INCOMPLETE_TEXT
+    : noOptionFits ? 'No option we could see on the page fits, and the page may have options we didn’t see.' : null;
+  // Unclear terms are named unless a cap, a fitting-but-unsuggested switch or "no option fits" already explains the result.
+  if (d.state === 'UNRESOLVED' && !limited && !anyNotSuggested && !noOptionFits) reasons.push('Some plans may work, but it depends on terms the page doesn’t state clearly.');
+  if (optionReason) reasons.push(optionReason);
   const definite = definiteWorlds(d);
   const resultWord = (c: PlanCandidate): string => {
     if (c.robust) return 'Works in every modeled case';
+    if (notSuggested(c)) return 'Not suggested: the page may have options we didn’t see';
     const labels = joinAnd(c.violated.map((x) => CONSTRAINT_LABELS[x]));
     if (c.violated.length > 0) return c.worldIds.some((w) => definite.has(w)) ? `Conflicts with ${labels}` : `May conflict with ${labels}`;
     return 'Depends on unclear terms';
@@ -702,9 +720,13 @@ export function exitPlanView(d: EngineDecision, offer?: Offer, registry?: Readon
     reasons,
     candidates: (ps?.candidates ?? []).map((c) => ({ key: c.planId, text: planLine(c.plan, offer).text, result: resultWord(c), worst: fmtMoney(c.worstTotal) })),
     note: 'Square Deal never cancels, buys or changes anything for you. Your requirements, including your budget, are kept exactly as you set them.',
+    optionsNote: optionSearch ? OPTIONS_NOTE : null,
     userReportChip: userReport ? USER_REPORT_CHIP : null,
   };
 }
+
+const OPTIONS_INCOMPLETE_TEXT = 'The page may have options we didn’t see, so we don’t suggest switching to a different option.';
+const OPTIONS_NOTE = 'Other options are compared only as the page states each one. Discounts that depend on other choices aren’t modeled. Any switch is yours to make on the page.';
 
 // ── Clarification (F06) ───────────────────────────────────────────────────────────────────────
 
