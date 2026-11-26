@@ -46,7 +46,7 @@ async function render(capture: CaptureResult, reply: (m: DisarmRequest) => unkno
 const click = async (b: HTMLButtonElement | undefined) => { expect(b).toBeDefined(); await act(async () => { b!.click(); await new Promise((r) => setTimeout(r, 0)); }); };
 const performed = (m: DisarmRequest, after: CaptureResult, observedState = 'unchecked') => ({
   type: 'sd.actionObserved', requestId: m.requestId, token: m.token, op: m.op, controlId: m.controlId, status: 'performed',
-  observedState, afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, rowPresentationChanged: false, hiddenAreasChanged: false, after: { ...after, requestId: m.requestId },
+  observedState, afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, rowPresentationChanged: false, hiddenAreasChanged: false, undoEligible: true, after: { ...after, requestId: m.requestId },
 });
 
 describe('DisarmCard', () => {
@@ -88,6 +88,14 @@ describe('DisarmCard', () => {
     expect(v.text()).not.toContain('Verified');
     expect(v.button('Undo (tick it again)')).toBeUndefined();
     expect(v.text()).toContain('If you want the add-on back, you can tick it yourself on the page.');
+  });
+
+  it('R7: panel verified but the content script judged the untick NOT clean → Verified shown, but no Undo (stricter wins)', async () => {
+    const v = await render(page({ total: '$4.99', state: 'checked' }), (m) => ({ ...performed(m, page({ rev: REV2, total: '$0.00', state: 'unchecked' })), undoEligible: false }));
+    await click(v.button('Preview untick'));
+    await click(v.button('Confirm: untick it'));
+    expect(v.text()).toContain('is now unticked and the page total shows $0.00, as modeled.');
+    expect(v.button('Undo (tick it again)')).toBeUndefined();
   });
 
   it('box did not change → "Page didn’t change as expected; nothing else touched.", no Undo', async () => {

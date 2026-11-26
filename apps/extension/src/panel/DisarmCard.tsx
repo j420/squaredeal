@@ -94,7 +94,8 @@ export function DisarmCard({ capture, currentRevision, api }: { capture: Capture
       if (check.kind === 'verified') {
         // The label shown is what the page shows NOW for that control.
         const label = check.afterLabel;
-        const undo = undoFrom(check.afterControlId, check.after, check.observedTotal);
+        // Stricter verdict wins: Undo only if the content script also judged the untick clean (R7).
+        const undo = r.undoEligible ? undoFrom(check.afterControlId, check.after, check.observedTotal) : null;
         setView({ kind: 'verified', op: v.op, label, observed: check.observedTotal, undo: undo ? { ...undo, cand: { ...undo.cand, label } } : null });
       } else {
         // R6: Undo is offered ONLY from a clean Verified state. After any mismatch the page may have
@@ -136,7 +137,7 @@ export function DisarmCard({ capture, currentRevision, api }: { capture: Capture
         <div role="status" className="sd-disarm__result">
           <p><strong>Verified in the page text Square Deal can read:</strong> “{view.label}” is now {view.op === 'untick' ? 'unticked' : 'ticked'} and the page total shows {fmt(view.observed)}, as modeled.</p>
           <p className="sd-muted">Square Deal changed only this box. It did not press Buy or submit anything. This is what the page shows, not a confirmation from the merchant.</p>
-          {undoButton(view.undo)}
+          {view.undo ? undoButton(view.undo) : view.op === 'untick' ? <p className="sd-muted">Square Deal can’t offer Undo here because other parts of the page changed too. If you want the add-on back, you can tick it yourself on the page.</p> : null}
         </div>
       ) : null}
       {view.kind === 'failed' ? (

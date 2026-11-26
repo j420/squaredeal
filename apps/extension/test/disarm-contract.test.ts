@@ -45,7 +45,7 @@ describe('DisarmResultSchema', () => {
     expect(DisarmResultSchema.safeParse({ ...base, status: 'refused', reason: 'stale_revision', detail: 'x' }).success).toBe(false);
   });
   it('performed carries the observed value and a fresh capture, nothing else', () => {
-    const p = { ...base, status: 'performed', observedState: 'unchecked', afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, rowPresentationChanged: false, hiddenAreasChanged: false, after };
+    const p = { ...base, status: 'performed', observedState: 'unchecked', afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, rowPresentationChanged: false, hiddenAreasChanged: false, undoEligible: true, after };
     expect(DisarmResultSchema.safeParse(p).success).toBe(true);
     expect(DisarmResultSchema.safeParse({ ...p, modeledTotal: '0.00' }).success).toBe(false);
     expect(DisarmResultSchema.safeParse({ ...p, after: { ...after, html: '<b>' } }).success).toBe(false);

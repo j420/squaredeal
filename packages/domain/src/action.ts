@@ -110,6 +110,13 @@ export const DisarmResultSchema = z.discriminatedUnion('status', [
      * trust boundary). Never "Verified" then (R6).
      */
     hiddenAreasChanged: z.boolean(),
+    /**
+     * The content script's OWN verdict that this untick was clean (box identity unchanged, no
+     * hidden-area / row-presentation / attribute / generated-text change, no element added, and
+     * every text change limited to amounts or to removing the add-on's own line items). Undo is
+     * possible only when this is true AND the panel also verified the result (stricter wins).
+     */
+    undoEligible: z.boolean(),
     /** Fresh read-only capture after the page settled (same contract and limits as sd.capture). */
     after: CaptureResultSchema,
   }),

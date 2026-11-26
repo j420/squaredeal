@@ -357,3 +357,26 @@ test('R6 state check (content script): text appearing after the untick refuses a
   expect(outcome(await rawSend(panel, tabId, msg(c2, careId(c2), { op: 'retick', expected: 'unchecked' })))).toBe('performed:checked');
   await panel.close();
 });
+
+test('R7 content script is the authority: after an untick that changed the page (siblingconsent, cuefree, siblingchange, dataattr), a raw retick with a valid token and the current revision is refused; baseline re-ticks', async () => {
+  for (const v of ['siblingconsent', 'cuefree', 'siblingchange', 'dataattr']) {
+    const { page, tabId } = await openFixture(e, `store/r3.html?v=${v}`);
+    const { panel } = await openPanel();
+    const c = await rawCapture(panel, tabId);
+    const r = DisarmResultSchema.parse(await rawSend(panel, tabId, msg(c, careId(c))));
+    expect(r.status === 'performed' ? `performed:${r.observedState}:eligible=${r.undoEligible}` : r.reason, v).toBe('performed:unchecked:eligible=false');
+    const c2 = await rawCapture(panel, tabId); // current revision: the revision check passes
+    expect(outcome(await rawSend(panel, tabId, msg(c2, careId(c2), { op: 'retick', expected: 'unchecked' }))), v).toBe('identity_mismatch');
+    await expect(page.locator('#care'), v).not.toBeChecked();
+    await panel.close();
+  }
+  const { page, tabId } = await openFixture(e, 'store/r3.html?v=baseline');
+  const { panel } = await openPanel();
+  const c = await rawCapture(panel, tabId);
+  const r = DisarmResultSchema.parse(await rawSend(panel, tabId, msg(c, careId(c))));
+  expect(r.status === 'performed' && r.undoEligible).toBe(true);
+  const c2 = await rawCapture(panel, tabId);
+  expect(outcome(await rawSend(panel, tabId, msg(c2, careId(c2), { op: 'retick', expected: 'unchecked' })))).toBe('performed:checked');
+  await expect(page.locator('#care')).toBeChecked();
+  await panel.close();
+});

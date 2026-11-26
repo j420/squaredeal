@@ -175,6 +175,92 @@ function readableState(doc: Document, snap: Snapshot | null, onlyHarness: boolea
   return sha256Hex(parts.join('\n'));
 }
 
+const AMOUNT_TOKEN_RE = /(?:US\$|\$|USD\s?)\d[\d,]*(?:\.\d+)?/g;
+const LINE_FILLER_RE = /\b(today|now|due|each|per|month|year|monthly|yearly)\b/gi;
+
+type Inventory = { texts: Map<string, number>; elements: Map<string, number>; generated: Map<string, number> };
+const bump = (m: Map<string, number>, k: string): void => { m.set(k, (m.get(k) ?? 0) + 1); };
+/**
+ * Whole-document inventory for the untick-cleanliness verdict: every non-blank text node (coarse
+ * visibility + text with amounts masked), every element (tag + sorted attributes, excluding the
+ * box's own `checked`), and all generated text. null = over MAX_STATE_ELEMENTS (unknown).
+ */
+function inventory(doc: Document, box: Element): Inventory | null {
+  const root = docElement(doc);
+  if (!root) return null;
+  const texts = new Map<string, number>(), elements = new Map<string, number>(), generated = new Map<string, number>();
+  let count = 0;
+  const element = (el: Element): boolean => {
+    if (++count > MAX_STATE_ELEMENTS) return false;
+    const names = (elGetAttributeNames.call(el) as string[]).filter((n) => !(el === box && n === 'checked')).sort();
+    bump(elements, `${tagName(el)}|${names.map((n) => `${n}=${attr(el, n) ?? ''}`).join('&')}`);
+    for (const pseudo of ['::before', '::after', '::marker'] as const) {
+      let c: string;
+      try { c = pseudoStyle(el, pseudo).content; } catch { c = '\u0000unreadable'; }
+      if (c !== '' && c !== 'none' && c !== 'normal') bump(generated, `${pseudo}|${c}`);
+    }
+    return true;
+  };
+  if (!element(root)) return null;
+  const walker = treeWalker(doc, root, () => NodeFilter.FILTER_ACCEPT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (nodeType(n) === Node.ELEMENT_NODE) { if (!element(n as Element)) return null; continue; }
+    if (nodeType(n) !== Node.TEXT_NODE) continue;
+    const text = norm(textData(n as Text));
+    const parent = parentElement(n);
+    if (!text || !parent) continue;
+    let vis = 'h';
+    try {
+      if (elCheckVis.call(parent, { opacityProperty: true, visibilityProperty: true, checkVisibilityCSS: true, contentVisibilityAuto: true })) {
+        const r = textRect(doc, n as Text);
+        vis = r.width > 0 && r.height > 0 ? 'v' : 'z';
+      }
+    } catch { vis = 'u'; }
+    bump(texts, `${vis}|${text}`);
+  }
+  return { texts, elements, generated };
+}
+const minusKeys = (a: Map<string, number>, b: Map<string, number>): string[] => {
+  const out: string[] = [];
+  for (const [k, n] of a) for (let i = b.get(k) ?? 0; i < n; i++) out.push(k);
+  return out;
+};
+/**
+ * Untick cleanliness, decided here (the content script is the authority for Undo):
+ *  - no element and no generated (::before/::after/::marker) text added anywhere (removals allowed);
+ *  - texts compared with amounts masked: nothing may appear; a text may disappear only if it is
+ *    visible and is one of the add-on's own line items (its amount, if any, equals the add-on's,
+ *    and its remaining words are part of the label, e.g. "Priority Support", "$4.99 today").
+ */
+function untickWasClean(before: Inventory, after: Inventory, label: string): boolean {
+  if (minusKeys(after.generated, before.generated).length > 0) return false; // no new generated text
+  if (minusKeys(after.elements, before.elements).length > 0) return false;
+  const mask = (m: Map<string, number>): Map<string, number> => {
+    const out = new Map<string, number>();
+    for (const [k, n] of m) for (let i = 0; i < n; i++) bump(out, k.replace(AMOUNT_TOKEN_RE, '\u00A4'));
+    return out;
+  };
+  const mb = mask(before.texts), ma = mask(after.texts);
+  if (minusKeys(ma, mb).length > 0) return false; // something appeared (new text, or text revealed)
+  const labelAmounts = (label.match(AMOUNT_TOKEN_RE) ?? []).map((x) => x.replace(/\s+/g, ''));
+  const labelL = label.toLowerCase();
+  // Removed texts, with their ORIGINAL amounts (from the unmasked before-inventory).
+  const removedRaw = minusKeys(before.texts, after.texts);
+  const removedMasked = minusKeys(mb, ma);
+  if (removedMasked.length === 0) return true;
+  for (const k of removedMasked) {
+    const [vis, ...rest] = k.split('|');
+    const maskedText = rest.join('|');
+    if (vis !== 'v') return false;
+    const raw = removedRaw.find((r) => r.replace(AMOUNT_TOKEN_RE, '\u00A4') === k);
+    const amounts = raw ? (raw.split('|').slice(1).join('|').match(AMOUNT_TOKEN_RE) ?? []).map((x) => x.replace(/\s+/g, '')) : [];
+    if (amounts.length > 1 || (amounts.length === 1 && !labelAmounts.includes(amounts[0] ?? ''))) return false;
+    const words = maskedText.replace(/\u00A4/g, ' ').replace(LINE_FILLER_RE, ' ').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (words !== '' && (words.length < 3 || !labelL.includes(words))) return false;
+  }
+  return true;
+}
+
 /** R6: the page is completely readable: complete capture, no frames/objects/embeds anywhere. */
 function pageCompleteFor(doc: Document, snap: Snapshot): boolean {
   const c = snap.coverage;
@@ -237,7 +323,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
   const remembered = new Map<string, Map<string, RememberedIdentity>>();
   /** element → context digest at the moment WE unticked it (Undo only restores that same box + wording). */
   /** element → identity digest + whole-page readable state right after WE unticked it (R6). */
-  const untickedByUs = new WeakMap<Element, { digest: string; postState: string | null }>();
+  const untickedByUs = new WeakMap<Element, { digest: string; postState: string | null; clean: boolean }>();
 
   const remember = (snap: Snapshot): void => {
     const ids = new Map<string, RememberedIdentity>();
@@ -367,7 +453,8 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
       pageUrl, demoOrigins: opts.demoStoreOrigins, currentRevision: before.revision,
       remembered: remembered.get(req.revision)?.get(req.controlId) ?? null,
       target, untickedContextDigest: ours?.digest ?? null, pageComplete: complete,
-      stateMatchesUntick: req.op === 'retick' && ours !== undefined && ours.postState !== null && complete
+      // R7: Undo only after an untick this script itself judged clean, from exactly the post-untick state.
+      stateMatchesUntick: req.op === 'retick' && ours !== undefined && ours.clean && ours.postState !== null && complete
         && readableState(doc, before, false) === ours.postState,
     });
     if (refusal || !(el instanceof HTMLInputElement) || !checkedSetter) return refuse(req, refusal ?? 'not_checkbox');
@@ -377,6 +464,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     const genBefore = presentationText(el);
     const boxGenBefore = fullPresentationText(doc, el);
     const harnessBefore = readableState(doc, null, true);
+    const invBefore = req.op === 'untick' ? inventory(doc, el) : null;
     const recording = startRecording(el);
     // eslint-disable-next-line no-restricted-properties -- F32 single audited write: native setter
     Reflect.apply(checkedSetter, el, [want]);
@@ -399,11 +487,20 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     const postState = pageCompleteFor(doc, after) ? readableState(doc, after, false) : null;
     remember(after);
     const observed = inputChecked(el) ? 'checked' : 'unchecked';
-    if (observed === TARGET_FOR[req.op]) {
-      if (req.op === 'untick' && target) untickedByUs.set(el, { digest: target.contextDigest, postState }); else untickedByUs.delete(el);
-    }
     let afterControlId: string | null = null;
     for (const [id, x] of after.controlElements) if (x === el) afterControlId = id;
+    // R7: the content script's own verdict on whether this untick was clean.
+    let clean = false;
+    if (req.op === 'untick' && target && invBefore && postState !== null && afterControlId !== null && observed === 'unchecked') {
+      const afterFacts = factsFor(after, afterControlId);
+      const invAfter = inventory(doc, el);
+      clean = afterFacts !== null && afterFacts.contextDigest === target.contextDigest
+        && !hiddenAreasChanged && !rowPresentationChanged && !attributesChanged && invAfter !== null
+        && untickWasClean(invBefore, invAfter, after.snippets.find((s) => s.evidenceId === after.controls.find((c) => c.controlId === afterControlId)?.labelEvidenceId)?.text ?? '');
+    }
+    if (observed === TARGET_FOR[req.op]) {
+      if (req.op === 'untick' && target) untickedByUs.set(el, { digest: target.contextDigest, postState, clean }); else untickedByUs.delete(el);
+    }
     const stateOf = (snap: Snapshot): Map<Element, string> => {
       const m = new Map<Element, string>();
       for (const c of snap.controls) { const x = snap.controlElements.get(c.controlId); if (x && x !== el) m.set(x, `${c.state}\u0000${String(c.disabled)}`); }
@@ -414,7 +511,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     for (const [x, v] of b) if (a.get(x) !== v) otherControlsChanged = true;
     return {
       type: 'sd.actionObserved', requestId: req.requestId, token: req.token, op: req.op, controlId: req.controlId, status: 'performed',
-      observedState: observed, afterControlId, otherControlsChanged, outsideAttributesChanged, rowPresentationChanged, hiddenAreasChanged, after: toCaptureResult(after, req.requestId, instantNow()),
+      observedState: observed, afterControlId, otherControlsChanged, outsideAttributesChanged, rowPresentationChanged, hiddenAreasChanged, undoEligible: clean, after: toCaptureResult(after, req.requestId, instantNow()),
     };
   }
 
