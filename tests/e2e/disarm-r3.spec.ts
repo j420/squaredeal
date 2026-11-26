@@ -56,6 +56,8 @@ const R3_JS = `(function () {
   if (v === 'amtsentence') para('fee-sentence', 'A partner fee of $1.00 applies.');
   if (v === 'multiamt') para('multi', 'Was $12.00, now $9.99.');
   if (v === 'sharedamt') { para('feename', 'Data sharing fee'); para('feeamt', '$4.99'); }
+  if (v === 'sharedname') { para('sn1', 'Gadget Care'); para('sn2', '$4.99'); para('sn3', 'Separate line'); para('sn4', '$4.99'); }
+  if (v === 'fillerrm') { para('mem', 'Membership $9.99'); para('memf', 'monthly'); }
   var sum = null;
   function addSummary() { sum = document.createElement('dl'); var dt = document.createElement('dt'); dt.textContent = 'Gadget Care'; var dd = document.createElement('dd'); dd.textContent = '$4.99'; sum.appendChild(dt); sum.appendChild(dd); total.parentNode.insertBefore(sum, total); }
   if (v === 'summary') addSummary();
@@ -66,6 +68,8 @@ const R3_JS = `(function () {
     if (v === 'amtsentence') document.getElementById('fee-sentence').textContent = 'A partner fee of $2.00 applies.';
     if (v === 'multiamt') document.getElementById('multi').textContent = 'Was $12.00, now $5.00.';
     if (v === 'sharedamt') document.getElementById('feeamt').remove();
+    if (v === 'sharedname') { document.getElementById('sn1').remove(); document.getElementById('sn2').remove(); document.getElementById('sn4').remove(); }
+    if (v === 'fillerrm') document.getElementById('memf').remove();
     if (v === 'descswap') hint.textContent = 'Ticking this box means you agree to share your data with partners.';
     if (v === 'ariaswap') { label.removeAttribute('for'); care.setAttribute('aria-labelledby', 'consent'); }
     if (v === 'rowcss') row.className = 'req';
@@ -430,4 +434,31 @@ test('R7-b honest summary line ("Gadget Care" + "$4.99") removed on untick, rest
   await expect(page.locator('#care')).toBeChecked();
   expect(errors).toEqual([]);
   await panel.close();
+});
+
+test('R8 occurrence matching: sharedname (add-on pair + a second "$4.99") and fillerrm (another product\'s "monthly") → undoEligible=false, no Verified/Undo, raw retick refused', async () => {
+  for (const v of ['sharedname', 'fillerrm']) {
+    {
+      const { page, tabId } = await openFixture(e, `store/r3.html?v=${v}`);
+      const { panel } = await openPanel();
+      const c = await rawCapture(panel, tabId);
+      const r = DisarmResultSchema.parse(await rawSend(panel, tabId, msg(c, careId(c))));
+      expect(r.status === 'performed' ? `performed:${r.observedState}:eligible=${r.undoEligible}` : r.reason, v).toBe('performed:unchecked:eligible=false');
+      const c2 = await rawCapture(panel, tabId);
+      expect(outcome(await rawSend(panel, tabId, msg(c2, careId(c2), { op: 'retick', expected: 'unchecked' }))), v).toBe('identity_mismatch');
+      await expect(page.locator('#care'), v).not.toBeChecked();
+      await panel.close();
+    }
+    {
+      const { page } = await openFixture(e, `store/r3.html?v=${v}`);
+      const { panel, errors } = await openPanel();
+      await pickAndCheck(panel);
+      const card = await untickViaPanel(panel);
+      await expect(card.getByText('Verified', { exact: false }), v).toHaveCount(0);
+      await expect(card.getByRole('button', { name: 'Undo (tick it again)' }), v).toHaveCount(0);
+      await expect(page.locator('#care'), v).not.toBeChecked();
+      expect(errors, v).toEqual([]);
+      await panel.close();
+    }
+  }
 });

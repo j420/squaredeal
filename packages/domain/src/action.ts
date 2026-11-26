@@ -182,3 +182,33 @@ export function classifyOptional(t: { label: string; description: readonly strin
   if (all.some((x) => NEGATION_RE.test(x) || MANDATORY_LIKE_RE.test(x))) return 'unknown';
   return [label, ...description].some((x) => OPTIONAL_WORD_RE.test(x)) ? 'optional' : 'unknown';
 }
+
+// ---- removed-line matching (R8): shared by the content-script verdict and the panel check ----
+
+export type LineKind = 'name' | 'amount' | 'filler' | 'other';
+/**
+ * Align `shorter` as a subsequence of `longer` (greedy, earliest match); the unmatched entries of
+ * `longer` are the lines that went away. They are accepted only as ONE contiguous add-on block,
+ * matched occurrence by occurrence in document order, each line consumed once:
+ *   [name line] then optional [amount-only line] then optional [filler line(s)].
+ * Returns every line not consumed by that block, plus every entry of `shorter` that could not be
+ * aligned (it appeared or moved). Empty result = the change is exactly one add-on block (or none).
+ */
+export function unconsumedLines(longer: readonly string[], shorter: readonly string[], kind: (line: string) => LineKind): string[] {
+  const removedIdx: number[] = [];
+  let j = 0;
+  for (let i = 0; i < longer.length; i++) {
+    if (j < shorter.length && longer[i] === shorter[j]) j++; else removedIdx.push(i);
+  }
+  const unmatchedShorter = shorter.slice(j);
+  const accepted = new Set<number>();
+  const removed = new Set(removedIdx);
+  const start = removedIdx[0];
+  if (start !== undefined && kind(longer[start] ?? '') === 'name') {
+    accepted.add(start);
+    let p = start + 1;
+    if (removed.has(p) && kind(longer[p] ?? '') === 'amount') { accepted.add(p); p++; }
+    while (removed.has(p) && kind(longer[p] ?? '') === 'filler') { accepted.add(p); p++; }
+  }
+  return [...unmatchedShorter, ...removedIdx.filter((i) => !accepted.has(i)).map((i) => longer[i] ?? '')];
+}

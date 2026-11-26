@@ -25,7 +25,7 @@
  * No network, no postMessage, no page-world code: same bans as the rest of src/content.
  */
 import {
-  DisarmRequestSchema, DisarmResultSchema, TARGET_FOR, classifyOptional, type CaptureResult, type ControlObs, type DisarmRefusal,
+  DisarmRequestSchema, DisarmResultSchema, TARGET_FOR, classifyOptional, unconsumedLines, type LineKind, type CaptureResult, type ControlObs, type DisarmRefusal,
   type DisarmRequest, type DisarmResult,
 } from '@sd/domain';
 import { snapshot, type Snapshot, type SnapshotOptions } from './collect.js';
@@ -249,20 +249,15 @@ const wordsOf = (t: string): string[] => t.toLowerCase().replace(AMOUNT_TOKEN_RE
  * Untick cleanliness, decided here (the content script is the authority for Undo):
  *  - no element and no generated (::before/::after/::marker) text added anywhere (removals allowed);
  *  - no text appears, and no amount changes anywhere except in the one order-total line (R7-a);
- *  - a text may disappear only if it is visible and is one of the add-on's own lines:
- *      * a NAME line: its amount (if any) equals the label's and its words are a subset of the
- *        label's words (e.g. "Priority Support");
- *      * an AMOUNT-ONLY line ("$4.99", "today"-style fillers allowed): only if the text just before
- *        it is a NAME line removed in the same change (R7-b: "$4.99" of "Data sharing fee" is not);
- *      * a filler-only text ("today").
+ *  - the texts that disappear must form exactly ONE contiguous add-on block, matched occurrence
+ *    by occurrence (R8): a visible NAME line (amount, if any, equals the label's; words a subset of
+ *    the label's words), then optionally one amount-only line, then optionally filler-only lines.
  */
 function untickWasClean(before: Inventory, after: Inventory, label: string): boolean {
   if (minusKeys(after.generated, before.generated).length > 0) return false;
   if (minusKeys(after.elements, before.elements).length > 0) return false;
   if (minusKeys(after.texts, before.texts).length > 0) return false; // something appeared or an amount changed
-  const removed = new Map<string, number>();
-  for (const k of minusKeys(before.texts, after.texts)) bump(removed, k);
-  if (removed.size === 0) return true;
+  if (minusKeys(before.texts, after.texts).length === 0) return true;
   const labelAmounts = (label.match(AMOUNT_TOKEN_RE) ?? []).map((x) => x.replace(/\s+/g, ''));
   const labelWords = new Set(wordsOf(label));
   const textOf = (k: string): string => k.slice(k.indexOf('|') + 1);
@@ -273,16 +268,14 @@ function untickWasClean(before: Inventory, after: Inventory, label: string): boo
     const w = wordsOf(textOf(k));
     return w.length > 0 && w.every((x) => labelWords.has(x));
   };
-  for (const [k] of removed) {
-    if (!k.startsWith('v|') || !amountOk(k)) return false;
+  // R8: removed lines matched one-to-one, in document order, as ONE add-on block.
+  const kind = (k: string): LineKind => {
+    if (!k.startsWith('v|') || !amountOk(k)) return 'other';
     const w = wordsOf(textOf(k));
-    if (w.length > 0) { if (!isNameLine(k)) return false; continue; }
-    if (amountsOf(k).length === 0) continue; // filler-only ("today")
-    // Amount-only: some occurrence must directly follow a NAME line removed in the same change.
-    let ok = false;
-    before.seq.forEach((s, i) => { const prev = before.seq[i - 1]; if (s === k && prev !== undefined && removed.has(prev) && isNameLine(prev)) ok = true; });
-    if (!ok) return false;
-  }
+    if (w.length > 0) return isNameLine(k) ? 'name' : 'other';
+    return amountsOf(k).length === 1 ? 'amount' : 'filler';
+  };
+  if (unconsumedLines(before.seq, after.seq, kind).length > 0) return false;
   return true;
 }
 

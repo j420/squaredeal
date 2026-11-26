@@ -14,7 +14,7 @@
  * The panel is advisory; the content script decides (content/action-guard.ts).
  */
 import {
-  classifyOptional, formatMoney, isDemoStorePage, minorOf, money, parseAmountEnUS,
+  classifyOptional, formatMoney, isDemoStorePage, minorOf, money, parseAmountEnUS, unconsumedLines, type LineKind,
   type CaptureResult, type DisarmOp, type DisarmRefusal, type DisarmResult, type Money,
 } from '@sd/domain';
 
@@ -178,27 +178,23 @@ export function unexpectedTextChanges(c: DisarmCandidate, op: DisarmOp, before: 
     const l = parseLine(text);
     return l !== null && l.name.length > 0 && l.name.every((w) => labelWords.has(w)); // e.g. "Priority Support"
   };
-  const gone = op === 'untick' ? removed : added;
-  const goneSet = multiset(gone);
-  // The snapshot in which the add-on's lines exist (before an untick, after a retick).
-  const withLines = [...(op === 'untick' ? before : after).snippets].sort((p, q) => p.order - q.order);
-  const isAddonLine = (k: string): boolean => {
-    const [vis, text = ''] = k.split('\u0000');
-    if (vis !== 'visible') return false;
-    const l = parseLine(text);
-    if (l === null) return false;
-    if (l.name.length > 0) return isNameLine(text);
-    if (!l.amount) return true; // filler-only ("today")
-    // R7-b: an amount-only line ("$4.99") counts only if the snippet just before it is a NAME line
-    // of the add-on that went away in the same change ("$4.99" of "Data sharing fee" does not).
-    return withLines.some((sn, i) => {
-      const prev = withLines[i - 1];
-      return key(sn) === k && prev !== undefined && (goneSet.get(key(prev)) ?? 0) > 0 && prev.visibility === 'visible' && isNameLine(prev.text);
-    });
-  };
-  const allowedGone = gone;
+  // Things that APPEARED on an untick (or vanished on a retick) are always unexpected.
   const wrongWay = op === 'untick' ? added : removed;
-  return [...wrongWay, ...allowedGone.filter((k) => !isAddonLine(k))].map((k) => k.split('\u0000')[1] ?? '');
+  if (wrongWay.length > 0) return wrongWay.map((k) => k.split('\u0000')[1] ?? '');
+  // R8: what went away must be exactly ONE contiguous add-on block, matched occurrence by occurrence.
+  const seqOf = (x: CaptureResult, skip: Set<string>): string[] =>
+    [...x.snippets].filter((sn) => !skip.has(sn.evidenceId)).sort((p, q) => p.order - q.order).map(key);
+  const longer = op === 'untick' ? seqOf(before, tb) : seqOf(after, ta);
+  const shorter = op === 'untick' ? seqOf(after, ta) : seqOf(before, tb);
+  const kind = (k: string): LineKind => {
+    const [vis, text = ''] = k.split('\u0000');
+    if (vis !== 'visible') return 'other';
+    const l = parseLine(text);
+    if (l === null) return 'other';
+    if (l.name.length > 0) return isNameLine(text) ? 'name' : 'other';
+    return l.amount ? 'amount' : 'filler';
+  };
+  return unconsumedLines(longer, shorter, kind).map((k) => k.split('\u0000')[1] ?? '');
 }
 
 /** Exact-cents comparison of what the page shows AFTER the change with the modeled total. */

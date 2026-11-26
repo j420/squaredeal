@@ -124,7 +124,8 @@ describe('verifyObserved (exact cents)', () => {
     expect(unexpectedTextChanges(cand, 'untick', afterPage('$0.00'), store())).toEqual(['Priority Support', '$4.99 today']);
     expect(unexpectedTextChanges(cand, 'retick', afterPage('$0.00'), store())).toEqual([]);
     // Grouped summary line ("name: amount today") is the add-on's own line; another name or amount is not.
-    const withLine = (t: string) => cap({ snippets: [...STORE.filter((s) => s.id !== 'line'), { id: 'line', text: t }], controls: [{}] });
+    // The grouped line REPLACES the separate name + amount lines, in place (as the real store renders it).
+    const withLine = (t: string) => cap({ snippets: STORE.filter((s) => s.id !== 'linename').map((s) => (s.id === 'line' ? { id: 'line', text: t } : s)), controls: [{}] });
     expect(unexpectedTextChanges(cand, 'untick', withLine('Priority Support: $4.99 today'), afterPage('$0.00'))).toEqual([]);
     expect(unexpectedTextChanges(cand, 'untick', withLine('Gift wrap: $4.99 today'), afterPage('$0.00'))).toEqual(['Gift wrap: $4.99 today']);
     expect(unexpectedTextChanges(cand, 'untick', withLine('Priority Support: $5.99 today'), afterPage('$0.00'))).toEqual(['Priority Support: $5.99 today']);
@@ -149,6 +150,19 @@ describe('re-review R2 (panel side)', () => {
   const res = (after: CaptureResult, over: Partial<Extract<DisarmResult, { status: 'performed' }>> = {}): Extract<DisarmResult, { status: 'performed' }> => ({
     type: 'sd.actionObserved', requestId: 'req_aaaaaaaaaaaa', token: 'a'.repeat(32), op: 'untick', controlId: 'ctl_addon', status: 'performed',
     observedState: 'unchecked', afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, rowPresentationChanged: false, hiddenAreasChanged: false, undoEligible: true, after, ...over,
+  });
+  it('R8 occurrence matching: the add-on block PLUS a second "$4.99" (sharedname) or another product\'s filler line (fillerrm) is unexpected', () => {
+    const tail: Sn[] = [{ id: 'due', text: 'Due today' }, { id: 'amt', text: '$4.99' }];
+    const sharedBefore = store({}, [STORE[0]!, STORE[1]!, { id: 'n', text: 'Priority Support' }, { id: 'a', text: '$4.99' }, { id: 'x', text: 'Something else' }, { id: 'a2', text: '$4.99' }, ...tail]);
+    const sharedAfter = page([STORE[0]!, STORE[1]!, { id: 'x', text: 'Something else' }, { id: 'due', text: 'Due today' }, { id: 'amt', text: '$0.00' }]);
+    expect(unexpectedTextChanges(cand, 'untick', sharedBefore, sharedAfter)).toEqual(['$4.99']);
+    expect(verifyObserved(cand, 'untick', res(sharedAfter), sharedBefore)).toMatchObject({ kind: 'mismatch', why: 'page_changed_more' });
+    const fillerBefore = store({}, [STORE[0]!, STORE[1]!, { id: 'm', text: 'Membership $9.99' }, { id: 'f', text: 'monthly' }, ...tail]);
+    const fillerAfter = page([STORE[0]!, STORE[1]!, { id: 'm', text: 'Membership $9.99' }, { id: 'due', text: 'Due today' }, { id: 'amt', text: '$0.00' }]);
+    expect(unexpectedTextChanges(cand, 'untick', fillerBefore, fillerAfter)).toEqual(['monthly']);
+    // The honest block (name, amount, filler — contiguous) is consumed exactly once.
+    const honestBefore = store({}, [STORE[0]!, STORE[1]!, { id: 'n', text: 'Priority Support' }, { id: 'a', text: '$4.99' }, { id: 'f', text: 'today' }, ...tail]);
+    expect(unexpectedTextChanges(cand, 'untick', honestBefore, page(base))).toEqual([]);
   });
   it('R2-2 totalsneak: a total line whose words changed (amount masked) is a page change, never Verified', () => {
     const before = store({}, [STORE[0]!, STORE[1]!, { id: 'due', text: 'Due today $4.99' }]);
