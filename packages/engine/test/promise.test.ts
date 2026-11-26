@@ -1,9 +1,9 @@
 /** F03 Promise Tests: "cancel anytime" → three plans, each hold / fail / unknown from the pure engine. */
 import { describe, expect, it } from 'vitest';
-import { calendarDays, calendarMonths, seconds } from '@sd/domain';
+import { calendarDays, calendarMonths, seconds, type Fact, type Money } from '@sd/domain';
 import { EngineInputError, testPromise, type PromiseInput, type PromiseTest } from '../src/index.js';
 import {
-  A_NOW, B_NOW, B_RENEWAL, F10_NOW, caseAIntent, caseAOffer, caseBIntent, caseBOffer, f10Intent, f10Offer, intent, na, obs, offer, option, ref, scope, unk, usd,
+  A_NOW, B_NOW, B_RENEWAL, F10_NOW, alts, caseAIntent, caseAOffer, caseBIntent, caseBOffer, f10Intent, f10Offer, intent, na, obs, offer, option, ref, scope, unk, usd,
 } from './fixtures.js';
 
 const promise: PromiseInput = { kind: 'cancel_anytime', ref: ref('Cancel anytime', 'ev_terms') };
@@ -276,6 +276,40 @@ describe('F03 cancel-anytime promise tests', () => {
       if (c.status === 'hold') expect(b?.status, c.caseId).toBe('hold');
     }
     expect(after.cases.some((c) => c.status === 'fail' || c.status === 'hold')).toBe(false);
+  });
+
+
+  it('O2 reviewer counterexample (exact values): every case is unknown / depends_on_terms, with due-now $0.01 and with due-now unknown', () => {
+    const NOW = '2027-10-31T05:30:00Z';
+    const mk = (dueNow: Fact<Money>) => offer({
+      scope: { merchantKey: 'fictional-store', observedAt: NOW, language: 'en', zone: { kind: 'observed', value: 'Asia/Kolkata', refs: [ref('times are IST', 'ev_policy')] } },
+      options: [option('o1', {
+        quantity: obs(0, 'no units'),
+        dueNow,
+        fixedCharges: obs({ amount: usd(0), count: 1, period: calendarDays(1), first: { kind: 'after_purchase', offset: calendarDays(1) } }, 'one $0.00 charge after a day'),
+        recurring: obs({ amount: usd(0), period: seconds(86400), first: { kind: 'after_purchase', offset: seconds(0) } }, '$0.00 every 86400 seconds'),
+        extraFees: obs(usd(0), 'no extra fees'),
+        minimumTermPeriods: obs(0, 'no minimum periods'),
+        exitFee: obs({ kind: 'fixed' as const, amount: usd(0) }, '$0.00 exit fee'),
+      })],
+      cancellation: {
+        effectiveOn: obs<'request' | 'completion'>('request', 'effective on request'),
+        processing: unk('processing'),
+        cutoff: unk('cutoff'),
+        inclusivity: alts<'before' | 'at_or_before'>([['a', 'before', 'wording'], ['b', 'at_or_before', 'wording']], false),
+        accessEnd: obs<'on_request' | 'on_completion' | 'at_period_end'>('on_request', 'access ends on request'),
+      },
+    });
+    const i = intent({ horizonEnd: '2027-11-10T05:30:00Z', confirmedAt: NOW, recurrencePolicy: 'no_renewal_charge' });
+    const variants: [string, Fact<Money>][] = [['due now $0.01', obs(usd(1), '$0.01 today')], ['due now unknown', unk<Money>('due now')]];
+    for (const [name, dueNow] of variants) {
+      const t = testPromise({ offer: mk(dueNow), intent: i, now: NOW, promise });
+      expect(t.cases.map((c) => [c.caseId, c.status, c.reason]), name).toEqual([
+        ['at_purchase', 'unknown', 'depends_on_terms'],
+        ['mid_period', 'unknown', 'depends_on_terms'],
+        ['before_renewal', 'unknown', 'depends_on_terms'],
+      ]);
+    }
   });
 
 
