@@ -1,6 +1,7 @@
 /** Index of a capture's snippets/controls and exact-cite checking (shared by rules + validator). */
 import type { CaptureResult, ControlObs, Snippet } from '@sd/domain';
-import { normalizeText, occurrences } from './text.js';
+import { DERIVERS, NEGATION_IN_VALUE, type FieldId, type FieldValue } from './derive.js';
+import { normalizeText, occurrences, qualifierReason } from './text.js';
 
 export type Cite = { evidenceId: string; quote: string };
 
@@ -39,4 +40,20 @@ export function checkCite(cite: Cite, idx: CaptureIndex): CiteCheck {
   if (n === 0) return { ok: false, reason: 'quote_not_found' };
   if (n > 1) return { ok: false, reason: 'quote_ambiguous' };
   return { ok: true, cite: { evidenceId: cite.evidenceId, quote: q } };
+}
+
+/**
+ * Ground a stated value (shared by rules, validator and compiler so they cannot drift):
+ * exact visible unique cite → no negating/conditional/scoping qualifier in its clause → the value
+ * re-derived from the quote alone.
+ */
+export function groundValue(field: FieldId, cite: Cite, idx: CaptureIndex): { ok: true; cite: Cite; value: FieldValue } | { ok: false; reason: string } {
+  const c = checkCite(cite, idx);
+  if (!c.ok) return c;
+  const norm = idx.byId.get(c.cite.evidenceId)?.norm ?? '';
+  const q = qualifierReason(norm, c.cite.quote, NEGATION_IN_VALUE.has(field), field === 'deadline');
+  if (q) return { ok: false, reason: q };
+  const d = DERIVERS[field](c.cite.quote);
+  if (!d.ok) return { ok: false, reason: `value_not_derivable_from_quote:${d.reason}` };
+  return { ok: true, cite: c.cite, value: d.value };
 }

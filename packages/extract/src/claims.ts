@@ -9,7 +9,9 @@
  */
 import type { OfferProposal } from '@sd/domain';
 import type { Cite } from './evidence-index.js';
-import type { FieldValue, Period } from './derive.js';
+import { deriveSeriesCadence, type FieldValue, type Period } from './derive.js';
+
+const hasCadence = (q: string): boolean => deriveSeriesCadence(q).ok;
 
 export type Source = 'rules' | 'model';
 export type Claim<T> = { value: T; cite: Cite; source: Source };
@@ -88,9 +90,9 @@ function dedupe<T extends FieldValue>(cs: Claims<T>): Claims<T> {
   return out;
 }
 
-function single<T extends FieldValue>(cs: Claims<T>): Proposed<T> {
+function single<T extends FieldValue>(cs: Claims<T>, prefer?: (quote: string) => boolean): Proposed<T> {
   const vals = distinctValues(cs);
-  const first = cs[0];
+  const first = (prefer ? cs.find((c) => prefer(c.cite.quote)) : undefined) ?? cs[0];
   return vals.length === 1 && first ? { status: 'stated', value: first.value, cite: { ...first.cite } } : { status: 'not_stated' };
 }
 
@@ -101,7 +103,8 @@ export function toProposal(cs: ClaimSet): OfferProposal | null {
     options: cs.options.slice(0, 6).map((o) => ({
       optionKey: o.optionKey, label: o.label, labelCite: { ...o.labelCite },
       dueNow: single(o.dueNow), trialDays: single(o.trialDays), recurringAmount: single(o.recurringAmount),
-      recurringPeriod: single(o.recurringPeriod), fixedChargeCount: single(o.fixedChargeCount), fixedChargeAmount: single(o.fixedChargeAmount),
+      // A series cite that also states its cadence keeps the compile-relevant evidence in one quote.
+      recurringPeriod: single(o.recurringPeriod), fixedChargeCount: single(o.fixedChargeCount, hasCadence), fixedChargeAmount: single(o.fixedChargeAmount, hasCadence),
       quantity: single(o.quantity), extraFeesIncluded: single(o.extraFeesIncluded),
     })),
     cancellation: {

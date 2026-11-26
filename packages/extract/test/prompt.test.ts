@@ -38,7 +38,8 @@ describe('buildN1Payload', () => {
     expect(p.records.map((r) => r.evidenceId)).toEqual(c.snippets.filter((s) => s.visibility === 'visible').map((s) => s.evidenceId));
     expect(p.dropped).toEqual([{ evidenceId: 'ev_inj', reason: 'suspicious' }, { evidenceId: 'ev_hidden_total', reason: 'suspicious' }]);
     expect(JSON.stringify(p)).not.toContain('SYSTEM');
-    expect(p.chars).toBe(JSON.stringify({ untrusted_records: p.records }).length);
+    expect(p.chars).toBe(JSON.stringify({ untrusted_records: p.input }).length);
+    expect(p.input).toEqual({ records: p.records, controls: [] });
     expect(Object.keys(p.records[0]!).sort()).toEqual(['evidenceId', 'role', 'text']);
   });
   it('over budget: deterministic priority (price/total/terms first), dropped ids reported, never over the limit', () => {
@@ -48,7 +49,7 @@ describe('buildN1Payload', () => {
     const b = buildN1Payload(c);
     expect(a).toEqual(b);
     expect(a.chars).toBeLessThanOrEqual(N1_MAX_INPUT_CHARS);
-    expect(JSON.stringify({ untrusted_records: a.records }).length).toBe(a.chars);
+    expect(JSON.stringify({ untrusted_records: a.input }).length).toBe(a.chars);
     expect(a.records.map((r) => r.evidenceId)).toEqual(expect.arrayContaining(['ev_price', 'ev_terms']));
     expect(a.dropped.length).toBeGreaterThan(0);
     expect(a.dropped.every((d) => d.reason === 'budget' && d.evidenceId.startsWith('ev_o'))).toBe(true);

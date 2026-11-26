@@ -37,6 +37,7 @@ const SYSTEM = [
   '3. Amounts: digits with two decimals, e.g. "119.88". dueNow = charged at purchase. recurringAmount/recurringPeriod = the open-ended renewal price and its period. recurringPeriod "one_time" only when the text says one-time, no subscription, or that the plan does not renew/ends. fixedChargeCount/fixedChargeAmount = a stated number of further mandatory charges (e.g. "2 more boxes at $29.99 each") and the per-charge amount; quote the cadence words too (e.g. "delivered weekly"). quantity = total units stated. extraFeesIncluded = true only if text says taxes and delivery/shipping (or all taxes and fees) are included; false if they are extra.',
   '4. trialDays = free-trial length in days as written. processingMaxHours = stated maximum cancellation processing time in hours. effectiveOn: "request" if cancellation takes effect immediately when requested, "completion" if it takes effect when processing is complete. accessEnd: when access ends after cancelling. deadline: "before_trial_end" or "before_renewal" only if the text says to cancel before that point.',
   '5. options: one per selectable plan, labelCite quoting the plan\'s own label. addOns: extra items with their own label; optional=true only if the text says optional.',
+  '   A record with a controlId belongs to that control (see controls). A fact about one plan must cite a record of that plan (same controlId as its label, or text naming only that plan); never use one plan\'s price for another.',
   '6. Output only JSON matching the schema. No extra keys.',
 ].join('\n');
 
@@ -50,8 +51,16 @@ export const N1_EXTRACT_PROMPT: PromptSpecShape<OfferProposal> = {
   timeoutMs: 60000,
 };
 
-export type N1Record = { evidenceId: string; role: Snippet['role']; text: string };
-export type N1Payload = { records: N1Record[]; dropped: { evidenceId: string; reason: 'suspicious' | 'budget' }[]; chars: number };
+export type N1Record = { evidenceId: string; role: Snippet['role']; text: string; controlId?: string };
+export type N1Control = { controlId: string; kind: 'radio' | 'checkbox' | 'select'; labelEvidenceId: string; state?: 'checked' | 'unchecked' };
+/** `input` is exactly what to pass to GuardedLocalModel.generate (it is wrapped as {untrusted_records: input}). */
+export type N1Payload = {
+  input: { records: N1Record[]; controls: N1Control[] };
+  records: N1Record[];
+  controls: N1Control[];
+  dropped: { evidenceId: string; reason: 'suspicious' | 'budget' }[];
+  chars: number;
+};
 
 /** Lower index = kept first under the budget. */
 const ROLE_PRIORITY: readonly Snippet['role'][] = ['price', 'total', 'terms', 'control_label', 'notice', 'heading', 'button_label', 'policy_link', 'other'];
@@ -70,17 +79,28 @@ export function buildN1Payload(capture: CaptureResult, maxInputChars = N1_MAX_IN
     if (seen.has(s.evidenceId)) continue;
     seen.add(s.evidenceId);
     if (s.visibility !== 'visible') { dropped.push({ evidenceId: s.evidenceId, reason: 'suspicious' }); continue; }
-    visible.push({ evidenceId: s.evidenceId, role: s.role, text: normalizeText(s.text), order: s.order });
+    visible.push({ evidenceId: s.evidenceId, role: s.role, text: normalizeText(s.text), order: s.order, ...(s.controlId !== undefined ? { controlId: s.controlId } : {}) });
   }
+  const strip = (r: N1Record & { order: number }): N1Record => ({ evidenceId: r.evidenceId, role: r.role, text: r.text, ...(r.controlId !== undefined ? { controlId: r.controlId } : {}) });
+  // Control map: ids, kind, label evidence id and checked state only (a select's visible text is not repeated).
+  const kept = new Set<string>();
   const cmp = (a: { order: number; evidenceId: string }, b: { order: number; evidenceId: string }): number =>
     a.order - b.order || (a.evidenceId < b.evidenceId ? -1 : a.evidenceId > b.evidenceId ? 1 : 0);
   const byPriority = [...visible].sort((a, b) => ROLE_PRIORITY.indexOf(a.role) - ROLE_PRIORITY.indexOf(b.role) || cmp(a, b));
-  let chars = JSON.stringify({ untrusted_records: [] }).length;
-  const kept: typeof visible = [];
+  // Labels of controls are kept first: without them no option can be anchored.
+  const labelIds = new Set(capture.controls.map((c) => c.labelEvidenceId));
+  byPriority.sort((a, b) => Number(labelIds.has(b.evidenceId)) - Number(labelIds.has(a.evidenceId)));
+  const controlsFor = (ids: ReadonlySet<string>): N1Control[] => capture.controls
+    .filter((c) => ids.has(c.labelEvidenceId))
+    .map((c) => ({ controlId: c.controlId, kind: c.kind, labelEvidenceId: c.labelEvidenceId, ...(c.kind !== 'select' && (c.state === 'checked' || c.state === 'unchecked') ? { state: c.state } : {}) }));
+  const size = (recs: N1Record[], ctls: N1Control[]): number => JSON.stringify({ untrusted_records: { records: recs, controls: ctls } }).length;
+  const chosen: (N1Record & { order: number })[] = [];
   for (const r of byPriority) {
-    const add = JSON.stringify({ evidenceId: r.evidenceId, role: r.role, text: r.text }).length + (kept.length > 0 ? 1 : 0);
-    if (chars + add <= maxInputChars) { kept.push(r); chars += add; } else dropped.push({ evidenceId: r.evidenceId, reason: 'budget' });
+    const trial = [...chosen, r];
+    const ids = new Set(trial.map((x) => x.evidenceId));
+    if (size(trial.map(strip), controlsFor(ids)) <= maxInputChars) { chosen.push(r); kept.add(r.evidenceId); } else dropped.push({ evidenceId: r.evidenceId, reason: 'budget' });
   }
-  const records = kept.sort(cmp).map(({ evidenceId, role, text }) => ({ evidenceId, role, text }));
-  return { records, dropped, chars };
+  const records = chosen.sort(cmp).map(strip);
+  const controls = controlsFor(kept);
+  return { input: { records, controls }, records, controls, dropped, chars: size(records, controls) };
 }

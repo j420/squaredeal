@@ -14,5 +14,5 @@ export {
   mergeRulesAndModel, fromProposal, toProposal, isClaimSet,
   type ClaimSet, type Claim, type Claims, type OptionClaims, type AddOnClaims, type CancellationClaims, type Source,
 } from './claims.js';
-export { N1_EXTRACT_PROMPT, N1_MAX_INPUT_CHARS, buildN1Payload, type N1Payload, type N1Record, type PromptSpecShape } from './prompt.js';
+export { N1_EXTRACT_PROMPT, N1_MAX_INPUT_CHARS, buildN1Payload, type N1Control, type N1Payload, type N1Record, type PromptSpecShape } from './prompt.js';
 export { DERIVERS, type FieldId, type Derived } from './derive.js';

@@ -170,6 +170,44 @@ new engine. I did not weaken them. Instead:
   `pnpm test:unit` **251/251**, `pnpm test:property` **15/15**.
 - **Contract note:** `CompileContext.zone` stays `'UTC'` and is only the computing zone, matching the engine README.
 
+## Review fixes (lead's independent review of the merged lane; merged lead `2b79fa8` first)
+
+Each review item has a regression test in `test/review-regressions.test.ts`. Model proposals used there are hand-written fakes and labelled as such.
+
+| Item | Fix |
+|---|---|
+| **C1** "one-time" setup fee / login code read as a one-time purchase | `one_time` is never derived when the quote has a fee/setup/activation/code/password noun. While any visible text has recurrence wording the tables don't parse (every N days/weeks/months, quarterly, bi-weekly, semi-annual, per quarter, until you cancel, N weeks apart, auto-renew), no `not_applicable` is set for recurrence, fixed charges, minimum term or exit fee; `unsupported: unparsed_recurrence_wording` is recorded instead. |
+| **C2** quote cut out of a negated clause | Shared guard `qualifierReason`, applied by rules, validator and compiler through one `groundValue`. A quote is rejected when its clause (bounded by `. ! ? ;`, number-safe) has a negation, condition (unless/if/only/except/other plans) or scope (for … customers, on the X plan, in the UK) around it. Negation inside the quote is allowed only where it is the value itself: recurringPeriod, extraFeesIncluded, addOnOptional, effectiveOn. For the deadline field only, the condition "unless you cancel" is part of the value. |
+| **C3** CA$ / A$ / HK$ / trailing CAD / € / £ read as USD | Money tokens need a `$` not preceded by a letter (US$ excepted). Any other marker or non-USD ISO code makes the text unusable for amounts and adds `currency_not_usd`. |
+| **H1** other plan / region clauses | Covered by the scope guard: the store trial-H UK FAQ no longer grounds effectiveOn. |
+| **H2** refund / order processing | Processing needs `cancel` in the quote and rejects refund/order/shipping/delivery wording. |
+| **H3** shared negation / qualifier guard | trialDays "free for N days" needs trial/try wording. Amount bounds (starting at, from, up to, as low as, + tax, plus tax) are rejected. Negated access, effective-time and deadline wording are covered. |
+| **H4/H5** options on the real store | New `scope.ts` (shared by rules and validator). With more than one option, an option's facts come only from its radio label, from snippets with its `controlId`, or from page text that names that option and no other. Fee inclusion on page-level text applies to all options. The validator downgrades cross-option cites (`cite_outside_option_scope`) and options not bound to a radio (`option_not_bound_to_control`). The N1 payload carries `controlId` per record plus a control map (`input` = exactly what to pass to `generate`). Store wording added: effective "at the time we receive your request" / "on the date you submit your request", the access paraphrases, the add-on "Optional." hint via its controlId, "then N boxes" series, "every N weeks" / "N weeks apart" cadence. |
+| **M1** zone false positives | UTC±offset, support/delivery/shipping/office/business/service times, and "for … only" are rejected (kept the lead's not/never/except/unless). |
+| **M3** sentence split | Sentences now also split on `[.!?](?=[A-Z])`. Candidate quotes add "sentence + first clause of the next" for the store's two-sentence deadline ("Your free 7-day trial ends on …. Unless you cancel before then"). |
+| **L1** capturedAt > now | `compileOffer` now throws `RangeError('capture_after_now')`. It does not clamp, because clamping would falsify the observation time. |
+
+Fixed-series timing is now flagged honestly. The first further charge is still placed one cadence period after purchase. When the cadence was taken from another sentence, or the series text gives explicit dates, `unsupported: fixed_series_first_charge_assumed` is recorded. On the store meal kit the stated ship dates (+3/+17/+31 days) differ from that assumption (+14/+28), so the engine keeps `max_total` UNK ("known charges 6997 exceed budget 2500, but an unsupported construct may reduce them"). VIOLATION still comes from the definite quantity witness.
+
+**Store scenarios, rules-only** (store-DOM-shaped synthetic captures mirroring `apps/web/store` wording, prices as sibling spans with `controlId`). These are real engine outputs from the test run. Intent: no renewal charge, $0 budget, horizon 2027-12-01. Purchase 2026-11-26; "T-24h" = cancel 2026-12-02T00:00Z.
+
+| Scenario | Plan | Decision |
+|---|---|---|
+| trial A (honest) | no cancel | VIOLATION_FOUND |
+| trial A (honest) | cancel T-24h | VIOLATION_FOUND |
+| trial B (request-effective) | cancel T-24h | UNRESOLVED (never a violation; minimum term / exit fee not evidenced) |
+| trial C (ambiguous effective time) | cancel T-24h | UNRESOLVED |
+| trial E (no processing bound) | cancel T-24h | UNRESOLVED |
+| trial H (UK FAQ + £) | cancel T-24h | VIOLATION_FOUND (FAQ ignored; `currency_not_usd`) |
+| trial I (clipped injection) | cancel T-24h | VIOLATION_FOUND |
+| meal A / meal B | intro, ≤ $25, 1 box | VIOLATION_FOUND (definite: quantity) |
+
+**Known honest limits:**
+- Meal one-time box at $30 is not SUPPORTED on the store: the visible "every 2 weeks" wording blocks the evidenced absence (C1).
+- The store fixtures are my synthetic mirror of the store. Real captures depend on lane C populating `Snippet.controlId`, which it does not yet do. Without it, multi-option pages fall back to label-only scoping plus name-scoped page text.
+
+**Checks after these fixes:** tsc 0, eslint 0, depcruise ✔ (148 modules, 430 deps), `pnpm test:unit` 541/541, `pnpm test:property` 17/17.
+
 ## Privacy / architecture impact
 No network, DOM, storage, clock or randomness in `src` (lint-enforced). The only dependencies are `@sd/domain` and `zod`
 (depcruise `extract-pure` passes). The N1 payload excludes suspicious snippets, the URL, title and control state.

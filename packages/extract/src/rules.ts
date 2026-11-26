@@ -18,8 +18,9 @@
  */
 import type { CaptureResult, OfferProposal, Snippet } from '@sd/domain';
 import { type AddOnClaims, type ClaimSet, type Claims, type OptionClaims, CANCEL_FIELDS, OPTION_FIELDS, toProposal } from './claims.js';
-import { DERIVERS, deriveSeriesCadence, type FieldId, type FieldValue } from './derive.js';
-import { checkCite, indexCapture, type CaptureIndex, type Cite } from './evidence-index.js';
+import { deriveSeriesCadence, type FieldId, type FieldValue } from './derive.js';
+import { checkCite, groundValue, indexCapture, type CaptureIndex, type Cite } from './evidence-index.js';
+import { buildScopes } from './scope.js';
 import { candidateQuotes, normalizeText } from './text.js';
 
 /** Prefer quotes that carry extra evidence a downstream step needs (series cadence). */
@@ -35,12 +36,10 @@ function claimsFor<T extends FieldValue>(field: FieldId, snippets: readonly Snip
     const best = new Map<string, { q: string; pref: boolean; pos: number; value: FieldValue }>();
     const norm = idx.byId.get(s.evidenceId)?.norm ?? '';
     for (const q of candidateQuotes(s.text)) {
-      const d = DERIVERS[field](q);
-      if (!d.ok) continue;
-      const c = checkCite({ evidenceId: s.evidenceId, quote: q }, idx);
-      if (!c.ok) continue;
-      const key = `${typeof d.value}:${String(d.value)}`;
-      const cand = { q: c.cite.quote, pref: preferred(field, q), pos: norm.indexOf(c.cite.quote), value: d.value };
+      const g = groundValue(field, { evidenceId: s.evidenceId, quote: q }, idx);
+      if (!g.ok) continue;
+      const key = `${typeof g.value}:${String(g.value)}`;
+      const cand = { q: g.cite.quote, pref: preferred(field, q), pos: norm.indexOf(g.cite.quote), value: g.value };
       const cur = best.get(key);
       if (!cur || (cand.pref && !cur.pref) || (cand.pref === cur.pref && (cand.q.length < cur.q.length || (cand.q.length === cur.q.length && cand.pos < cur.pos)))) best.set(key, cand);
     }
@@ -71,41 +70,45 @@ const optionKeyOf = (controlId: string, used: Set<string>): string => {
 /** Rules claims (keeps disagreements, for `compileOffer` to report as conflicts). null → nothing to anchor an option on. */
 export function rulesClaims(capture: CaptureResult): ClaimSet | null {
   const idx = indexCapture(capture);
+  const sc = buildScopes(capture, idx);
   const visibleIds = new Set(idx.visible.map((s) => s.evidenceId));
-  const controlLabels = new Set(capture.controls.map((c) => c.labelEvidenceId));
-  const radios = capture.controls.filter((c) => c.kind === 'radio' && visibleIds.has(c.labelEvidenceId));
   const checkboxes = capture.controls.filter((c) => c.kind === 'checkbox' && visibleIds.has(c.labelEvidenceId));
-  const checkboxLabels = new Set(checkboxes.map((c) => c.labelEvidenceId));
+  const boxIds = new Set(checkboxes.map((c) => c.controlId));
+  // Add-on text (checkbox labels and their controlId groups) never feeds option or cancellation fields.
+  const addOnText = new Set(idx.visible.filter((s) => checkboxes.some((c) => c.labelEvidenceId === s.evidenceId) || (s.controlId !== undefined && boxIds.has(s.controlId))).map((s) => s.evidenceId));
   const snip = (id: string): Snippet | undefined => idx.byId.get(id)?.snippet;
-  const pageLevel = idx.visible.filter((s) => !controlLabels.has(s.evidenceId));
+  const byOrder = (xs: Iterable<Snippet>): Snippet[] => [...xs].sort((x, y) => x.order - y.order || (x.evidenceId < y.evidenceId ? -1 : 1));
+  const pageLevel = sc.pageLevel.filter((s) => !addOnText.has(s.evidenceId));
 
   type Anchor = { key: string; label: Snippet; scope: Snippet[] };
   const anchors: Anchor[] = [];
   const used = new Set<string>();
-  const seenLabels = new Set<string>();
-  const radioSnips = radios.map((r) => ({ r, s: snip(r.labelEvidenceId) })).filter((x): x is { r: typeof radios[number]; s: Snippet } => x.s !== undefined)
-    .filter((x) => { if (seenLabels.has(x.s.evidenceId)) return false; seenLabels.add(x.s.evidenceId); return true; })
-    .sort((a, b) => a.s.order - b.s.order);
-  if (radioSnips.length > 0) {
-    for (const { r, s } of radioSnips.slice(0, 6)) anchors.push({ key: optionKeyOf(r.controlId, used), label: s, scope: radioSnips.length === 1 ? [s, ...pageLevel] : [s] });
+  const radios = byOrder(sc.radios.map((r) => snip(r.labelEvidenceId)).filter((x): x is Snippet => x !== undefined))
+    .map((s) => ({ s, r: sc.radios.find((r) => r.labelEvidenceId === s.evidenceId) }));
+  if (radios.length > 0) {
+    for (const { r, s } of radios.slice(0, 6)) {
+      if (!r) continue;
+      const ids = sc.optionScope(s.evidenceId) ?? new Set([s.evidenceId]);
+      anchors.push({ key: optionKeyOf(r.controlId, used), label: s, scope: byOrder([...ids].map(snip).filter((x): x is Snippet => x !== undefined && !addOnText.has(x.evidenceId))) });
+    }
   } else {
-    const head = pageLevel.find((s) => s.role === 'heading') ?? pageLevel[0];
-    if (head) anchors.push({ key: 'main', label: head, scope: pageLevel });
+    const all = idx.visible.filter((s) => !addOnText.has(s.evidenceId) && !capture.controls.some((c) => c.labelEvidenceId === s.evidenceId));
+    const head = all.find((s) => s.role === 'heading') ?? all[0];
+    if (head) anchors.push({ key: 'main', label: head, scope: all });
   }
 
   const options: OptionClaims[] = [];
   for (const a of anchors) {
     const cite = labelCite(a.label, idx);
     if (!cite) continue;
-    const scope = [...a.scope].sort((x, y) => x.order - y.order);
-    const feeScope = [...new Map([...scope, ...pageLevel].map((s) => [s.evidenceId, s])).values()].sort((x, y) => x.order - y.order);
+    const feeScope = byOrder(new Map([...a.scope, ...pageLevel].map((s) => [s.evidenceId, s])).values());
     const o = { optionKey: a.key, label: cite.quote, labelCite: cite } as OptionClaims;
-    for (const f of OPTION_FIELDS) (o[f] as Claims<FieldValue>) = claimsFor(f, f === 'extraFeesIncluded' ? feeScope : scope, idx);
+    for (const f of OPTION_FIELDS) (o[f] as Claims<FieldValue>) = claimsFor(f, f === 'extraFeesIncluded' ? feeScope : a.scope, idx);
     options.push(o);
   }
   if (options.length === 0) return null;
 
-  const cancelScope = idx.visible.filter((s) => !checkboxLabels.has(s.evidenceId));
+  const cancelScope = idx.visible.filter((s) => !addOnText.has(s.evidenceId));
   const cancellation = {} as ClaimSet['cancellation'];
   for (const f of CANCEL_FIELDS) (cancellation[f] as Claims<FieldValue>) = claimsFor(f, cancelScope, idx);
 
@@ -117,7 +120,8 @@ export function rulesClaims(capture: CaptureResult): ClaimSet | null {
     seenAdd.add(s.evidenceId);
     const cite = labelCite(s, idx);
     if (!cite) continue;
-    addOns.push({ label: cite.quote, labelCite: cite, amount: claimsFor('addOnAmount', [s], idx), optional: claimsFor('addOnOptional', [s], idx) });
+    const scope = byOrder([...sc.addOnScope(s.evidenceId)].map(snip).filter((x): x is Snippet => x !== undefined));
+    addOns.push({ label: cite.quote, labelCite: cite, amount: claimsFor('addOnAmount', scope, idx), optional: claimsFor('addOnOptional', scope, idx) });
   }
   return { kind: 'claims', options, cancellation, addOns };
 }

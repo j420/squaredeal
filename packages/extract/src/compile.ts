@@ -28,11 +28,11 @@ import {
 } from '@sd/domain';
 import { asClaims, distinctValues, valueKey, type ClaimSet, type Claims, type OptionClaims } from './claims.js';
 import {
-  DERIVERS, deriveAddOnAppliesTo, deriveProcessingMaxHours, deriveZone, deriveSeriesCadence, isOneTimePurchaseQuote, sameValue,
+  deriveAddOnAppliesTo, deriveProcessingMaxHours, deriveZone, hasUnparsedRecurrence, type Cadence, deriveSeriesCadence, isOneTimePurchaseQuote, sameValue,
   type FieldId, type FieldValue, type Period,
 } from './derive.js';
-import { checkCite, indexCapture, type CaptureIndex } from './evidence-index.js';
-import { candidateQuotes, lc, moneyTokens } from './text.js';
+import { checkCite, groundValue, indexCapture, type CaptureIndex } from './evidence-index.js';
+import { candidateQuotes, hasForeignCurrency, lc, moneyTokens, qualifierReason } from './text.js';
 import type { Rejection } from './validate.js';
 
 export type CompileContext = { now: Instant; merchantKey: string; zone: 'UTC' };
@@ -95,11 +95,10 @@ function factFrom<V extends FieldValue, T>(idx: CaptureIndex, cs: Claims<V>, mis
 /** Defensive re-check of every claim against the capture (cite + re-derivation). */
 function recheck<T extends FieldValue>(field: FieldId, cs: Claims<T>, path: string, idx: CaptureIndex, dropped: Rejection[]): Claims<T> {
   return cs.filter((c) => {
-    const ck = checkCite(c.cite, idx);
-    if (!ck.ok) { dropped.push({ path, reason: ck.reason }); return false; }
-    const d = DERIVERS[field](ck.cite.quote);
-    if (!d.ok || !sameValue(field, d.value, c.value)) { dropped.push({ path, reason: 'value_not_derivable_from_quote' }); return false; }
-    c.cite = ck.cite;
+    const g = groundValue(field, c.cite, idx);
+    if (!g.ok) { dropped.push({ path, reason: g.reason }); return false; }
+    if (!sameValue(field, g.value, c.value)) { dropped.push({ path, reason: 'value_not_derivable_from_quote' }); return false; }
+    c.cite = g.cite;
     return true;
   });
 }
@@ -110,11 +109,39 @@ function periodDuration(p: Exclude<Period, 'one_time'>): Recurrence['period'] {
 
 type BuiltOption = { option: OfferOption; trial: Claims<number>; recurringFromTrial: boolean };
 
-function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string>): BuiltOption {
+/** Cadence for a fixed series: from its cited quotes, else from exactly one cadence clause in the same snippets. */
+function seriesCadence(cites: Claims<FieldValue>, idx: CaptureIndex): { cadence: Cadence; extra: Claims<FieldValue> } | 'none' | 'mixed' {
+  const fromQuotes = new Map<string, Cadence>();
+  for (const c of cites) { const d = deriveSeriesCadence(c.cite.quote); if (d.ok) fromQuotes.set(`${d.value.unit}:${d.value.n}`, d.value); }
+  if (fromQuotes.size > 1) return 'mixed';
+  const q0 = [...fromQuotes.values()][0];
+  if (q0) return { cadence: q0, extra: [] };
+  const found = new Map<string, { cadence: Cadence; claim: Claims<FieldValue>[number] }>();
+  for (const ev of new Set(cites.map((c) => c.cite.evidenceId))) {
+    const e = idx.byId.get(ev);
+    if (!e) continue;
+    let best: { q: string; cadence: Cadence } | null = null;
+    for (const q of candidateQuotes(e.snippet.text)) {
+      const d = deriveSeriesCadence(q);
+      if (!d.ok || !checkCite({ evidenceId: ev, quote: q }, idx).ok || qualifierReason(e.norm, normalizeText(q), false)) continue;
+      if (best === null || q.length < best.q.length) best = { q: normalizeText(q), cadence: d.value };
+    }
+    if (best) found.set(`${best.cadence.unit}:${best.cadence.n}`, { cadence: best.cadence, claim: { value: `${best.cadence.n}`, cite: { evidenceId: ev, quote: best.q }, source: 'rules' } });
+  }
+  if (found.size === 0) return 'none';
+  if (found.size > 1) return 'mixed';
+  const f = [...found.values()][0];
+  return f ? { cadence: f.cadence, extra: [f.claim] } : 'none';
+}
+
+function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string>, recurrenceUnparsed: boolean): BuiltOption {
   const oneTimeCites = o.recurringPeriod.filter((c) => c.value === 'one_time' && isOneTimePurchaseQuote(c.cite.quote));
   const periods = distinctValues(o.recurringPeriod);
   const onlyOneTime = periods.length === 1 && periods[0] === 'one_time';
-  const oneTimePurchase = onlyOneTime && oneTimeCites.length > 0;
+  // Review C1: an evidenced absence is not trusted while unparsed recurrence wording is visible.
+  const absenceBlocked = onlyOneTime && recurrenceUnparsed;
+  if (absenceBlocked) unsupported.add('unparsed_recurrence_wording');
+  const oneTimePurchase = onlyOneTime && oneTimeCites.length > 0 && !absenceBlocked;
   const naRefs = refsOfClaims(idx, oneTimeCites);
   const hasSeries = o.fixedChargeCount.length > 0 || o.fixedChargeAmount.length > 0;
 
@@ -128,16 +155,24 @@ function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string
   else if (counts.length === 0) fixedCharges = unknownF('fixedCharges.count');
   else if (amts.length === 0) fixedCharges = unknownF('fixedCharges.amount');
   else {
-    const cadences = new Set<string>();
-    for (const c of [...o.fixedChargeCount, ...o.fixedChargeAmount]) { const d = deriveSeriesCadence(c.cite.quote); if (d.ok) cadences.add(d.value); }
-    const cad = [...cadences];
-    if (cad.length !== 1) fixedCharges = cad.length === 0 ? unknownF('fixedCharges.period', 'series cadence not stated in the cited wording') : conflictF(refsOfClaims(idx, o.fixedChargeCount, o.fixedChargeAmount));
+    const cad = seriesCadence([...o.fixedChargeCount, ...o.fixedChargeAmount] as Claims<FieldValue>, idx);
+    if (cad === 'none') fixedCharges = unknownF('fixedCharges.period', 'series cadence not stated in the cited wording');
+    else if (cad === 'mixed') fixedCharges = conflictF(refsOfClaims(idx, o.fixedChargeCount, o.fixedChargeAmount), 'series cadence wording disagrees');
     else {
-      const period = cad[0] === 'week' ? calendarDays(7) : calendarMonths(1);
+      const period = cad.cadence.unit === 'day' ? calendarDays(cad.cadence.n) : calendarMonths(cad.cadence.n);
+      // First further charge = one cadence period after purchase. When the cadence is part of the cited
+      // series wording ("then 2 more boxes …, delivered weekly") that is what the wording states; when it
+      // was taken from another sentence, the timing is an assumption and is reported (blocks SUPPORTED).
+      const MONTHS = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*';
+      const dated = new RegExp(`\\b\\d{1,2} ${MONTHS} \\d{4}\\b|\\b${MONTHS} \\d{1,2},? \\d{4}\\b|\\b\\d{4}-\\d{2}-\\d{2}\\b`, 'i');
+      const seriesSnippets = new Set([...o.fixedChargeCount, ...o.fixedChargeAmount].map((c) => c.cite.evidenceId));
+      const explicitDates = [...seriesSnippets].some((ev) => dated.test(idx.byId.get(ev)?.norm ?? ''));
+      // Explicit charge/ship dates on the page may not match the assumed rhythm: report it (blocks SUPPORTED).
+      if (cad.extra.length > 0 || explicitDates) unsupported.add('fixed_series_first_charge_assumed');
       fixedCharges = {
         kind: 'observed',
         value: { amount: usd(amts[0] as string), count: counts[0] as number, period, first: { kind: 'after_purchase', offset: period } },
-        refs: refsOfClaims(idx, o.fixedChargeCount, o.fixedChargeAmount),
+        refs: refsOfClaims(idx, o.fixedChargeCount, o.fixedChargeAmount, cad.extra),
       };
     }
   }
@@ -147,6 +182,7 @@ function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string
   let recurringFromTrial = false;
   const trials = distinctValues(o.trialDays);
   if (periods.length > 1) recurring = conflictF(conflictRefs(idx, o.recurringPeriod as Claims<FieldValue>));
+  else if (onlyOneTime && absenceBlocked) recurring = unknownF('recurring', 'recurrence wording on the page is not modelled');
   else if (onlyOneTime) {
     recurring = o.recurringAmount.length > 0
       ? conflictF(refsOfClaims(idx, o.recurringPeriod, o.recurringAmount), 'renewal amount stated alongside no-renewal wording')
@@ -212,12 +248,12 @@ function scanUnsupported(capture: CaptureResult, idx: CaptureIndex, ctx: Compile
   if (capture.coverage.truncated) out.add('capture_truncated');
   if (capture.coverage.crossOriginFrames > 0) out.add('cross_origin_frames_not_captured');
   if (!/^en\b/i.test(capture.language)) out.add('language_not_supported');
-  if (capture.capturedAt > ctx.now) out.add('capture_after_now');
+  if (capture.snippets.some((s) => s.visibility === 'visible' && hasForeignCurrency(s.text))) out.add('currency_not_usd');
   if (capture.controls.some((c) => c.kind === 'select')) out.add('select_control_options_not_enumerated');
   for (const s of idx.visible) {
     const t = lc(s.text);
     if (/\bper (?:use|minute|gb|message|request)\b|\busage[- ]based\b|\bmetered\b/.test(t)) out.add('usage_tiers');
-    if (/\bprice (?:will )?(?:increase|change)s?\b|\bintroductory (?:price|rate) (?:ends|expires)\b/.test(t)) out.add('scheduled_price_change');
+    if (/\bprice (?:will )?(?:increase|change)s?\b|\bintroductory (?:monthly )?(?:price|rate)\b|\bintro price\b/.test(t)) out.add('scheduled_price_change');
     for (const q of candidateQuotes(s.text)) {
       const d = deriveProcessingMaxHours(q);
       if (!d.ok && d.reason === 'business_days_not_hours') out.add('processing_in_business_days');
@@ -233,6 +269,8 @@ function scanUnsupported(capture: CaptureResult, idx: CaptureIndex, ctx: Compile
 
 export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: CaptureResult, ctx: CompileContext): Promise<CompileResult> {
   if (ctx.zone !== 'UTC') throw new RangeError('only UTC is supported in H');
+  // Review L1: an observation from the future is rejected, never clamped (clamping would falsify it).
+  if (capture.capturedAt > ctx.now) throw new RangeError('capture_after_now');
   const idx = indexCapture(capture);
   const dropped: Rejection[] = [];
   const unsupported = new Set<string>();
@@ -266,7 +304,8 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
   };
 
   scanUnsupported(capture, idx, ctx, unsupported);
-  const built = uniqueOptions.map((o) => buildOption(o, idx, unsupported));
+  const recurrenceUnparsed = idx.visible.some((s) => hasUnparsedRecurrence(s.text));
+  const built = uniqueOptions.map((o) => buildOption(o, idx, unsupported, recurrenceUnparsed));
 
   // selected option: the checked radio whose label is the option's label evidence.
   const radios = capture.controls.filter((c) => c.kind === 'radio');
