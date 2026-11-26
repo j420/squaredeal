@@ -8,6 +8,7 @@ import { money, type EvidenceRef, type Fact, type Intent, type Offer, type Sourc
 const ref = (quote: string, evidenceId = 'ev_demo_checkout'): EvidenceRef => ({ evidenceId, quote });
 const obs = <T>(value: T, quote: string, evidenceId?: string): Fact<T> => ({ kind: 'observed', value, refs: [ref(quote, evidenceId)] });
 const na = <T>(quote: string, evidenceId?: string): Fact<T> => ({ kind: 'not_applicable', refs: [ref(quote, evidenceId)] });
+const MEAL = 'ev_demo_checkout_meal';
 const unk = <T>(): Fact<T> => ({ kind: 'unknown', missing: 'not on the checkout page', reason: 'not evidenced' });
 
 export type DemoCase = {
@@ -27,7 +28,7 @@ export const DEMO_CASES: readonly DemoCase[] = [
   {
     docId: 'fictional-fitness-plus-terms-v1',
     merchantKey: 'fictional-fitness-plus',
-    checkoutSummary: 'Synthetic checkout: $0.00 due today, then $119.88/year after your 7-day trial; cancel before the trial ends; all times shown in UTC. No cancellation processing or access terms shown.',
+    checkoutSummary: 'Synthetic checkout for a fictional store (not a real offer and not a merchant guarantee): one membership; $0.00 due today, then $119.88/year after your 7-day trial; no other charges listed; taxes included; no minimum term; no exit fee; cancel before the trial ends. All times are shown in UTC. No cancellation processing or access terms shown.',
     offer: (now) => ({
       id: 'demo_fitness', revision: 'demo-1',
       scope: { merchantKey: 'fictional-fitness-plus', region: 'US', observedAt: now, language: 'en', zone: obs('UTC', 'All times are shown in UTC') },
@@ -54,17 +55,17 @@ export const DEMO_CASES: readonly DemoCase[] = [
   {
     docId: 'fictional-meal-box-terms-v1',
     merchantKey: 'fictional-meal-box',
-    checkoutSummary: 'Synthetic checkout: intro box $9.99 selected; one-time box $26.99 also shown. Follow-on boxes not shown on the checkout; all times shown in UTC.',
+    checkoutSummary: 'Synthetic checkout for a fictional store (not a real offer and not a merchant guarantee): intro box selected, $9.99 first box; one-time box also shown: one box, $26.99 one-time box, no subscription. Both: taxes and delivery included; no minimum term shown; no exit fee shown. Follow-on boxes and the intro box quantity are not shown on the checkout. All times are shown in UTC.',
     offer: (now) => ({
       id: 'demo_meal', revision: 'demo-1',
-      scope: { merchantKey: 'fictional-meal-box', observedAt: now, language: 'en', zone: obs('UTC', 'All times are shown in UTC') },
+      scope: { merchantKey: 'fictional-meal-box', observedAt: now, language: 'en', zone: obs('UTC', 'All times are shown in UTC', MEAL) },
       options: [
-        { id: 'intro', label: 'Intro box', quantity: unk(), dueNow: obs(money('USD', 999n), '$9.99 first box'), fixedCharges: unk(), recurring: unk(), extraFees: na('taxes and delivery included'), minimumTermPeriods: na('no minimum term shown'), exitFee: na('no exit fee shown') },
-        { id: 'onetime', label: 'One-time box', quantity: obs(1, 'one box'), dueNow: obs(money('USD', 2699n), '$26.99 one-time box'), fixedCharges: na('no subscription'), recurring: na('no subscription'), extraFees: na('taxes and delivery included'), minimumTermPeriods: na('no subscription'), exitFee: na('no subscription') },
+        { id: 'intro', label: 'Intro box', quantity: unk(), dueNow: obs(money('USD', 999n), '$9.99 first box', MEAL), fixedCharges: unk(), recurring: unk(), extraFees: na('taxes and delivery included', MEAL), minimumTermPeriods: na('no minimum term shown', MEAL), exitFee: na('no exit fee shown', MEAL) },
+        { id: 'onetime', label: 'One-time box', quantity: obs(1, 'one box', MEAL), dueNow: obs(money('USD', 2699n), '$26.99 one-time box', MEAL), fixedCharges: na('no subscription', MEAL), recurring: na('no subscription', MEAL), extraFees: na('taxes and delivery included', MEAL), minimumTermPeriods: na('no subscription', MEAL), exitFee: na('no subscription', MEAL) },
       ],
       addOns: [], selectedOptionId: 'intro', optionsComplete: true,
       cancellation: { effectiveOn: unk(), processing: unk(), cutoff: unk(), inclusivity: unk(), accessEnd: unk() },
-      unsupported: [], evidenceIds: ['ev_demo_checkout'],
+      unsupported: [], evidenceIds: [MEAL],
     }),
     intents: [
       { label: 'One box, at most $25', intent: (now) => ({ ...intentBase(now, 'demo_meal'), horizonEnd: plusDays(now, 90), maxTotal: money('USD', 2500n), recurrencePolicy: 'no_auto_enrolment', quantity: { op: 'eq', n: 1 } }) },

@@ -18,7 +18,7 @@ import {
 import { corePlan, guarded, makeEnv, newBudget, prepare, type Core } from './core.js';
 import { addOnField, optionField } from './fields.js';
 import { baselinePlan, generateCandidates } from './plan.js';
-import { EngineInputError, type EngineInput, type EngineWorld, type PlanCandidate } from './types.js';
+import { EngineInputError, type EngineInput, type EngineWorld, type Limits, type PlanCandidate } from './types.js';
 import { canonicalRefs, cmpBig, cmpStr, planId } from './util.js';
 
 /** Most offers one comparison accepts (each runs a bounded plan query). */
@@ -35,6 +35,8 @@ export type CompareInput = {
   intent: Intent;
   /** Common purchase instant for every offer (the horizon is the intent's). */
   now: Instant;
+  /** Engine limits for each offer's plan query (clamped to the hard maxima, as everywhere). */
+  limits?: Partial<Limits>;
   criteria?: {
     /** Ranking keys in priority order; the entry id is always the final tie-break. */
     order?: readonly CompareCriterion[];
@@ -73,8 +75,15 @@ export type RankedOffer = EntryBase & {
   /** Plan whose figures are shown: the fewest-change robust plan, else the as-selected plan. */
   plan: Plan;
   planBasis: 'fewest_changes_meeting_intent' | 'as_selected';
-  /** Consumer edits to reach a plan that meets the intent in the model; null = none found. */
+  /** Consumer edits to reach a plan that meets the intent in the model; null = none found (see noPlanReason). */
   changes: number | null;
+  /**
+   * False when a cap cut the candidate plan search short: a found plan may not have the fewest
+   * changes, and "none found" does not mean none exists.
+   */
+  searchComplete: boolean;
+  /** Why `changes` is null: the complete search found none, or the search was cut short. */
+  noPlanReason: 'none_meets_intent' | 'search_incomplete' | null;
   /** Evidence behind the cancellation timing when the plan includes a cancellation request. */
   changeRefs: EvidenceRef[];
   state: DecisionState;
@@ -172,18 +181,18 @@ type Assessed =
   | { ok: false; out: NotComparableOffer };
 
 /** Same pipeline as planExits (index.ts), on the call's own budget. */
-function runPlanQuery(offer: Offer, intent: Intent, now: Instant): { state: DecisionState; core: Core | null } {
-  const input: EngineInput = { offer, intent, now, clarify: false };
+function runPlanQuery(offer: Offer, intent: Intent, now: Instant, limits: Partial<Limits> | undefined): { state: DecisionState; core: Core | null; searchComplete: boolean } {
+  const input: EngineInput = { offer, intent, now, clarify: false, ...(limits ? { limits } : {}) };
   return guarded(() => {
     const budget = newBudget(input);
     prepare(input, budget);
     const t = epochSec(now);
     const { validTo, validFrom } = offer.scope;
-    if ((validTo !== undefined && epochSec(validTo) < t) || (validFrom !== undefined && epochSec(validFrom) > t)) return { state: 'STALE', core: null };
+    if ((validTo !== undefined && epochSec(validTo) < t) || (validFrom !== undefined && epochSec(validFrom) > t)) return { state: 'STALE', core: null, searchComplete: true };
     const env = makeEnv(input, offer, budget);
     const cand = generateCandidates(env, now, false);
     const core = corePlan(env, cand.plans, baselinePlan(offer, now), cand.gaps, cand.blockedToggleGaps);
-    return { state: core.state, core };
+    return { state: core.state, core, searchComplete: !cand.gaps.some((g) => g.kind === 'cap') };
   });
 }
 
@@ -199,7 +208,7 @@ function worstWorld(worlds: EngineWorld[]): EngineWorld | null {
   return worst;
 }
 
-function assess(item: CompareOfferInput, intent: Intent, now: Instant): Assessed {
+function assess(item: CompareOfferInput, intent: Intent, now: Instant, limits: Partial<Limits> | undefined): Assessed {
   const optionId = item.optionId ?? item.offer.selectedOptionId;
   const o = item.offer.options.find((x) => x.id === optionId);
   const base: EntryBase = {
@@ -224,8 +233,8 @@ function assess(item: CompareOfferInput, intent: Intent, now: Instant): Assessed
   if (!known(q)) reasons.push({ code: 'quantity_unknown', detail: 'The quantity is not known.', fields: [optionField(o.id, 'quantity')] });
   if (offer.unsupported.length > 0) reasons.push({ code: 'unsupported_terms', detail: 'The offer has terms outside the model.', fields: [...offer.unsupported].sort(cmpStr) });
 
-  let run: { state: DecisionState; core: Core | null };
-  try { run = runPlanQuery(offer, intent, now); } catch (e) {
+  let run: { state: DecisionState; core: Core | null; searchComplete: boolean };
+  try { run = runPlanQuery(offer, intent, now, limits); } catch (e) {
     if (!(e instanceof EngineInputError)) throw e;
     return fail([...reasons, { code: 'invalid_input', detail: 'The offer or intent failed validation.', fields: [...e.issues].sort(cmpStr).slice(0, 8) }]);
   }
@@ -260,6 +269,8 @@ function assess(item: CompareOfferInput, intent: Intent, now: Instant): Assessed
       plan: compared.plan,
       planBasis: recommended ? 'fewest_changes_meeting_intent' : 'as_selected',
       changes: recommended ? recommended.edits : null,
+      searchComplete: run.searchComplete,
+      noPlanReason: recommended ? null : run.searchComplete ? 'none_meets_intent' : 'search_incomplete',
       changeRefs,
       state: run.state,
     },
@@ -298,7 +309,7 @@ export function compareOffers(input: CompareInput): ComparisonResult {
   if (issues.length > 0) throw new EngineInputError(issues);
 
   const items = [...input.offers].sort((a, b) => cmpStr(`${a.offer.id}/${a.optionId ?? a.offer.selectedOptionId}`, `${b.offer.id}/${b.optionId ?? b.offer.selectedOptionId}`));
-  const assessed = items.map((it) => assess(it, input.intent, input.now));
+  const assessed = items.map((it) => assess(it, input.intent, input.now, input.limits));
   const notComparable: NotComparableOffer[] = [];
   const eligible: Extract<Assessed, { ok: true }>[] = [];
   for (const a of assessed) { if (a.ok) eligible.push(a); else notComparable.push(a.out); }

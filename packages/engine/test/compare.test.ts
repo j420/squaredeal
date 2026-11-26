@@ -112,6 +112,24 @@ describe('F45 compareOffers', () => {
     expect(r.ranked.map((x) => x.entryId)).toEqual(['shop_a/box', 'shop_b/box']);
   });
 
+  it('a search cut short by a cap is marked search_incomplete, never "no plan meets the intent"', () => {
+    const c = { offer: { ...caseCOffer(obs('at_period_end', 'keep access until the trial ends')), id: 'shop_c' } };
+    const full = compareOffers({ offers: [c], intent: caseCIntent(), now: C_S });
+    expect(full.ranked[0]?.changes).toBe(1);
+    expect(full.ranked[0]?.searchComplete).toBe(true);
+    expect(full.ranked[0]?.noPlanReason).toBeNull();
+    // One candidate only: the never-cancel baseline, which renews; the cancel plan is never tried.
+    const capped = compareOffers({ offers: [c], intent: caseCIntent(), now: C_S, limits: { maxCandidatePlans: 1 } });
+    const r = capped.ranked[0];
+    expect(r?.changes).toBeNull();
+    expect(r?.searchComplete).toBe(false);
+    expect(r?.noPlanReason).toBe('search_incomplete');
+    expect(r?.planBasis).toBe('as_selected');
+    // A complete search that finds nothing says so explicitly.
+    const none = compareOffers({ offers: [box('shop_b', usd(3500))], intent: oneBox, now: NOW });
+    expect([none.ranked[0]?.changes, none.ranked[0]?.searchComplete, none.ranked[0]?.noPlanReason]).toEqual([null, true, 'none_meets_intent']);
+  });
+
   it('caller errors throw; untrusted offer content never throws', () => {
     const a = box('shop_a', usd(2699));
     expect(() => compareOffers({ offers: [a, a], intent: oneBox, now: NOW })).toThrow(EngineInputError);

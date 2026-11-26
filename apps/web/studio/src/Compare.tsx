@@ -78,9 +78,16 @@ function notesOf(r: RankedOffer, idx: number): Note[] {
 
 function RankedRow({ r, idx }: { r: RankedOffer; idx: number }) {
   const q = r.quantity.value === 'not_applicable' ? 'not applicable' : String(r.quantity.value);
+  const cutShort = 'The plan search was cut short by a limit';
   const plan = r.planBasis === 'as_selected'
-    ? 'As selected on the page; no plan meeting your intent was found in the model.'
-    : r.plan.cancelRequestAt === null ? 'As selected on the page; meets your intent in the model.' : `With a cancellation request at ${formatInstantUTC(r.plan.cancelRequestAt)}; meets your intent in the model.`;
+    ? r.noPlanReason === 'search_incomplete'
+      ? `As selected on the page. ${cutShort} before a plan meeting your intent was found; one may still exist.`
+      : 'As selected on the page; the complete plan search found no plan meeting your intent in the model.'
+    : (r.plan.cancelRequestAt === null ? 'As selected on the page; meets your intent in the model.' : `With a cancellation request at ${formatInstantUTC(r.plan.cancelRequestAt)}; meets your intent in the model.`)
+      + (r.searchComplete ? '' : ` ${cutShort}; a plan with fewer changes may exist.`);
+  const changes = r.changes === null
+    ? (r.noPlanReason === 'search_incomplete' ? 'not settled (search cut short)' : 'no plan meeting your intent found')
+    : r.changes === 0 ? 'none' : null;
   return (
     <li className="card" data-entry={r.entryId}>
       <p><strong>{r.tiedWithPrevious ? `Tied at position ${r.rank}` : `Position ${r.rank}`}</strong> · {r.merchantKey} · {r.optionLabel}</p>
@@ -89,14 +96,15 @@ function RankedRow({ r, idx }: { r: RankedOffer; idx: number }) {
         <dt>Due now</dt><dd>{r.dueNow.value === null ? 'none listed' : <Fig id={noteId(idx, 'due')}>{formatMoney(r.dueNow.value)}</Fig>}</dd>
         <dt>Quantity</dt><dd><Fig id={noteId(idx, 'qty')}>{q}</Fig></dd>
         <dt>Billing</dt><dd><Fig id={noteId(idx, 'bill')}>{r.billing.value}</Fig></dd>
-        <dt>Changes needed</dt><dd>{r.changes === null ? 'no plan meeting your intent found' : r.changes === 0 ? 'none' : <Fig id={noteId(idx, 'chg')}>{String(r.changes)}</Fig>}</dd>
+        <dt>Changes needed</dt><dd data-changes={r.noPlanReason ?? (r.searchComplete ? 'found' : 'found_search_incomplete')}>{changes ?? <><Fig id={noteId(idx, 'chg')}>{String(r.changes)}</Fig>{r.searchComplete ? null : ' (at most; search cut short)'}</>}</dd>
       </dl>
       <p className="muted">{plan}</p>
     </li>
   );
 }
 
-export function ComparisonView({ result }: { result: ComparisonResult }) {
+/** `note`: why the view's default chose no comparable group (shown when nothing is ranked). */
+export function ComparisonView({ result, note }: { result: ComparisonResult; note?: string }) {
   const notes = result.ranked.flatMap((r, i) => notesOf(r, i));
   const b = result.basis;
   return (
@@ -108,7 +116,7 @@ export function ComparisonView({ result }: { result: ComparisonResult }) {
           quantity {b.quantity === null ? 'not settled (selected offers differ)' : b.quantity === 'not_applicable' ? 'not applicable' : String(b.quantity)} ·
           billing {b.billing ?? 'not settled (selected offers differ)'}.
         </p>
-        {result.ranked.length === 0 ? <p>No selected offers share one comparable basis, so nothing is ranked.</p> : (
+        {result.ranked.length === 0 ? <><p>No selected offers share one comparable basis, so nothing is ranked.</p>{note ? <p className="note" data-note="tie">{note}</p> : null}</> : (
           <ol className="cards" aria-label="Comparable offers, in order">
             {result.ranked.map((r, i) => <RankedRow key={r.entryId} r={r} idx={i} />)}
           </ol>
@@ -181,6 +189,9 @@ export function Compare({ clock }: Props) {
   const leaders = billings.filter((b) => counts.get(b) === top);
   const mostCommon = leaders.length === 1 ? leaders[0] ?? '' : '';
   const pinned = billing === 'auto' ? mostCommon : billings.includes(billing) ? billing : '';
+  const tieNote = billing === 'auto' && leaders.length > 1
+    ? `The selected offers are split evenly between billing structures (${leaders.join('; ')}), so the default picks no group. Choose one under "Billing structure to compare".`
+    : '';
 
   const result = useMemo(() => (intent ? compareOffers({
     offers: chosen.map((e) => e.input), intent, now,
@@ -222,7 +233,7 @@ export function Compare({ clock }: Props) {
             </select>
           </label>
         </form>
-        {chosen.length === 0 ? <p>Select at least one offer.</p> : result ? <ComparisonView result={result} /> : null}
+        {chosen.length === 0 ? <p>Select at least one offer.</p> : result ? <ComparisonView result={result} {...(tieNote ? { note: tieNote } : {})} /> : null}
       </main>
       <footer className="muted">Synthetic, fictional data only. Modeled outcomes are not merchant guarantees or actual charge predictions.</footer>
     </div>

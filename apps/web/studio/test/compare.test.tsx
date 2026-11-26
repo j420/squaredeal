@@ -56,6 +56,24 @@ function expectFiguresLinked() {
   return figs;
 }
 
+/** Page text of the demo case an entry ("offerId/optionId") belongs to. */
+const summaryOfEntry = (entry: string) => DEMO_CASES.find((c) => c.offer('2026-11-26T10:00:00Z').id === entry.split('/')[0])?.checkoutSummary ?? '';
+/** EVERY evidence footnote quote occurs verbatim in the page text of the offer its figure belongs to. Returns the count checked. */
+function expectAllNotesOwn(): number {
+  const rows = [...host.querySelectorAll('[aria-label="Comparable offers, in order"] > li[data-entry]')].map((li) => li.getAttribute('data-entry') ?? '');
+  let n = 0;
+  for (const li of host.querySelectorAll('ol.notes > li')) {
+    const m = /^cmp-(\d+)-/.exec(li.id);
+    const entry = rows[Number(m?.[1] ?? -1)] ?? '';
+    const own = summaryOfEntry(entry);
+    expect(own, li.id).not.toBe('');
+    const quotes = [...li.querySelectorAll('blockquote')].map((b) => b.textContent ?? '');
+    expect(quotes.length, li.id).toBeGreaterThan(0);
+    for (const q of quotes) { expect(own, `${li.id}: ${q}`).toContain(q); n++; }
+  }
+  return n;
+}
+
 describe('F45 Compare view', () => {
   it('default view: ranks the two synthetic annual memberships by worst-case total; meal boxes are not comparable, with reasons', async () => {
     await act(async () => root.render(<Compare clock={clock} />));
@@ -83,23 +101,22 @@ describe('F45 Compare view', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("each ranked total's evidence quotes occur in that offer's own synthetic checkout text, not the other's", async () => {
+  it("every evidence quote shown occurs in its own offer's page text; each total's quotes are not in the other offer's", async () => {
     await act(async () => root.render(<Compare clock={clock} />));
-    const summaryOf = (merchantKey: string) => DEMO_CASES.find((c) => c.merchantKey === merchantKey)?.checkoutSummary ?? '';
     const ranked = [...(section(/^Comparable offers$/)?.querySelectorAll('li[data-entry]') ?? [])];
-    expect(ranked).toHaveLength(2);
-    const merchants = ['fictional-fitness-basic', 'fictional-fitness-plus'];
+    expect(ranked.map((li) => li.getAttribute('data-entry'))).toEqual(['demo_fitness_basic/annual', 'demo_fitness/annual']);
+    // All footnotes (total, due now, quantity, billing) for both ranked offers.
+    expect(host.querySelectorAll('ol.notes > li')).toHaveLength(8);
+    expect(expectAllNotesOwn()).toBeGreaterThanOrEqual(8);
     ranked.forEach((li, i) => {
-      const href = li.querySelector('a.fig')?.getAttribute('href') ?? '';
-      expect(href).toBe(`#cmp-${i}-total`);
-      const quotes = [...(host.querySelector(`[id="${href.slice(1)}"]`)?.querySelectorAll('blockquote') ?? [])].map((b) => b.textContent ?? '');
-      expect(quotes.length).toBeGreaterThan(0);
-      const own = summaryOf(merchants[i] ?? '');
-      const other = summaryOf(merchants[1 - i] ?? '');
-      for (const q of quotes) { expect(own, q).toContain(q); expect(other, q).not.toContain(q); }
+      const quotes = [...(host.querySelector(`[id="cmp-${i}-total"]`)?.querySelectorAll('blockquote') ?? [])].map((b) => b.textContent ?? '');
+      const other = summaryOfEntry(ranked[1 - i]?.getAttribute('data-entry') ?? '');
+      for (const q of quotes) expect(other, q).not.toContain(q);
     });
-    // The new case is visibly fictional and claims no merchant promise.
-    expect(summaryOf('fictional-fitness-basic')).toMatch(/fictional store \(not a real offer and not a merchant guarantee\)/);
+    // Same invariant after switching intent and group.
+    await check(/One box, at most \$25/);
+    await choose(/Billing structure to compare/, 'one-time');
+    expect(expectAllNotesOwn()).toBeGreaterThanOrEqual(4);
   });
 
   it('choosing a billing structure ranks within that group; every figure links to its evidence quote', async () => {
@@ -127,6 +144,7 @@ describe('F45 Compare view', () => {
     // Left: basic annual and one-time box, one each: no most common structure, nothing ranked.
     expect(section(/^Comparable offers$/)?.textContent).toContain('nothing is ranked');
     expect(section(/^Not comparable$/)?.querySelectorAll('[data-reason="billing_differs"]').length).toBe(2);
+    expect(host.querySelector('[data-note="tie"]')?.textContent).toBe('The selected offers are split evenly between billing structures (one-time; recurring every 1 calendar year), so the default picks no group. Choose one under "Billing structure to compare".');
     await check(/One-time box/);
     expect(section(/^Comparable offers$/)?.querySelectorAll('li[data-entry]').length).toBe(1);
     expect(section(/^Not comparable$/)?.textContent).toContain('Every selected offer is in the comparable group.');
@@ -142,7 +160,7 @@ describe('F45 Compare view', () => {
       worstTotal: { value: money('USD', minor), refs: ev(`${id} price`) }, dueNow: { value: money('USD', minor), refs: ev(`${id} price`) },
       quantity: { value: 1, refs: ev('one box') }, billing: { value: 'one-time', refs: ev('no subscription') },
       plan: { optionId: 'box', addOnIds: [], purchaseAt: '2026-11-26T10:00:00Z', cancelRequestAt: null }, planBasis: 'fewest_changes_meeting_intent' as const,
-      changes: 0, changeRefs: [], state: 'SUPPORTED_IN_MODEL' as const,
+      changes: 0 as number | null, changeRefs: [], searchComplete: true, noPlanReason: null as 'none_meets_intent' | 'search_incomplete' | null, state: 'SUPPORTED_IN_MODEL' as const,
     });
     const result: ComparisonResult = {
       basis: { currency: 'USD', purchaseAt: '2026-11-26T10:00:00Z', horizonEnd: '2027-02-24T10:00:00Z', quantity: 1, billing: 'one-time' },
@@ -160,6 +178,37 @@ describe('F45 Compare view', () => {
     expect(t).toContain('Different currency: Amounts are in EUR, not USD; no conversion is made. (price due now)');
     expect(expectFiguresLinked().length).toBe(12);
     expect(bannedIn(t)).toEqual([]);
+  });
+
+  it('ComparisonView: "search cut short" and "no plan meets your intent" read differently', async () => {
+    const ev = [{ evidenceId: 'ev_demo_checkout', quote: 'q' }];
+    const base = {
+      offerRevision: 'r', optionId: 'box', optionLabel: 'Box', tiedWithPrevious: false,
+      worstTotal: { value: money('USD', 100n), refs: ev }, dueNow: { value: money('USD', 100n), refs: ev }, quantity: { value: 1, refs: ev }, billing: { value: 'one-time', refs: ev },
+      plan: { optionId: 'box', addOnIds: [], purchaseAt: '2026-11-26T10:00:00Z', cancelRequestAt: null }, planBasis: 'as_selected' as const,
+      changes: null, changeRefs: [], state: 'UNRESOLVED' as const,
+    };
+    const result: ComparisonResult = {
+      basis: { currency: 'USD', purchaseAt: '2026-11-26T10:00:00Z', horizonEnd: '2027-02-24T10:00:00Z', quantity: 1, billing: 'one-time' },
+      order: ['worst_total', 'changes'],
+      ranked: [
+        { ...base, entryId: 'a/box', offerId: 'a', merchantKey: 'fictional-a', rank: 1, searchComplete: false, noPlanReason: 'search_incomplete' },
+        { ...base, entryId: 'b/box', offerId: 'b', merchantKey: 'fictional-b', rank: 2, searchComplete: true, noPlanReason: 'none_meets_intent' },
+      ],
+      notComparable: [], assumptions: [],
+    };
+    await act(async () => root.render(<ComparisonView result={result} />));
+    const a = host.querySelector('[data-entry="a/box"]');
+    const b = host.querySelector('[data-entry="b/box"]');
+    expect(a?.querySelector('[data-changes]')?.getAttribute('data-changes')).toBe('search_incomplete');
+    expect(a?.textContent).toContain('not settled (search cut short)');
+    expect(a?.textContent).toContain('cut short by a limit before a plan meeting your intent was found; one may still exist');
+    expect(a?.textContent).not.toContain('no plan meeting your intent found');
+    expect(b?.querySelector('[data-changes]')?.getAttribute('data-changes')).toBe('none_meets_intent');
+    expect(b?.textContent).toContain('no plan meeting your intent found');
+    expect(b?.textContent).toContain('the complete plan search found no plan meeting your intent');
+    expect(b?.textContent).not.toContain('cut short');
+    expect(bannedIn(host.textContent ?? '')).toEqual([]);
   });
 
   it('the banned-phrase checker catches the phrases it guards (control)', () => {
