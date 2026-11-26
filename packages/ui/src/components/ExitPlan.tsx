@@ -1,21 +1,23 @@
 /** F07/F09: robust exit plan or the reason none exists; tied alternatives; never relaxes the budget. */
 import { useId, type ReactNode } from 'react';
-import type { Offer } from '@sd/domain';
+import type { Evidence, Offer } from '@sd/domain';
 import type { EngineDecision } from '@sd/engine';
 import { exitPlanView } from '../view-model.js';
-import { StatePill, TimeText } from './primitives.js';
+import { TimeText } from './primitives.js';
+import { ViewPill } from './CrashTestCard.js';
 
-export function ExitPlan({ decision, offer }: { decision: EngineDecision; offer?: Offer | undefined }): ReactNode {
-  const v = exitPlanView(decision, offer);
+export function ExitPlan({ decision, offer, registry }: { decision: EngineDecision; offer?: Offer | undefined; /** Evidence registry: marks plans that rest on the user's own note. */ registry?: ReadonlyMap<string, Evidence> | undefined }): ReactNode {
+  const v = exitPlanView(decision, offer, registry);
   const id = useId();
   return (
     <section className="sd-card sd-exit" aria-labelledby={`${id}-t`}>
       <header className="sd-card__head">
         <h3 className="sd-card__title" id={`${id}-t`}>Exit plan</h3>
-        <StatePill state={v.state} />
+        <ViewPill pill={v.pill} />
       </header>
       <div aria-live="polite" aria-atomic="true">
         <p className="sd-headline">{v.headline}</p>
+        {v.userReportChip ? <p className="sd-chip">{v.userReportChip}</p> : null}
         {v.plan ? <p className="sd-plan">{v.plan.text}</p> : null}
         {v.reasons.length > 0 ? <ul className="sd-list">{v.reasons.map((r) => <li key={r}>{r}</li>)}</ul> : null}
       </div>

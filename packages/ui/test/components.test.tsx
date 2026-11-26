@@ -508,6 +508,38 @@ describe('CrashTestCard (F06/F15) — result resting on the user’s own note', 
     expect(card.querySelector('.sd-card__head .sd-pill__word')?.textContent).toBe('Matches');
     expect(card.textContent).not.toContain('Based on your note');
   });
+  it('ExitPlan: a feasible plan resting on the user’s note uses the neutral word in pill and headline, with the chip', () => {
+    const c = exitC();
+    if (!c.exitPlan) throw new Error('fixture');
+    expect(c.exitPlan.state).toBe('SUPPORTED_IN_MODEL');
+    render(<ExitPlan decision={c.exitPlan} offer={c.offer} registry={userReportRegistry(c)} />);
+    const r = screen.getByRole('region', { name: 'Exit plan' });
+    expect(r.querySelector('.sd-card__head .sd-pill__word')?.textContent).toBe('Matches what you told us');
+    expect(r.querySelector('.sd-headline')?.textContent).toBe('Matches what you told us — a plan that works in every modeled case');
+    expect(within(r).getByText('Based on your note, not the merchant’s page')).toBeTruthy();
+    expect([...r.querySelectorAll('.sd-pill__word')].map((e) => e.textContent)).not.toContain('Matches');
+    expect(c.exitPlan.state).toBe('SUPPORTED_IN_MODEL'); // engine state unchanged
+  });
+  it('ExitPlan control: merchant-page evidence (or no registry) keeps the plain wording and no chip', () => {
+    const c = exitC();
+    if (!c.exitPlan) throw new Error('fixture');
+    for (const reg of [registryFor(c.offer), undefined]) {
+      const { unmount } = render(<ExitPlan decision={c.exitPlan} offer={c.offer} registry={reg} />);
+      const r = screen.getByRole('region', { name: 'Exit plan' });
+      expect(r.querySelector('.sd-card__head .sd-pill__word')?.textContent).toBe('Matches');
+      expect(r.querySelector('.sd-headline')?.textContent).toBe('A plan that works in every modeled case');
+      expect(r.textContent).not.toContain('Based on your note');
+      unmount();
+    }
+  });
+  it('ExitPlan: a non-matching plan resting on the user’s note keeps its own word and shows the chip', () => {
+    const c = exitCInfeasible();
+    if (!c.exitPlan) throw new Error('fixture');
+    render(<ExitPlan decision={c.exitPlan} offer={c.offer} registry={userReportRegistry(c)} />);
+    const r = screen.getByRole('region', { name: 'Exit plan' });
+    expect(r.querySelector('.sd-card__head .sd-pill__word')?.textContent).toBe('No plan works');
+    expect(r.textContent).toContain('Based on your note, not the merchant’s page');
+  });
   it('FutureLab shows the same neutral wording when given the registry', () => {
     const c = honestB();
     render(<FutureLab purchaseAt={B_NOW} horizonEnd={c.intent.horizonEnd} value="2026-12-02T12:00:00Z" onChange={vi.fn()} result={c.decision} offer={c.offer} intent={c.intent} registry={userReportRegistry(c)} />);

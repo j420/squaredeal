@@ -641,6 +641,8 @@ export type ExitPlanView = {
   reasons: string[];
   candidates: { key: string; text: string; result: string; worst: string }[];
   note: string;
+  /** Some cited evidence is the user's own note: the chip text, else null (wording only; state unchanged). */
+  userReportChip: string | null;
 };
 
 function planLine(p: Plan, offer?: Offer): PlanLine {
@@ -652,8 +654,10 @@ function planLine(p: Plan, offer?: Offer): PlanLine {
   return { key: `${p.optionId}|${p.addOnIds.join(',')}|${p.cancelRequestAt ?? 'never'}`, text: `${opt}${adds} ${when}.`, cancelAt: p.cancelRequestAt };
 }
 
-export function exitPlanView(d: EngineDecision, offer?: Offer): ExitPlanView {
-  const pill = pillFor(d.state);
+export function exitPlanView(d: EngineDecision, offer?: Offer, registry?: ReadonlyMap<string, Evidence>): ExitPlanView {
+  const userReport = d.state !== 'STALE' && d.state !== 'UNAVAILABLE' && restsOnUserReport(d, registry);
+  const basePill = pillFor(d.state);
+  const pill: Pill = userReport && d.state === 'SUPPORTED_IN_MODEL' ? { ...basePill, word: USER_REPORT_MATCH_WORD } : basePill;
   const ps = d.planSearch;
   const reasons: string[] = [];
   // Never a union across plans: each plan fails for its own reasons (see the table).
@@ -675,13 +679,16 @@ export function exitPlanView(d: EngineDecision, offer?: Offer): ExitPlanView {
   return {
     state: d.state,
     pill,
-    headline: d.state === 'SUPPORTED_IN_MODEL' ? 'A plan that works in every modeled case' : capOnly(d) ? CAP_HEADLINE : pill.headline,
+    headline: d.state === 'SUPPORTED_IN_MODEL'
+      ? (userReport ? `${USER_REPORT_MATCH_WORD} — a plan that works in every modeled case` : 'A plan that works in every modeled case')
+      : capOnly(d) ? CAP_HEADLINE : pill.headline,
     plan: ps?.recommended ? planLine(ps.recommended, offer) : null,
     ties: (ps?.ties ?? []).map((p) => planLine(p, offer)),
     latest: latestRequestOf(d, ps?.recommended ?? undefined),
     reasons,
     candidates: (ps?.candidates ?? []).map((c) => ({ key: c.planId, text: planLine(c.plan, offer).text, result: resultWord(c), worst: fmtMoney(c.worstTotal) })),
     note: 'Square Deal never cancels, buys or changes anything for you. Your requirements, including your budget, are kept exactly as you set them.',
+    userReportChip: userReport ? USER_REPORT_CHIP : null,
   };
 }
 
