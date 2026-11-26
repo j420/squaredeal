@@ -1,1 +1,18 @@
-export {};
+/**
+ * @sd/extract — pure, deterministic extraction pipeline (F21 local half, F25 compile).
+ *
+ *   capture ──rulesClaims──────────────┐
+ *   capture ──buildN1Payload → N1 (Nano, via @sd/ai-local) → validateProposal ─┤
+ *                                       mergeRulesAndModel → compileOffer → Offer + Evidence
+ *
+ * No IO, network, DOM, clock or randomness (eslint + dependency-cruiser `extract-pure`).
+ */
+export { rulesExtract, rulesClaims } from './rules.js';
+export { validateProposal, type Rejection, type ValidationResult } from './validate.js';
+export { compileOffer, type CompileContext, type CompileResult } from './compile.js';
+export {
+  mergeRulesAndModel, fromProposal, toProposal, isClaimSet,
+  type ClaimSet, type Claim, type Claims, type OptionClaims, type AddOnClaims, type CancellationClaims, type Source,
+} from './claims.js';
+export { N1_EXTRACT_PROMPT, N1_MAX_INPUT_CHARS, buildN1Payload, type N1Payload, type N1Record, type PromptSpecShape } from './prompt.js';
+export { DERIVERS, type FieldId, type Derived } from './derive.js';
