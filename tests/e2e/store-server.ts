@@ -67,4 +67,5 @@ export async function startStoreServer(): Promise<StaticServer> {
 export const SCENARIO_IDS = [
   'trial-annual-a', 'trial-annual-b', 'trial-annual-c', 'trial-annual-d', 'trial-annual-e', 'trial-annual-f',
   'trial-annual-g', 'trial-annual-h', 'trial-annual-i', 'mealkit-intro-a', 'mealkit-intro-b', 'stream-monthly-a',
+  'stream-monthly-b', 'stream-monthly-c',
 ] as const;

@@ -270,7 +270,7 @@ for (const width of [1280, 390]) {
 }
 
 // ── F03 Promise Tests (WP2; appended) ───────────────────────────────────────────────────────
-// The only store page with the exact wording (stream-monthly-a) has two plans and states "You can
+// stream-monthly-a has two plans and states "You can
 // cancel at any time." once for the whole page, attributed to neither plan. Extraction fails closed
 // on such unscoped text (review B1), so the preview shows the labelled section with no tested cases.
 test('F03 promise tests: page-level wording on a two-plan page and paraphrased wording are not tested (fail closed); section is labelled and accessible', async ({ page }) => {
