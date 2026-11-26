@@ -17,6 +17,8 @@ export type Generator = {
 };
 
 export type CloudRun<V> = {
+  /** The allowlisted document this run was for; runs for another document are never mixed. */
+  docId: string;
   promptId: string;
   promptVersion: string;
   modelId: string;
@@ -32,14 +34,15 @@ export const toInstant = (ms: number): Instant => new Date(ms).toISOString().rep
 
 export async function runC1(gen: Generator, modelId: string, doc: PublicDoc, clock: () => number): Promise<CloudRun<ClauseFactValidation>> {
   const outcome = await gen.generate<C1Envelope>(C1_INTERPRET_POLICY, doc);
-  const base = { promptId: C1_INTERPRET_POLICY.id, promptVersion: C1_INTERPRET_POLICY.version, modelId, receivedAt: toInstant(clock()), outcome };
+  const base = { docId: doc.id, promptId: C1_INTERPRET_POLICY.id, promptVersion: C1_INTERPRET_POLICY.version, modelId, receivedAt: toInstant(clock()), outcome };
   if (!outcome.ok) return { ...base, rawItems: [], validation: null };
   return { ...base, rawItems: [...outcome.value.clauseFacts, ...outcome.value.ambiguities], validation: validateCloudClauseFacts(outcome.value, doc) };
 }
 
 export async function runC2(gen: Generator, modelId: string, doc: PublicDoc, facts: readonly ClauseFact[], clock: () => number): Promise<CloudRun<ScenarioValidation>> {
+  if (facts.some((f) => f.ref.evidenceId !== `ev_pub_${doc.id}`)) throw new Error('runC2: facts belong to another document');
   const outcome = await gen.generate<C2Envelope>(C2_GENERATE_TESTS, doc, c2Extra(facts));
-  const base = { promptId: C2_GENERATE_TESTS.id, promptVersion: C2_GENERATE_TESTS.version, modelId, receivedAt: toInstant(clock()), outcome };
+  const base = { docId: doc.id, promptId: C2_GENERATE_TESTS.id, promptVersion: C2_GENERATE_TESTS.version, modelId, receivedAt: toInstant(clock()), outcome };
   if (!outcome.ok) return { ...base, rawItems: [], validation: null };
   return { ...base, rawItems: [...outcome.value.scenarioCandidates], validation: validateScenarioCandidates(outcome.value, doc, facts) };
 }
@@ -47,6 +50,7 @@ export async function runC2(gen: Generator, modelId: string, doc: PublicDoc, fac
 export type PackBuild = { ok: true; pack: PolicyPack; json: string; trust: 'bundled-reviewed' | 'imported-candidate' } | { ok: false; issues: string[] };
 
 export async function assemblePack(doc: PublicDoc, c1: CloudRun<ClauseFactValidation>, c2: CloudRun<ScenarioValidation> | null, now: Instant): Promise<PackBuild> {
+  if (c1.docId !== doc.id || (c2 !== null && c2.docId !== doc.id)) return { ok: false, issues: ['run_document_mismatch'] };
   if (!c1.validation) return { ok: false, issues: ['no_valid_c1_output'] };
   const region = c1.validation.accepted.find((f) => f.key === 'scope.region')?.value;
   const scope = scopeFor(doc.id, now, typeof region === 'string' ? region : undefined);

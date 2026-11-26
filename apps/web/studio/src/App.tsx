@@ -3,7 +3,7 @@
  * Only allowlisted synthetic documents can be sent. Cloud cards render ONLY real adapter results;
  * with no Firebase config the page says so and offers no AI output at all.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { PUBLIC_CORPUS, type PublicDoc } from '@sd/ai-cloud';
 import type { CloudStatus } from './firebase.js';
 import { assemblePack, compare, runC1, runC2, toInstant, type CloudRun, type Comparison, type PackBuild } from './logic.js';
@@ -120,18 +120,28 @@ export function App({ cloud, clock }: Props) {
   const [download, setDownload] = useState<string | null>(null);
 
   useEffect(() => () => { if (download) URL.revokeObjectURL(download); }, [download]);
-  const reset = (id: string) => { setDocId(id); setC1(null); setC2(null); setPack(null); setComparison(null); setDownload(null); };
+  // The document currently selected, readable after an await (state closures are stale).
+  const docRef = useRef(docId);
+  const reset = (id: string) => { docRef.current = id; setDocId(id); setC1(null); setC2(null); setPack(null); setComparison(null); setDownload(null); };
   const ready = cloud.state === 'ready';
 
   const doC1 = async () => {
     if (cloud.state !== 'ready' || !doc) return;
     setBusy('c1'); setC2(null); setPack(null); setComparison(null); setDownload(null);
-    try { setC1(await runC1(cloud.model, cloud.modelId, doc, clock)); setStep(2); } finally { setBusy(null); }
+    try {
+      const run = await runC1(cloud.model, cloud.modelId, doc, clock);
+      if (run.docId !== docRef.current) return; // the user switched documents: drop the stale run
+      setC1(run); setStep(2);
+    } finally { setBusy(null); }
   };
   const doC2 = async () => {
-    if (cloud.state !== 'ready' || !doc || !c1?.validation) return;
+    if (cloud.state !== 'ready' || !doc || !c1?.validation || c1.docId !== doc.id) return;
     setBusy('c2'); setPack(null); setComparison(null); setDownload(null);
-    try { setC2(await runC2(cloud.model, cloud.modelId, doc, c1.validation.accepted, clock)); setStep(3); } finally { setBusy(null); }
+    try {
+      const run = await runC2(cloud.model, cloud.modelId, doc, c1.validation.accepted, clock);
+      if (run.docId !== docRef.current) return;
+      setC2(run); setStep(3);
+    } finally { setBusy(null); }
   };
   const doPack = async () => {
     if (!doc || !c1) return;
@@ -139,6 +149,7 @@ export function App({ cloud, clock }: Props) {
     try {
       const now = toInstant(clock());
       const p = await assemblePack(doc, c1, c2, now);
+      if (doc.id !== docRef.current) return;
       setPack(p);
       if (p.ok) {
         setDownload(URL.createObjectURL(new Blob([p.json], { type: 'application/json' })));
@@ -171,7 +182,7 @@ export function App({ cloud, clock }: Props) {
           <fieldset>
             <legend>Allowlisted synthetic document</legend>
             {PUBLIC_CORPUS.map((d) => (
-              <label key={d.id} className="radio"><input type="radio" name="doc" value={d.id} checked={d.id === docId} onChange={() => reset(d.id)} /> {d.title}</label>
+              <label key={d.id} className="radio"><input type="radio" name="doc" value={d.id} checked={d.id === docId} disabled={busy !== null} onChange={() => reset(d.id)} /> {d.title}</label>
             ))}
           </fieldset>
           <p className="muted">There is no free-text input: only these fixed, fictional documents can reach the cloud (the adapter re-checks each one by SHA-256).</p>
