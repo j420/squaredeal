@@ -159,6 +159,7 @@ test.describe('(9) explicit statements: no other charges / no minimum term / no 
     'mealkit-intro-a': [NC],       // 3-box commitment that cannot be cancelled: no term/fee statements
     'mealkit-intro-b': [],         // shipping not stated
     'stream-monthly-a': ALL,
+    'stream-monthly-b': ALL, 'stream-monthly-c': ALL,
   };
   for (const id of SCENARIO_IDS) {
     test(`${id}: statements present/absent in fine print and terms, every plan`, async ({ page }) => {
