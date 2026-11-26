@@ -17,7 +17,9 @@ export const alts = <T>(cands: [string, T, 'wording' | 'hypothesis'][], exhausti
 });
 export const usd = (minor: number | bigint) => money('USD', BigInt(minor));
 
-export const scope = { merchantKey: 'fictional-store', observedAt: '2026-11-26T00:00:00Z', language: 'en' } as const;
+/** Fictional H fixtures intend UTC: the zone is an observed fact (G1 review FR-2/MT-1). */
+export const utcZone: Fact<string> = { kind: 'observed', value: 'UTC', refs: [ref('all times are UTC', 'ev_policy')] };
+export const scope = { merchantKey: 'fictional-store', observedAt: '2026-11-26T00:00:00Z', language: 'en', zone: utcZone } as const;
 
 export const unknownCancellation = (): Cancellation => ({
   effectiveOn: unk(), processing: unk(), cutoff: unk(), inclusivity: unk(), accessEnd: unk(),
