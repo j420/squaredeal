@@ -66,7 +66,7 @@ const PLAN_WORD = /\b(plans?|tiers?|memberships?|subscriptions?|packages?|bundle
 const DETERMINERS = new Set(['the', 'this', 'that', 'these', 'those', 'your', 'our', 'any', 'each', 'every', 'a', 'an', 'my', 'all', 'its', 'their', 'no', 'per', 'of', 'on', 'for', 'to', 'with', 'in', 'from', 'by', 'at', 'and', 'or']);
 /** Adjectives allowed between a determiner and a plan word ("your current plan"). */
 const GENERIC_ADJ = new Set(['current', 'same', 'selected', 'chosen', 'paid', 'whole', 'entire', 'existing', 'active']);
-const SELF = '\u0000SELF\u0000';
+const SELF = '\uE000SELF\uE000';
 
 const COUNTRIES = [
   'united kingdom', 'great britain', 'britain', 'england', 'scotland', 'wales', 'northern ireland', 'ireland', 'united states', 'america',
@@ -113,6 +113,11 @@ export type ScopeFinding =
   | { kind: 'dated'; phrase: string }
   | { kind: 'outdated'; phrase: string }
   | { kind: 'unusual_characters' }
+  | { kind: 'audience'; word: string }
+  | { kind: 'qualifier'; phrase: string }
+  | { kind: 'version_marker'; phrase: string }
+  | { kind: 'unrecognised'; words: string[] }
+  | { kind: 'context_cut' }
   | { kind: 'language' };
 
 export type SelectionJudgement = {
@@ -131,6 +136,47 @@ export const originOfUrl = (sanitizedUrl: string): string => {
   try { const o = new URL(sanitizedUrl).origin; return o === 'null' ? '' : o; } catch { return ''; }
 };
 
+// ── allowlist (re-review R1): only these words may remain once the checkout's own plan label is removed ──
+/** Function words. */
+const FUNCTION_WORDS = new Set(`a an the this that these those it its is are was were be been being am do does did done can could may might must shall
+should will would not no nor or and but if then than so as at by for from in into of on onto off out over per to up upon via with within without
+before after during until till while when whenever where which who what how any each every all both either neither some such only also just even
+still yet again once there here you your yours we our ours us they their them i me my one other another same own more most less least very too
+much many few s t don doesn isn aren won can't don't doesn't isn't let lets`.split(/\s+/));
+/** Term vocabulary of cancellation / renewal / access / processing / charge clauses and help-page headings. */
+const TERM_WORDS = new Set(`cancel cancels cancelled canceled cancelling canceling cancellation cancellations request requests requested requesting
+receive receives received receipt submit submits submitted submitting send sends sent make makes made take takes taking took taken effect effects
+effective effectively time times timing immediately immediate instantly instant right away process processes processed processing complete completes
+completed completion completing finish finishes finished end ends ended ending period periods billing bill billed bills cycle cycles current
+currently paid pay pays paying payment payments charge charges charged charging fee fees cost costs price prices refund refunds refunded refundable
+non prorated pro rata unused remaining remainder access accessible keep keeps kept continue continues continued continuing stop stops stopped lose
+loses lost renew renews renewed renewal renewals renewing automatic automatically auto recurring recur recurs subscription subscriptions membership
+memberships plan plans trial trials free day days hour hours week weeks month months year years minute minutes working calendar daily weekly
+yearly business help centre center faq faqs frequently asked question questions answer answers terms term conditions condition policy policies
+note notes page pages site online settings manage cancelation date dates deadline deadlines notice notify notified written writing confirm confirms
+confirmation confirmed confirming start starts started begin begins beginning following followed next first then later earlier soon possible
+reasonable least up long short utc gmt zone zones apply applies applied rules rule information details detail service services yes ok via
+email link button order orders purchase purchases purchased buy bought checkout total totals amount amounts due today tomorrow`.split(/\s+/));
+/** Audience / group nouns: text addressed to a group is limited to it (re-review R1). */
+const AUDIENCE = /\b(?:members?|subscribers?|customers?|clients?|users?|students?|famil(?:y|ies)|residents?|citizens?|accounts?|teams?|business(?:es)?|enterprises?|companies|company|organi[sz]ations?|employees?|staff|seniors?|veterans?|teachers?|educators?|nonprofits?|charities|charity|partners?|resellers?|affiliates?|individuals?|households?|kids?|children|adults?|minors?|guests?|groups?|couples?|premium|plus|basic|standard|gold|silver|platinum|vip|family|student)\b/i;
+/** "plan/tier/version for|in|at X" qualifiers. */
+const QUALIFIER = /\b(?:plans?|tiers?|versions?|memberships?|subscriptions?|editions?)\s+(?:for|in|at|from|with)\s+(?!the\b|your\b|our\b|a\b|an\b|this\b|any\b|all\b)[a-z]/i;
+/** Version / time markers. */
+const VERSION_MARK = new RegExp(`\\bv\\d|\\bversion\\b|\\b(?:last|previous|prior|next|this) (?:year|quarter|season)\\b|\\bq[1-4]\\b|['’]\\d{2}\\b|\\b(?:january|february|march|april|june|july|august|september|october|november|december|jan|feb|apr|jun|jul|aug|sept?|oct|nov|dec)\\b|\\bm[aä]rz\\b|\\bstand\\s*:|\\bas (?:of|at)\\b|\\b\\d{4}-\\d{2}-\\d{2}\\b`, 'i');
+/** Region abbreviations, any case or spacing ("U. S.", "uk"). */
+const REGION_ABBR_ANY = /(?:^|[^a-z])(?:u\s*\.\s*s\s*\.?(?:\s*a\b)?|u\s*\.\s*k\b|u\s+s\b|uk|gb|usa|eu|eea|uae|nz|emea|apac|latam|nyc|benelux|nordics?|dach)(?![a-z])/i;
+
+/** Words left after removing labels, function words, term vocabulary and numbers/amounts. */
+function unrecognisedWords(work: string): string[] {
+  const out: string[] = [];
+  for (const raw of work.replace(/\uE000(?:SELF|OTHER)\uE000/g, ' ').split(/[^A-Za-z0-9'’]+/)) {
+    const w = raw.replace(/['’]s$/i, '').replace(/['’]/g, '').toLowerCase();
+    if (!w || /^\d+$/.test(w) || FUNCTION_WORDS.has(w) || TERM_WORDS.has(w)) continue;
+    if (!out.includes(raw)) out.push(raw);
+  }
+  return out;
+}
+
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const short = (s: string): string => normalizeText(s).slice(0, 60);
 
@@ -139,7 +185,9 @@ function unusualCharacters(s: string): boolean {
   const folded = s.normalize('NFKC');
   const letters = (x: string): string => x.replace(/[^\p{L}\p{N}]/gu, '');
   if (letters(folded) !== letters(s.normalize('NFC'))) return true; // compatibility letters (fullwidth, ligatures, math letters)
-  return /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(folded);
+  const d = s.normalize('NFD');
+  if (/\p{M}/u.test(d)) return true; // combining marks (accents, macron below …) — re-review R1
+  return /[^A-Za-z0-9]/.test(letters(d)); // any non-ASCII letter (Cyrillic/Greek look-alikes, other scripts)
 }
 
 /** Currency tokens in `text` that are not the checkout currency. */
@@ -164,7 +212,7 @@ export function foreignCurrencyTokens(text: string, checkoutCurrency: string): s
  * own plan label or to determiners only; anything else names a plan Square Deal cannot match.
  * "Plan: Family" / "Plan - Family" forms are read after the colon/dash.
  */
-function namedPlans(text: string, offer: Offer): { names: Map<string, string>; self: boolean } {
+function namedPlans(text: string, offer: Offer): { names: Map<string, string>; self: boolean; work: string } {
   const names = new Map<string, string>();
   let work = text;
   let self = false;
@@ -174,13 +222,14 @@ function namedPlans(text: string, offer: Offer): { names: Map<string, string>; s
     const re = new RegExp(`(?<![\\p{L}\\p{N}])${esc(o.label)}(?![\\p{L}\\p{N}])`, 'giu');
     if (!re.test(work)) continue;
     if (o.id === offer.selectedOptionId) self = true; else names.set(o.id, o.label);
-    work = work.replace(re, ` ${o.id === offer.selectedOptionId ? SELF : '\u0000OTHER\u0000'} `);
+    work = work.replace(re, ` ${o.id === offer.selectedOptionId ? SELF : '\uE000OTHER\uE000'} `);
   }
   for (const m of work.matchAll(PLAN_WORD)) {
     const at = m.index ?? 0;
     // After a colon/dash: "Plan: Family", "Tier — Gold".
-    const after = /^\s*[:\-–—]\s*([^\s.,;:!?]+(?:\s+[^\s.,;:!?]+)?)/u.exec(work.slice(at + m[0].length));
-    if (after?.[1] && !after[1].includes(SELF) && !DETERMINERS.has(after[1].toLowerCase())) names.set(`named:${after[1].toLowerCase()}`, short(after[1]));
+    const after = /^\s*[:\-–—]\s*([^\s.,;:!?]+)/u.exec(work.slice(at + m[0].length));
+    const aw = (after?.[1] ?? '').toLowerCase();
+    if (after?.[1] && !after[1].includes(SELF) && !DETERMINERS.has(aw) && !FUNCTION_WORDS.has(aw) && !TERM_WORDS.has(aw)) names.set(`named:${aw}`, short(after[1]));
     // Before: the word right before (after at most one generic adjective) must be the checkout's own
     // label or a determiner; any other word names a plan Square Deal cannot match.
     const before = work.slice(Math.max(0, at - 80), at).split(/[\s,]+/).filter(Boolean);
@@ -188,10 +237,10 @@ function namedPlans(text: string, offer: Offer): { names: Map<string, string>; s
     const clean = (w: string): string => w.toLowerCase().replace(/[^a-z]/g, '');
     if (i >= 0 && GENERIC_ADJ.has(clean(before[i] ?? ''))) i--;
     const wd = i >= 0 ? before[i] ?? '' : '';
-    if (wd === '' || wd.includes(SELF) || wd.includes('\u0000OTHER\u0000') || /[.;:!?()"“”]$/.test(wd) || DETERMINERS.has(clean(wd))) continue;
+    if (wd === '' || wd.includes(SELF) || wd.includes('\uE000OTHER\uE000') || /[.;:!?()"“”]$/.test(wd) || DETERMINERS.has(clean(wd))) continue;
     names.set(`named:${wd.toLowerCase()}`, short(`${wd} ${m[0]}`));
   }
-  return { names, self };
+  return { names, self, work };
 }
 
 /**
@@ -201,7 +250,7 @@ function namedPlans(text: string, offer: Offer): { names: Map<string, string>; s
 export function judgeSelection(sel: SelectionResult, offer: Offer): SelectionJudgement {
   if (!sel.selection) throw new RangeError('no selected text');
   // Parts are joined as separate sentences so a word of one part never attaches to a plan word of the next.
-  const context = [sel.selection.heading ?? '', sel.selection.context ?? '', sel.selection.text].join('.\n');
+  const context = [...sel.selection.outline, sel.selection.heading ?? '', sel.selection.context ?? '', sel.selection.text].join('.\n');
   const findings: ScopeFinding[] = [];
   const selected = offer.options.find((o) => o.id === offer.selectedOptionId);
   const checkoutPlan = normalizeText(selected?.label ?? 'the selected plan');
@@ -209,7 +258,7 @@ export function judgeSelection(sel: SelectionResult, offer: Offer): SelectionJud
 
   if (unusualCharacters(context)) findings.push({ kind: 'unusual_characters' });
   const folded = context.normalize('NFKC');
-  const { names, self } = namedPlans(folded, offer);
+  const { names, self, work: planWork } = namedPlans(folded, offer);
   let planId: string | undefined;
   if (names.size === 1) {
     const [[id, name]] = [...names.entries()] as [[string, string]];
@@ -223,6 +272,19 @@ export function judgeSelection(sel: SelectionResult, offer: Offer): SelectionJud
   if (place) findings.push({ kind: 'region', phrase: short(place[0]) });
   const fx = foreignCurrencyTokens(folded, checkoutCurrency);
   if (fx.length) findings.push({ kind: 'foreign_currency', token: fx.join(', ') });
+  const abbr = REGION_ABBR_ANY.exec(folded);
+  if (abbr && !findings.some((f) => f.kind === 'region')) findings.push({ kind: 'region', phrase: short(abbr[0]) });
+  const aud = AUDIENCE.exec(planWork.replace(/\uE000(?:SELF|OTHER)\uE000/g, ' '));
+  if (aud) findings.push({ kind: 'audience', word: short(aud[0]) });
+  const qual = QUALIFIER.exec(planWork);
+  if (qual) findings.push({ kind: 'qualifier', phrase: short(qual[0]) });
+  const ver = VERSION_MARK.exec(folded);
+  if (ver) findings.push({ kind: 'version_marker', phrase: short(ver[0]) });
+  if (sel.selection.contextCut) findings.push({ kind: 'context_cut' });
+  // Allowlist: once the checkout's own label, function words, term vocabulary and numbers are removed,
+  // nothing may remain that could name an audience, variant, place or version.
+  const rest = unrecognisedWords(planWork);
+  if (rest.length) findings.push({ kind: 'unrecognised', words: rest.slice(0, 5) });
   const dated = DATED.exec(folded);
   if (dated) findings.push({ kind: 'dated', phrase: short(dated[0]) });
   const old = OUTDATED.exec(folded);
@@ -253,6 +315,11 @@ export function findingText(f: ScopeFinding): string {
     case 'dated': return `It mentions a date (“${f.phrase}”), so it may be an older or later version of the terms.`;
     case 'outdated': return `It has version or validity wording (“${f.phrase}”), so it may not be the current terms.`;
     case 'unusual_characters': return 'It contains characters from another alphabet or look-alike letters, so its wording can’t be checked reliably.';
+    case 'audience': return `It is addressed to a group of customers or a kind of account (“${f.word}”); the checkout doesn’t say you are in it.`;
+    case 'qualifier': return `It is limited to a variant (“${f.phrase}”), so it may not be the plan you are checking.`;
+    case 'version_marker': return `It has a version or time marker (“${f.phrase}”), so it may not be the current terms.`;
+    case 'unrecognised': return `It contains words Square Deal can’t rule out as limiting who or what it applies to (${f.words.map((w) => `“${w}”`).join(', ')}).`;
+    case 'context_cut': return 'The text before it on the page is too long to check for a plan or region it might be limited to.';
     case 'language': return 'It is in a different language from the checkout.';
   }
 }

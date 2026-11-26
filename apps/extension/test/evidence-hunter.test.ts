@@ -145,7 +145,7 @@ describe('judgeSelection: scope rules (REVIEW §7 F08; independent review #1 fai
     expect(j.findings.map(findingText).every((t) => t.length > 0)).toBe(true);
   });
   it('"us" the pronoun and "US$" are not scope signals', async () => {
-    expect(judgeSelection(selection('Contact us and ' + ANSWER.toLowerCase()), await offerFor()).applicability).toBe('applies');
+    expect(judgeSelection(selection('You can send us your request. ' + ANSWER), await offerFor()).applicability).toBe('applies');
     expect(judgeSelection(selection('There is no fee (US$0). ' + ANSWER), await offerFor()).findings.map((f) => f.kind)).not.toContain('foreign_currency');
   });
   it('another language or another website → not used', async () => {
@@ -182,3 +182,56 @@ describe('combineCapture / relabelEvidence', () => {
     expect(out.filter((e) => e.sourceKind === 'checkout').length).toBe(evidence.length - 1);
   });
 });
+
+describe('re-review R1: scope is an allowlist (every reviewer bypass is refused, with a reason)', () => {
+  const A = 'Cancellation takes effect at the time we receive your request.';
+  const cases: [string, string, { heading?: string; context?: string; outline?: string[]; contextCut?: boolean }?][] = [
+    ['your Family plan', `On your Family plan, ${A}`],
+    ['the plan for families', `On the plan for families, ${A}`],
+    ['the plan for students', `For the plan for students: ${A}`],
+    ['Premium members', `Premium members: ${A}`],
+    ['Family subscribers', `Family subscribers: ${A}`],
+    ['On Family,', `If you are on Family, ${A}`],
+    ['Annual plan for students (self + qualifier)', `On the Annual plan for students, ${A}`],
+    ['combining macron below Mo̲nthly', `If you are on Mo\u0332nthly, ${A}`],
+    ['combining acute Mónthly (decomposed)', `If you are on Mo\u0301nthly, ${A}`],
+    ['Annual (self) + other via combining', `Annual and Mo\u0332nthly: ${A}`],
+    ['Québec', `Qu\u00E9bec: ${A}`],
+    ['QUÉBEC caps', `QU\u00C9BEC: ${A}`],
+    ['U. S. spaced', `U. S. customers: ${A}`],
+    ['lowercase uk', `uk customers: ${A}`],
+    ['Holland', `In Holland, ${A}`],
+    ['Bavaria', `In Bavaria, ${A}`],
+    ['Deutschland', `Deutschland: ${A}`],
+    ['España', `Espa\u00F1a: ${A}`],
+    ['NYC', `NYC: ${A}`],
+    ['Benelux', `Benelux: ${A}`],
+    ['Nordics', `Nordics: ${A}`],
+    ['v1.3 terms', `Terms v1.3: ${A}`],
+    ["Dec '19", `Effective Dec '19: ${A}`],
+    ['Stand März', `Stand: M\u00E4rz. ${A}`],
+    ['ISO 2019-12-31', `As at 2019-12-31, ${A}`],
+    ['last year', `Last year's terms: ${A}`],
+    ['until Q4', `Until Q4: ${A}`],
+    ['heading washing: neutral heading', A, { heading: 'General' }],
+    ['plan-like section title above the nearest heading', A, { heading: 'Cancelling', outline: ['Family plan'] }],
+    ['context window cut', A, { heading: 'Help centre', contextCut: true }],
+  ];
+  it.each(cases)('refused: %s', async (_name, text, o) => {
+    const j = judgeSelection(selection(text, { heading: o?.heading ?? null, context: o?.context ?? null, outline: o?.outline ?? [], contextCut: o?.contextCut ?? false }), await offerFor());
+    expect(j.applicability).not.toBe('applies');
+    expect(j.findings.length).toBeGreaterThan(0);
+    for (const f of j.findings) expect(findingText(f)).not.toMatch(/undefined|\(\)/);
+  });
+  it('control: a plain term sentence under a help heading still applies', async () => {
+    expect(judgeSelection(selection(A, { heading: 'Help centre: cancelling' }), await offerFor()).applicability).toBe('applies');
+    expect(judgeSelection(selection(`If you cancel your Annual plan, ${A.toLowerCase()}`), await offerFor()).applicability).toBe('applies');
+  });
+  it('refusal copy names the plan only, never vocabulary words ("FAMILY PLAN:")', async () => {
+    const j = judgeSelection(selection(`FAMILY PLAN: ${A}`), await offerFor());
+    const text = j.findings.map(findingText).join(' ');
+    expect(text).toContain('FAMILY PLAN');
+    expect(text).not.toContain('Cancellation takes');
+  });
+});
+

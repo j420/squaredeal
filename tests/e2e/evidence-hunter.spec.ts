@@ -184,7 +184,7 @@ test('scenario H: selecting the other-plan/other-region FAQ clause does not chan
   const hunt = panel.getByRole('region', { name: 'Find it in the merchant’s terms' });
   await useShown(panel, (faq ?? '').replace(/\s+/g, ' ').trim());
   await expect(hunt.getByText('Not used:', { exact: false })).toBeVisible({ timeout: 10_000 });
-  await expect(hunt.getByText('It is about “Monthly”, but the checkout you checked is for Annual.')).toBeVisible();
+  await expect(hunt.getByText(/It is about “Monthly”, but the checkout you checked is for Annual\.|It mentions more than one plan \(Monthly,/)).toBeVisible();
   await expect(hunt.getByText('It is limited to a place or group of customers', { exact: false })).toBeVisible();
   await expect(hunt.getByText('The result is unchanged.')).toBeVisible();
   expect(await crash.innerText()).toBe(before);

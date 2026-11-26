@@ -67,6 +67,12 @@ const muts: M[] = [
   { name: 'D5 raise only in the long renewal paragraph → change detected', run: (p) => replaceText(p, '$119.88', '$149.88', 'Unless you cancel'), expect: CHANGED },
   { name: 'D6 raise everywhere → change detected', run: (p) => replaceText(p, '$119.88', '$149.88'), expect: CHANGED },
   { name: 'D7 plan card adds a monthly equivalent → not consistent', run: (p) => replaceText(p, 'then $119.88/year', 'then $119.88/year ($9.99/month)'), expect: /^(Price change detected|Can’t tell)/ },
+  // Re-review R2: renewal amount in the long paragraph, written so the earlier rules skipped it.
+  { name: 'N1 paragraph names "(unlike Monthly)" next to a raised amount → unresolved', run: async (p) => { await replaceText(p, 'your Annual plan renews', 'your Annual plan (unlike Monthly) renews', 'Unless you cancel'); return replaceText(p, '$119.88', '$149.88', 'Unless you cancel'); }, expect: UNRESOLVED },
+  { name: 'N2 raised amount written as US$ → change detected', run: (p) => replaceText(p, '$119.88', 'US$149.88', 'Unless you cancel'), expect: CHANGED },
+  { name: 'N3 raised amount written as USD 149.88 → change detected', run: (p) => replaceText(p, '$119.88', 'USD 149.88', 'Unless you cancel'), expect: CHANGED },
+  { name: 'N4 raised amount after a quoted “Monthly” → unresolved', run: async (p) => { await replaceText(p, 'your Annual plan renews', 'unlike the “Monthly” price, your plan renews', 'Unless you cancel'); return replaceText(p, '$119.88', '$149.88', 'Unless you cancel'); }, expect: UNRESOLVED },
+  { name: 'N5 decimal comma $149,88 → unresolved', run: (p) => replaceText(p, '$119.88', '$149,88', 'Unless you cancel'), expect: UNRESOLVED },
 ];
 
 for (const m of muts) {
@@ -88,6 +94,7 @@ for (const m of muts) {
       await expect(rec.locator('.sd-drift p', { hasText: /^Saved terms: \$119\.88/ })).toBeVisible();
       await expect(rec.locator('.sd-drift p', { hasText: /^Page now: \$149\.88/ }).first()).toBeVisible();
     }
+    expect(head).not.toMatch(CONSISTENT.source === m.expect.source ? /^$/ : CONSISTENT);
     expect((await rec.innerText()).split('Has the page changed?')[0]).toBe(recBefore);
     expect(errors).toEqual([]);
   });

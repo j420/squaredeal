@@ -17,7 +17,7 @@
 import { MAX_SELECTION_CHARS, MAX_SELECTION_CONTEXT_CHARS, MAX_SELECTION_HEADING_CHARS, SelectionResultSchema, type SelectionRequest, type SelectionResult } from '@sd/domain';
 import { DEMO_CONTROLS_ATTR, snapshot, type SnapshotOptions } from './collect.js';
 import {
-  anyShadowRoot, clientWidth, closest, hasChildren, rootNode, contains, docBody, docElement, docURL, firstLineRect, hasAttr, isContentEditable, isDisplayed, isRendered,
+  anyShadowRoot, attr, clientWidth, closest, hasChildren, rootNode, contains, docBody, docElement, docURL, firstLineRect, hasAttr, isContentEditable, isDisplayed, isRendered,
   nodeType, parentElement, qsaDoc, scrollHeight, scrollOffsets, scrollWidth, style, tagName, textAssignedSlot, textData, textRect, treeWalker,
 } from './dom.js';
 import { VisibilityOracle } from './visibility.js';
@@ -56,7 +56,7 @@ const NOT_PAGE_TEXT = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'OPTGROU
 const NEVER_RENDERED = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE', 'META', 'LINK']);
 const INLINE_DISPLAY = /^(inline|inline-block|inline-flex|inline-grid|contents|ruby|ruby-text)$/;
 
-type Read = { status: 'ok'; text: string; heading: string | null; context: string | null; redactions: number } | { status: Exclude<SelectionResult['status'], 'ok' | 'context_only'> };
+type Read = { status: 'ok'; text: string; heading: string | null; context: string | null; contextCut: boolean; outline: string[]; redactions: number } | { status: Exclude<SelectionResult['status'], 'ok' | 'context_only'> };
 
 function blockOf(el: Element): Element {
   for (let e: Element | null = el; e; e = parentElement(e)) if (!INLINE_DISPLAY.test(style(e).display)) return e;
@@ -70,8 +70,16 @@ type Visible = (t: Text) => boolean;
  * ADR-006 verdict. An invisible heading (opacity 0, clipped, aria-hidden …) is skipped, so a page
  * cannot place an invisible neutral heading between a visible plan-specific title and the text.
  */
-function headingBefore(doc: Document, start: Node, excluded: (el: Element) => boolean, visible: Visible): Element | null {
-  let best: Element | null = null;
+function headingLevel(h: Element): number {
+  const m = /^H([1-6])$/.exec(tagName(h).toUpperCase());
+  if (m) return Number(m[1]);
+  const a = Number.parseInt(attr(h, 'aria-level') ?? '', 10);
+  return Number.isInteger(a) && a >= 1 && a <= 6 ? a : 2;
+}
+
+/** Visible headings before `start`, in document order (last = nearest). */
+function headingsBefore(doc: Document, start: Node, excluded: (el: Element) => boolean, visible: Visible): Element[] {
+  const out: Element[] = [];
   for (const h of qsaDoc(doc, 'h1, h2, h3, h4, h5, h6, [role="heading"]')) {
     if (!isRendered(h) || excluded(h)) continue;
     const pos = nodeCompare.call(start, h);
@@ -80,9 +88,23 @@ function headingBefore(doc: Document, start: Node, excluded: (el: Element) => bo
     const w = treeWalker(doc, h, (n: Node) => (nodeType(n) === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP));
     let seen = false;
     for (let n = w.nextNode(); n; n = w.nextNode()) if (normalize(textData(n as Text)) && visible(n as Text)) { seen = true; break; }
-    if (seen) best = h; // qsa returns document order: the last visible match before `start` wins
+    if (seen) out.push(h); // qsa returns document order
   }
-  return best;
+  return out;
+}
+
+/** Section titles above the nearest heading: each earlier heading of a higher level (nearest last), ≤4. */
+function outlineAbove(list: readonly Element[]): string[] {
+  const out: string[] = [];
+  const nearest = list[list.length - 1];
+  if (!nearest) return out;
+  let level = headingLevel(nearest);
+  for (let i = list.length - 2; i >= 0 && out.length < 4 && level > 1; i--) {
+    const h = list[i] as Element;
+    const l = headingLevel(h);
+    if (l < level) { const t = headingText(h); if (t) out.unshift(t); level = l; }
+  }
+  return out;
 }
 
 const headingText = (h: Element | null): string | null => {
@@ -96,9 +118,9 @@ const headingText = (h: Element | null): string | null => {
  * heading, at most MAX_SELECTION_CONTEXT_CHARS (redacted). A styled title that is not a heading
  * element ("<div class=title>Family plan</div>") is therefore still seen when judging scope.
  */
-function contextBefore(doc: Document, start: Node, stopAt: Element | null, excluded: (el: Element) => boolean, visible: Visible): string | null {
+function contextBefore(doc: Document, start: Node, stopAt: Element | null, excluded: (el: Element) => boolean, visible: Visible): { text: string | null; cut: boolean } {
   const body = docBody(doc);
-  if (!body) return null;
+  if (!body) return { text: null, cut: false };
   const w = treeWalker(doc, body, (n: Node) => {
     if (nodeType(n) === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
     const el = n as Element;
@@ -109,9 +131,15 @@ function contextBefore(doc: Document, start: Node, stopAt: Element | null, exclu
   const parts: string[] = [];
   let len = 0;
   let lastBlock: Element | null = null;
+  let cut = false;
   w.currentNode = start;
-  for (let n = w.previousNode(); n && len < MAX_SELECTION_CONTEXT_CHARS; n = w.previousNode()) {
+  for (let n = w.previousNode(); n; n = w.previousNode()) {
     if (stopAt && contains(stopAt, n)) break;
+    if (len >= MAX_SELECTION_CONTEXT_CHARS) {
+      // More visible text before the window: scope above it can't be cleared (re-review R1).
+      if (normalize(textData(n as Text)) && visible(n as Text)) { cut = true; break; }
+      continue;
+    }
     const t = n as Text;
     const piece = normalize(textData(t));
     if (!piece || !visible(t)) continue;
@@ -124,8 +152,9 @@ function contextBefore(doc: Document, start: Node, stopAt: Element | null, exclu
   }
   const joined = normalize(parts.join(' ')).replace(/^\.\s*/, '');
   const t = redact(joined).text;
+  if (t.length > MAX_SELECTION_CONTEXT_CHARS) cut = true;
   const out = t.length > MAX_SELECTION_CONTEXT_CHARS ? t.slice(t.length - MAX_SELECTION_CONTEXT_CHARS).trim() : t.trim();
-  return out || null;
+  return { text: out || null, cut };
 }
 
 function readRange(doc: Document, range: Range, excluded: (el: Element) => boolean): Read {
@@ -210,8 +239,10 @@ function readRange(doc: Document, range: Range, excluded: (el: Element) => boole
   if (text.length > MAX_SELECTION_CHARS) return { status: 'too_long' };
   if (!text) return { status: 'no_selection' };
   const redactions = r.counts.email + r.counts.card + r.counts.phone + r.counts.address + r.counts.iban;
-  const h = headingBefore(doc, sc, excluded, visible);
-  return { status: 'ok', text, heading: headingText(h), context: contextBefore(doc, sc, h, excluded, visible), redactions };
+  const hs = headingsBefore(doc, sc, excluded, visible);
+  const h = hs[hs.length - 1] ?? null;
+  const ctx = contextBefore(doc, sc, h, excluded, visible);
+  return { status: 'ok', text, heading: headingText(h), context: ctx.text, contextCut: ctx.cut, outline: outlineAbove(hs), redactions };
 }
 
 function instantNow(): string {
@@ -242,7 +273,7 @@ export function readSelection(doc: Document, req: SelectionRequest, opts: Snapsh
     out = read.status === 'ok'
       ? { ...base, status: 'ok', selection: {
           evidenceId: `ev_sel_${sha256Hex(`${snap.sanitizedUrl}\u0000${read.text}`).slice(0, 20)}`, text: read.text,
-          heading: read.heading, context: read.context, visibility: 'visible', redactions: read.redactions,
+          heading: read.heading, context: read.context, contextCut: read.contextCut, outline: read.outline, visibility: 'visible', redactions: read.redactions,
         } }
       : { ...base, status: read.status, selection: null };
   }

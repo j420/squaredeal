@@ -108,10 +108,10 @@ describe('PanelController.previewSelection/applySelection (F08)', () => {
     const after = ready(c);
     expect(after.hunt.last?.kind).toBe('not_used');
     if (after.hunt.last?.kind === 'not_used') {
-      expect(after.hunt.last.reasons).toEqual([
+      expect(after.hunt.last.reasons).toEqual(expect.arrayContaining([
         'It is about “Monthly plan”, but the checkout you checked is for Annual membership.',
         'It is limited to a place or group of customers (“UK”); the checkout doesn’t say it is for them.',
-      ]);
+      ]));
     }
     expect(after.offer).toBe(before.offer);
     expect(after.evidence).toBe(before.evidence);
@@ -134,9 +134,9 @@ describe('PanelController.previewSelection/applySelection (F08)', () => {
     const { c, reads } = setup();
     await c.check();
     const before = ready(c);
-    reads.push(help('We value every member of our fictional community.'));
+    reads.push(help('You can cancel at any time.'));
     await use(c);
-    expect(ready(c).hunt.last).toEqual({ kind: 'no_term', quote: 'We value every member of our fictional community.' });
+    expect(ready(c).hunt.last).toEqual({ kind: 'no_term', quote: 'You can cancel at any time.' });
     expect(ready(c).offer).toBe(before.offer);
   });
 

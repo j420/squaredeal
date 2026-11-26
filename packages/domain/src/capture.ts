@@ -116,6 +116,10 @@ export const SelectedTextSchema = z.strictObject({
   heading: z.string().min(1).max(MAX_SELECTION_HEADING_CHARS).nullable(),
   /** Visible text just before the selection, back to that heading (redacted, ≤400), used only to judge scope. */
   context: z.string().min(1).max(MAX_SELECTION_CONTEXT_CHARS).nullable(),
+  /** True when the visible text before the selection was longer than the context window (scope cannot be cleared). */
+  contextCut: z.boolean(),
+  /** Visible section titles above the nearest heading (higher heading levels, nearest last; redacted), used only to judge scope. */
+  outline: z.array(z.string().min(1).max(MAX_SELECTION_HEADING_CHARS)).max(4),
   /** Only positively visible selections are ever returned. */
   visibility: z.literal('visible'),
   redactions: z.number().int().min(0),

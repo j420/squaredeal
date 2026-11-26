@@ -58,7 +58,8 @@ const REASON_COPY: Readonly<Record<string, string>> = {
   saved_due_now_not_determinate: 'the saved first payment was not clear when you saved it',
   no_price_in_effect_after_saved_charges: 'the saved terms have no price in effect at that time',
   page_currency_not_usd: 'the page shows prices in another currency',
-  unattributed_amount: 'the page states an amount that Square Deal can\u2019t tie to a plan or to the saved terms',
+  unattributed_amount: 'the page states an amount that Square Deal can\u2019t tie to this plan alone (no plan named, or another plan named in the same sentence)',
+  unparsed_amount: 'the page states an amount Square Deal can\u2019t read exactly (for example with a decimal comma)',
 };
 
 const PERIOD: Readonly<Record<string, Duration>> = { year: { unit: 'calendar_year', n: 1 }, month: calendarMonths(1), week: calendarDays(7) };
@@ -101,42 +102,64 @@ export function savedRenewalAt(r: ReceiptRecord): Instant | null {
 
 // ── every amount the page states (review #3) ──────────────────────────────────────────────────
 
-export type AmountMention = { amount: Money; quote: string; attribution: 'this_plan' | 'unattributed' } | { foreign: string; quote: string };
+/**
+ * this_plan: tied to the saved plan only; unattributed: tied to no plan; other_plan: in a clause that
+ * names another plan (or several) — never skipped, always unresolved (re-review R2).
+ */
+export type AmountMention =
+  | { amount: Money; quote: string; attribution: 'this_plan' | 'unattributed' | 'other_plan' }
+  | { foreign: string; quote: string }
+  | { unparsed: string; quote: string };
 
-const AMOUNT = /(?<![A-Za-z0-9$])\$\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{2}))?(?!\d)/g;
+const NUM = String.raw`(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{2}))?(?![\d,.]?\d)`;
+/** "$12.99", "US$12.99", "USD 12.99", "12.99 USD" (after NFKC, so a fullwidth "＄" is "$"). */
+const AMOUNT_PREFIX = new RegExp(String.raw`(?:(?<![A-Za-z0-9$])(?:US\s?)?\$|\bUSD\s?)\s?` + NUM, 'gi');
+const AMOUNT_SUFFIX = new RegExp(String.raw`(?<![\d.,$])` + NUM + String.raw`\s?USD\b`, 'gi');
+/** Any number with a decimal part, or a decimal comma ("149,88"). */
+const DECIMALISH = /\d+[.,]\d+/;
+const MONEY_CUE = /\$|\busd\b|\bdollars?\b|\bprice\b|\bcharge[sd]?\b|\bcost\b|\bfee\b|\bpa(?:y|id)\b|\brenew/i;
 const escRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Dollar amounts in the re-captured page that may concern the saved plan. A snippet tied to a
- * control (plan card, add-on) counts only for its own control; page-level text is split into
- * clauses and an amount is attributed to the plan named closest before it in its clause. Amounts
- * in a clause that names no plan are unattributed (unless the page has only one plan). Amounts in
- * another currency are reported as such.
+ * Amounts in the re-captured page that may concern the saved plan. A snippet tied to ANOTHER plan's
+ * own card control (or an add-on) is skipped; nothing else is. Page-level text is split into
+ * clauses: a clause naming only the saved plan owns its amounts; a clause naming another plan (or
+ * several, in quotes or not) makes its amounts unresolved; a clause naming no plan is unattributed
+ * (unless the page has only one plan). Other currencies and numbers that cannot be read exactly
+ * (decimal comma, a decimal number near a money word that is not a recognised amount) are reported.
  */
 export function amountMentions(capture: CaptureResult, offer: Offer, optionId: string): AmountMention[] {
   const option = offer.options.find((o) => o.id === optionId);
   if (!option) return [];
   const labelOf = (evId: string): string => normalizeText(capture.snippets.find((x) => x.evidenceId === evId)?.text ?? '').toLowerCase();
   const myControl = capture.controls.find((c) => c.kind === 'radio' && labelOf(c.labelEvidenceId) === normalizeText(option.label).toLowerCase())?.controlId ?? null;
-  const labels = offer.options.map((o) => ({ id: o.id, re: new RegExp(`(?<![\\p{L}\\p{N}])${escRe(normalizeText(o.label))}(?![\\p{L}\\p{N}])`, 'giu') }));
+  const labels = offer.options.map((o) => ({ id: o.id, re: new RegExp(`(?<![\\p{L}\\p{N}])${escRe(normalizeText(o.label))}(?![\\p{L}\\p{N}])`, 'iu') }));
   const out: AmountMention[] = [];
   for (const s of capture.snippets) {
     if (s.visibility !== 'visible') continue;
-    if (s.controlId !== undefined && s.controlId !== myControl) continue; // another plan's card or an add-on
+    if (s.controlId !== undefined && s.controlId !== myControl) continue; // another plan's own card, or an add-on
     if (capture.controls.some((c) => c.labelEvidenceId === s.evidenceId && c.controlId !== myControl)) continue;
-    for (const clause of normalizeText(s.text).split(/(?<=[.;!?])\s+|;\s*/)) {
+    for (const raw of normalizeText(s.text.normalize('NFKC')).split(/(?<=[.;!?])\s+|;\s*/)) {
+      const clause = raw.trim();
+      if (!clause) continue;
+      const quote = clause.slice(0, 300);
       const fx = foreignCurrencyTokens(clause, 'USD');
-      if (fx.length) { out.push({ foreign: fx.join(', '), quote: clause.slice(0, 300) }); continue; }
-      const marks: { at: number; id: string }[] = [];
-      for (const l of labels) for (const m of clause.matchAll(l.re)) marks.push({ at: m.index ?? 0, id: l.id });
-      for (const m of clause.matchAll(AMOUNT)) {
-        const at = m.index ?? 0;
-        const before = marks.filter((x) => x.at < at).sort((a, b) => b.at - a.at)[0];
-        const owner = s.controlId !== undefined ? optionId : before?.id ?? (marks.length === 0 && offer.options.length === 1 ? optionId : null);
-        if (owner !== null && owner !== optionId) continue;
-        const minor = BigInt((m[1] ?? '0').replace(/,/g, '')) * 100n + BigInt(m[2] ?? '0');
-        out.push({ amount: money('USD', minor), quote: clause.slice(0, 300), attribution: owner === optionId ? 'this_plan' : 'unattributed' });
+      if (fx.length) { out.push({ foreign: fx.join(', '), quote }); continue; }
+      const named = new Set(labels.filter((l) => l.re.test(clause)).map((l) => l.id));
+      const others = [...named].some((id) => id !== optionId);
+      const attribution: 'this_plan' | 'unattributed' | 'other_plan' = s.controlId !== undefined ? 'this_plan'
+        : others ? 'other_plan' : named.has(optionId) || offer.options.length === 1 ? 'this_plan' : 'unattributed';
+      let rest = clause;
+      for (const re of [AMOUNT_PREFIX, AMOUNT_SUFFIX]) {
+        for (const m of clause.matchAll(re)) {
+          const minor = BigInt((m[1] ?? '0').replace(/,/g, '')) * 100n + BigInt(m[2] ?? '0');
+          out.push({ amount: money('USD', minor), quote, attribution });
+          rest = rest.replace(m[0], ' ');
+        }
       }
+      // Anything number-like left near a money word could be an amount Square Deal can't read exactly.
+      const left = DECIMALISH.exec(rest) ?? /\d+,\d{2}(?!\d)/.exec(rest);
+      if (left && MONEY_CUE.test(clause)) out.push({ unparsed: left[0], quote });
     }
   }
   return out;
@@ -184,7 +207,8 @@ export function driftView(input: DriftInput): DriftView {
   const mentions = input.capture ? amountMentions(input.capture, input.offer, option.id) : [];
   const claimMinors = new Set(prices.map((p) => p.amount.minor));
   const mentionChanged = mentions.filter((m): m is Extract<AmountMention, { amount: Money }> => 'amount' in m && m.attribution === 'this_plan' && !known.has(m.amount.minor) && !claimMinors.has(m.amount.minor));
-  const mentionOpen = mentions.filter((m) => 'foreign' in m || (m.attribution === 'unattributed' && !known.has(m.amount.minor) && !claimMinors.has(m.amount.minor)));
+  const mentionOpen = mentions.filter((m) => !('amount' in m) || m.attribution === 'other_plan'
+    || (m.attribution === 'unattributed' && !known.has(m.amount.minor) && !claimMinors.has(m.amount.minor)));
 
   const checks = prices.map((p) => ({
     p,
@@ -212,8 +236,12 @@ export function driftView(input: DriftInput): DriftView {
   }
   const open = checks.filter((c) => c.d.verdict === 'unresolved');
   if (open.length > 0 || mentionOpen.length > 0) {
-    const reasons = [...open.flatMap((c) => c.d.reasons), ...(mentionOpen.some((m) => 'foreign' in m) ? ['page_currency_not_usd'] : []), ...(mentionOpen.some((m) => !('foreign' in m)) ? ['unattributed_amount'] : [])];
-    const v = unresolved(reasons.filter((x, i, a) => a.indexOf(x) === i), saved, [...nowOf(checks), ...mentionOpen.map((m) => ({ words: 'foreign' in m ? m.foreign : fmtMoney(m.amount), quote: m.quote }))]);
+    const reasons = [...open.flatMap((c) => c.d.reasons),
+      ...(mentionOpen.some((m) => 'foreign' in m) ? ['page_currency_not_usd'] : []),
+      ...(mentionOpen.some((m) => 'unparsed' in m) ? ['unparsed_amount'] : []),
+      ...(mentionOpen.some((m) => 'amount' in m) ? ['unattributed_amount'] : [])];
+    const words = (m: AmountMention): string => ('foreign' in m ? m.foreign : 'unparsed' in m ? m.unparsed : fmtMoney(m.amount));
+    const v = unresolved(reasons.filter((x, i, a) => a.indexOf(x) === i), saved, [...nowOf(checks), ...mentionOpen.map((m) => ({ words: words(m), quote: m.quote }))]);
     return { ...v, details: [...several, ...v.details] };
   }
   if (checks.every((c) => c.d.verdict === 'disclosed_scheduled_change')) {

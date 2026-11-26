@@ -167,4 +167,13 @@ describe('readSelection (content script, F08)', () => {
     select(document.getElementById('wrap'));
     expect(read()).toMatchObject({ status: 'embedded', selection: null });
   });
+  it('re-review R1: section titles above the nearest heading are returned as outline; a long text before the selection is flagged as cut', () => {
+    page('<h1>Help centre</h1><h2>Family plan</h2><p>Intro.</p><h3>Cancelling</h3><p id="a">Cancellation takes effect at the time we receive your request.</p>');
+    select(document.getElementById('a'));
+    expect(read().selection).toMatchObject({ heading: 'Cancelling', outline: ['Help centre', 'Family plan'], contextCut: false });
+    page(`<h1>Help centre</h1><p>${'Some long earlier text. '.repeat(30)}</p><p id="a">Cancellation takes effect at the time we receive your request.</p>`);
+    select(document.getElementById('a'));
+    expect(read().selection?.contextCut).toBe(true);
+  });
 });
+

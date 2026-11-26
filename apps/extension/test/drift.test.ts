@@ -108,14 +108,33 @@ describe('driftView (F16/F34 narrow)', () => {
   });
   it('an unknown amount not tied to any plan → unresolved; a foreign-currency amount → unresolved; saved amounts are fine', () => {
     const two = { ...pageNow(), options: [pageNow().options[0] as OfferOption, { ...(pageNow().options[0] as OfferOption), id: 'family', label: 'Family monthly' }] };
-    expect(driftView(input({ offer: two, capture: cap([{ text: 'Renews at $21.00 per month.' }]) })).details).toContain('Reason: the page states an amount that Square Deal can’t tie to a plan or to the saved terms.');
+    expect(driftView(input({ offer: two, capture: cap([{ text: 'Renews at $21.00 per month.' }]) })).details).toContain('Reason: the page states an amount that Square Deal can’t tie to this plan alone (no plan named, or another plan named in the same sentence).');
     expect(driftView(input({ capture: cap([{ text: 'Plus monthly: CA$19.99 per month.' }]) })).verdict).toBe('unresolved');
     expect(driftView(input({ capture: cap([{ text: 'Plus monthly: $9.99 now, then $14.99 per month.' }]) })).verdict).toBe('disclosed_scheduled_change');
   });
-  it('another plan\'s card and another plan named in the clause are ignored; the nearest plan before the amount owns it', () => {
+  it('re-review R2: only another plan\'s own card is skipped; a clause naming another plan makes its amounts unresolved', () => {
     const two = { ...pageNow(), options: [pageNow().options[0] as OfferOption, { ...(pageNow().options[0] as OfferOption), id: 'family', label: 'Family monthly' }] };
     const c = cap([{ text: '$29.99 per month', controlId: 'ctl_family' }, { text: 'Family monthly is $29.99 per month; Plus monthly stays $14.99 per month.' }]);
-    expect(amountMentions(c, two, 'plus_monthly').map((m) => ('amount' in m ? [m.amount.minor, m.attribution] : m.foreign))).toEqual([['1499', 'this_plan']]);
-    expect(driftView(input({ offer: two, capture: c })).verdict).toBe('disclosed_scheduled_change');
+    const tag = (m: ReturnType<typeof amountMentions>[number]): string => ('amount' in m ? `${m.amount.minor}:${m.attribution}` : 'foreign' in m ? `fx:${m.foreign}` : `unparsed:${m.unparsed}`);
+    expect(amountMentions(c, two, 'plus_monthly').map(tag)).toEqual(['2999:other_plan', '1499:this_plan']);
+    expect(driftView(input({ offer: two, capture: c })).verdict).toBe('unresolved');
+  });
+  // The reviewer's N1–N4 shapes plus the amount formats: none may say consistent.
+  const two = () => ({ ...pageNow(), options: [pageNow().options[0] as OfferOption, { ...(pageNow().options[0] as OfferOption), id: 'family', label: 'Family monthly' }] });
+  const N: [string, string, string][] = [
+    ['N1 "(unlike Family monthly)"', 'Your Plus monthly plan (unlike Family monthly) renews: you will be charged $17.99 every month.', 'unresolved'],
+    ['N2 US$', 'Your Plus monthly plan renews: you will be charged US$17.99 every month.', 'price_change_detected'],
+    ['N3 USD 17.99', 'Your Plus monthly plan renews: you will be charged USD 17.99 every month.', 'price_change_detected'],
+    ['N3b 17.99 USD', 'Your Plus monthly plan renews: you will be charged 17.99 USD every month.', 'price_change_detected'],
+    ['N4 quoted other plan', 'Unlike the “Family monthly” price, your plan renews at $17.99 per month.', 'unresolved'],
+    ['decimal comma', 'Your Plus monthly plan renews: you will be charged $17,99 every month.', 'unresolved'],
+    ['fullwidth dollar', 'Your Plus monthly plan renews: you will be charged ＄17.99 every month.', 'price_change_detected'],
+    ['both plans named', 'Family monthly and Plus monthly plans renew at $14.99.', 'unresolved'],
+  ];
+  it.each(N)('%s → %s', (_n, text, verdict) => {
+    const v = driftView(input({ offer: two(), capture: cap([{ text }]) }));
+    expect(v.verdict).toBe(verdict);
+    expect(v.verdict).not.toBe('disclosed_scheduled_change');
+    expect(v.verdict).not.toBe('unchanged');
   });
 });
