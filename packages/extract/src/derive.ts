@@ -26,9 +26,13 @@ export type FieldId = OptionField | CancelField | AddOnField;
 // ── shared vocabularies ──────────────────────────────────────────────────────────────────────
 const UNIT = '(?:boxes|box|deliveries|delivery|shipments|shipment|meal kits|meal kit|kits|kit|items|item|bottles|bottle|packs|pack)';
 /** A mandatory follow-on series ("2 more boxes"). Such text is never an open-ended recurrence. */
-const FIXED_SERIES_RE = new RegExp(`\\b${NUM}\\s+(?:more|additional|further|subsequent)\\s+${UNIT}\\b`, 'g');
+const FIXED_SERIES_RE = new RegExp(`\\b(?:${NUM}\\s+(?:more|additional|further|subsequent)|then\\s+${NUM})\\s+${UNIT}\\b`, 'g');
 /** Reference/discount prices are never the amount charged. */
 const DISCOUNT_RE = /\b(save|saving|off|discount|was|regularly|reg\.|normally|compare at|value)\b/;
+/** Bounds and qualifiers that make an amount not the amount charged ("Starting at", "+ tax"). */
+const AMOUNT_BOUND_RE = /\b(?:starting at|from|up to|as low as|at least|minimum|excl(?:uding|\.)?)\b|\+\s*tax|\bplus (?:tax|vat|shipping)\b/;
+/** "One-time" that describes something other than the purchase (a setup fee, a login code). */
+const ONE_TIME_OTHER_NOUN_RE = /\b(?:fee|fees|setup|set-up|activation|code|codes|password|passcode|pin|login|verification|link)\b/;
 
 const PERIOD_RE: Readonly<Record<Exclude<Period, 'one_time'>, RegExp>> = {
   year: /\/\s?(?:yr|year)\b|\bper (?:yr|year)\b|\ba year\b|\bannually\b|\byearly\b|\b(?:every|each) year\b|\bannual (?:plan|membership|subscription|billing|fee)\b/,
@@ -47,15 +51,23 @@ export function periodsIn(q: string): Set<Period> {
   const t = lc(q);
   const s = new Set<Period>();
   for (const [p, re] of Object.entries(PERIOD_RE) as [Exclude<Period, 'one_time'>, RegExp][]) if (re.test(t)) s.add(p);
-  if (ONE_TIME_PURCHASE_RE.test(t) || NO_RENEWAL_RE.test(t)) s.add('one_time');
+  if ((ONE_TIME_PURCHASE_RE.test(t) || NO_RENEWAL_RE.test(t)) && !ONE_TIME_OTHER_NOUN_RE.test(t)) s.add('one_time');
   return s;
 }
-export const isOneTimePurchaseQuote = (q: string): boolean => ONE_TIME_PURCHASE_RE.test(lc(q));
+export const isOneTimePurchaseQuote = (q: string): boolean => { const t = lc(q); return ONE_TIME_PURCHASE_RE.test(t) && !ONE_TIME_OTHER_NOUN_RE.test(t); };
+
+/**
+ * Recurrence wording the period table does NOT parse (review C1). While any of it is visible, an
+ * "evidenced absence" of recurrence / minimum term / exit fee is not trusted.
+ */
+const UNPARSED_RECURRENCE_RE = /\bevery (?:\d+|two|three|four|six|other) (?:days?|weeks?|months?|years?)\b|\bquarterly\b|\bbi-?weekly\b|\bbi-?monthly\b|\bsemi-?annual(?:ly)?\b|\bper quarter\b|\buntil you cancel\b|\bweeks? apart\b|\bauto-?renew/;
+export const hasUnparsedRecurrence = (text: string): boolean => UNPARSED_RECURRENCE_RE.test(lc(text));
 export const hasFixedSeries = (q: string): boolean => new RegExp(FIXED_SERIES_RE.source).test(lc(q));
 
 function singleAmount(q: string): Derived<string> {
   const t = lc(q);
   if (DISCOUNT_RE.test(t)) return no('discount_or_reference_price_in_quote');
+  if (AMOUNT_BOUND_RE.test(t)) return no('bounded_or_qualified_amount');
   const { amounts, invalid } = moneyTokens(q);
   if (invalid) return no('unparseable_amount_in_quote');
   const distinct = [...new Set(amounts.map((a) => a.minor))];
@@ -65,10 +77,11 @@ function singleAmount(q: string): Derived<string> {
   return first ? ok(amountText(first)) : no('no_amount_in_quote');
 }
 
-function distinctCounts(t: string, re: RegExp, group = 1): number[] {
+function distinctCounts(t: string, re: RegExp): number[] {
   const out = new Set<number>();
   for (const m of t.matchAll(new RegExp(re.source, 'g'))) {
-    const n = parseCount(m[group] ?? '');
+    const tok = m.slice(1).find((g) => g !== undefined && parseCount(g) !== null);
+    const n = tok === undefined ? null : parseCount(tok);
     if (n !== null) out.add(n);
   }
   return [...out];
@@ -97,12 +110,12 @@ export function deriveTrialDays(q: string): Derived<number> {
   const t = lc(q);
   if (/\bno (?:free )?trial\b|\bwithout (?:a )?(?:free )?trial\b/.test(t)) return no('negated_trial');
   if (/\b(?:business|working) days?\b/.test(t)) return no('business_days_not_calendar_days');
+  // "free for 30 days" / "7 days free" only count with trial wording ("Shipping is free for 30 days" is not a trial).
+  const trialWord = /\btrial\b|\btry\b/.test(t);
   const res = [
     new RegExp(`\\b${NUM}[- ]day (?:free )?trial\\b`),
-    new RegExp(`\\b${NUM} days? (?:for )?free\\b`),
-    new RegExp(`\\bfree for ${NUM} days?\\b`),
     new RegExp(`\\bfree trial of ${NUM} days?\\b`),
-    new RegExp(`\\b${NUM}[- ]day free\\b`),
+    ...(trialWord ? [new RegExp(`\\b${NUM} days? (?:for )?free\\b`), new RegExp(`\\bfree for ${NUM} days?\\b`), new RegExp(`\\b${NUM}[- ]day free\\b`)] : []),
   ];
   const vals = new Set<number>();
   for (const re of res) for (const v of distinctCounts(t, re)) vals.add(v);
@@ -151,30 +164,42 @@ export function deriveFixedChargeAmount(q: string): Derived<string> {
   return singleAmount(q);
 }
 
-/** Cadence of a fixed series, from the cited series wording only. */
-export function deriveSeriesCadence(q: string): Derived<'week' | 'month'> {
+export type Cadence = { unit: 'day' | 'month'; n: number };
+/** Cadence of a fixed series, from the cited series wording only ("weekly", "every 2 weeks", "two weeks apart"). */
+export function deriveSeriesCadence(q: string): Derived<Cadence> {
   const t = lc(q);
-  const week = /\bweekly\b|\b(?:every|each|per|a) week\b/.test(t);
-  const month = /\bmonthly\b|\b(?:every|each|per|a) month\b/.test(t);
-  if (week === month) return no(week ? 'mixed_cadence' : 'no_cadence_wording');
-  return ok(week ? 'week' : 'month');
+  const found = new Map<string, Cadence>();
+  const add = (c: Cadence): void => { found.set(`${c.unit}:${c.n}`, c); };
+  if (/\bweekly\b|\b(?:every|each|per|a) week\b/.test(t)) add({ unit: 'day', n: 7 });
+  if (/\bmonthly\b|\b(?:every|each|per|a) month\b/.test(t)) add({ unit: 'month', n: 1 });
+  for (const m of t.matchAll(new RegExp(`\\bevery ${NUM} weeks\\b|\\b${NUM} weeks apart\\b`, 'g'))) {
+    const n = parseCount(m[1] ?? m[2] ?? '');
+    if (n !== null && n > 0 && n <= 52) add({ unit: 'day', n: 7 * n });
+  }
+  for (const m of t.matchAll(new RegExp(`\\bevery ${NUM} months\\b`, 'g'))) {
+    const n = parseCount(m[1] ?? '');
+    if (n !== null && n > 0 && n <= 24) add({ unit: 'month', n });
+  }
+  if (found.size === 0) return no('no_cadence_wording');
+  if (found.size > 1) return no('mixed_cadence');
+  const c = [...found.values()][0];
+  return c ? ok(c) : no('no_cadence_wording');
 }
 
 export function deriveQuantity(q: string): Derived<number> {
   const t = lc(q);
-  const re = new RegExp(`\\b${NUM}\\s+(more\\s+|additional\\s+|extra\\s+|further\\s+|other\\s+)?${UNIT}\\b`, 'g');
+  const re = new RegExp(`\\b(then\\s+)?${NUM}\\s+(more\\s+|additional\\s+|extra\\s+|further\\s+|other\\s+)?${UNIT}\\b`, 'g');
   const vals = new Set<number>();
   for (const m of t.matchAll(re)) {
-    if (m[2] !== undefined) continue; // "2 more boxes" is a series count, not the total quantity
-    const n = parseCount(m[1] ?? '');
+    if (m[1] !== undefined || m[3] !== undefined) continue; // "2 more boxes" / "then 2 boxes" count a series, not the total
+    const n = parseCount(m[2] ?? '');
     if (n !== null) vals.add(n);
   }
   if (vals.size === 0) return no('no_quantity_wording');
   if (vals.size > 1) return no('multiple_quantities');
-  const v = [...vals][0] ?? -1;
-  return v >= 0 && v <= 1000 ? ok(v) : no('quantity_out_of_range');
+  const v0 = [...vals][0] ?? -1;
+  return v0 >= 0 && v0 <= 1000 ? ok(v0) : no('quantity_out_of_range');
 }
-
 export function deriveExtraFeesIncluded(q: string): Derived<boolean> {
   const t = lc(q);
   const excluded = /\b(?:plus|\+)\s*(?:shipping|delivery|tax(?:es)?)\b|\b(?:shipping|delivery|tax(?:es)?|fees?)\b[^.]{0,30}\b(?:not included|extra|calculated|added|excluded|additional|apply|applies)\b|\bexcluding\b|\bexcludes?\b/.test(t);
@@ -188,7 +213,7 @@ export function deriveExtraFeesIncluded(q: string): Derived<boolean> {
 // ── cancellation fields ──────────────────────────────────────────────────────────────────────
 export function deriveEffectiveOn(q: string): Derived<'request' | 'completion'> {
   const t = lc(q);
-  if (/\bnot (?:be )?(?:effective|take effect) immediately\b|\bnot immediately\b/.test(t)) {
+  if (/\b(?:not|n't) (?:be )?(?:effective|take effect|takes effect) immediately\b|(?:\bnot|n't) immediately\b|\b(?:isn't|is not|doesn't|does not|won't|will not) (?:be )?(?:effective|take effect)\b/.test(t)) {
     return /\bprocess|\bcomplet/.test(t) ? ok('completion') : no('negated_effective_wording');
   }
   return oneEnum(t, {
@@ -199,15 +224,18 @@ export function deriveEffectiveOn(q: string): Derived<'request' | 'completion'> 
     request: [
       /\b(?:takes? effect|effective|is effective)\s+(?:immediately|right away|at once)\b/,
       /\b(?:effective|takes? effect)\b[^.]{0,30}\b(?:upon|on|when|as soon as)\s+(?:your )?(?:request|you (?:request|cancel|submit))\b/,
+      // Store wording: "takes effect at the time we receive your request", "on the date you submit your request".
+      /\b(?:takes? effect|becomes? effective|is effective)\b[^.]{0,20}\b(?:at the (?:time|moment)|on the (?:date|day)|when|as soon as)\b[^.]{0,20}\b(?:we receive|you submit|you send|you make)\b[^.]{0,15}\brequest\b/,
     ],
   }, 'no_effective_wording');
 }
 
 export function deriveProcessingMaxHours(q: string): Derived<number> {
   const t = lc(q);
-  if (!/\bprocess|\bcancel/.test(t)) return no('no_cancellation_context');
+  if (!/\bcancel/.test(t)) return no('no_cancellation_context');
+  if (/\brefund|\border|\bshipping\b|\bdeliver/.test(t)) return no('not_cancellation_processing');
   if (/\b(?:business|working) days?\b/.test(t)) return no('business_days_not_hours');
-  const hoursRe = new RegExp(`\\b(?:within|up to|no more than|at most|in up to|no later than)\\s+${NUM}\\s*(?:hours|hour|hrs|hr|h)\\b`, 'g');
+  const hoursRe = new RegExp(`\\b(?:within|up to|no more than|at most|in up to|in no more than|no later than)\\s+${NUM}\\s*(?:hours|hour|hrs|hr|h)\\b`, 'g');
   const vals = distinctCounts(t, hoursRe);
   if (vals.length === 0) {
     if (new RegExp(`\\b${NUM}\\s+(?:calendar )?days?\\b`).test(t)) return no('days_not_hours');
@@ -224,25 +252,32 @@ export function deriveAccessEnd(q: string): Derived<'on_request' | 'on_completio
     at_period_end: [
       /\b(?:keep|retain|continue to have|still have|have) (?:full )?access\b[^.]{0,30}\b(?:until|through|till|to) the end of\b/,
       /\baccess (?:continues|remains)\b[^.]{0,30}\buntil the end of\b/,
+      /\baccess (?:continues|remains)\b[^.]{0,20}\buntil\b[^.]{0,50}\b(?:period|trial|term)\b[^.]{0,5}\bends\b/,
     ],
     on_request: [
       /\baccess ends (?:immediately )?(?:when|as soon as|once) you (?:cancel|request)\b/,
       /\b(?:lose|end) access immediately\b/,
       /\baccess ends immediately\b/,
+      /\baccess (?:ends|stops)\b[^.]{0,10}\b(?:as soon as|when|once|at the moment|the moment)\b[^.]{0,10}\byou (?:submit|send|make|request|cancel)\b/,
+      /\baccess (?:ends|stops) (?:right away|immediately|at once)\b/,
     ],
     on_completion: [
       /\baccess (?:ends|stops) (?:when|once) (?:your )?(?:cancellation|processing) (?:is )?(?:complete|completed|processed)\b/,
       /\baccess (?:ends|stops) (?:when|once) we process\b/,
     ],
   }, 'no_access_wording');
-  if (r.ok && r.value === 'at_period_end' && /\bnot\b|n't\b|\bnever\b/.test(t)) return no('negated_access_wording');
+  if (r.ok && /\bnot\b|n't\b|\bnever\b/.test(t)) return no('negated_access_wording');
   return r;
 }
 
 export function deriveDeadline(q: string): Derived<'before_trial_end' | 'before_renewal'> {
   const t = lc(q);
   if (!/\bcancel/.test(t)) return no('no_cancellation_context');
-  if (/\bdon't\b|\bdo not\b|\bno need\b/.test(t)) return no('negated_deadline_wording');
+  if (/\bno need\b|\b(?:don't|do not|cannot|can't) (?:need to )?cancel\b/.test(t)) return no('negated_deadline_wording');
+  // Store wording across two sentences: "Your free 7-day trial ends on 3 Dec 2026. Unless you cancel before then, …"
+  if (/\btrial (?:ends|finishes|expires) on\b[^.]{0,40}\.\s*(?:unless you cancel|if you (?:have not|haven't) cancell?ed) before then\b/.test(t)) {
+    return /\bbefore (?:your|the) (?:next )?(?:renewal|billing date)\b/.test(t) ? no('mixed_keywords_in_quote') : ok('before_trial_end');
+  }
   return oneEnum(t, {
     before_trial_end: [/\bbefore (?:your|the) (?:free )?trial (?:ends|expires|period ends)\b|\bbefore the end of (?:your|the) (?:free )?trial\b/],
     before_renewal: [/\bbefore (?:your|the) (?:next )?(?:renewal|renewal date|billing date|next charge)\b/],
@@ -258,6 +293,9 @@ export function deriveDeadline(q: string): Derived<'before_trial_end' | 'before_
 export function deriveZone(q: string): Derived<string> {
   const t = lc(q);
   if (/\b(?:not|never|except|unless)\b/.test(t)) return no('negated_zone_wording');
+  // Only page-wide statements: no offsets (UTC+5:30), no scoped nouns ("Support times", "for UK orders only").
+  if (/\butc\s*[+\-−]\s*\d/.test(t)) return no('utc_offset_not_utc');
+  if (/\b(?:support|delivery|deliveries|shipping|office|opening|business|service|for|only)\b/.test(t)) return no('scoped_zone_wording');
   // "All dates and times on this page are in UTC." (fictional store wording) — whole-page scope only.
   if (/\ball (?:dates and times|times and dates)(?: (?:on|shown on) this page)? are (?:shown |given )?in utc\b/.test(t)) return ok('UTC');
   if (/\b(?:all )?(?:times|dates|deadlines|times and dates)(?: and dates)? (?:are |are shown |shown |are given |given )?in utc\b|\ball (?:times|dates|times and dates|deadlines) are utc\b/.test(t)) return ok('UTC');
@@ -314,4 +352,22 @@ export function sameValue(field: FieldId, a: FieldValue, b: FieldValue): boolean
     return ma !== undefined && mb !== undefined && ma.minor === mb.minor;
   }
   return a === b;
+}
+
+/** Fields whose value itself can be a negation ("does not renew", "not included", "not optional"). */
+export const NEGATION_IN_VALUE: ReadonlySet<FieldId> = new Set<FieldId>(['recurringPeriod', 'extraFeesIncluded', 'addOnOptional', 'effectiveOn']);
+
+/**
+ * Evidenced absence from an explicit WHOLE sentence (lead request; contract gap). The quote must be
+ * the entire sentence and match exactly one of these forms, so any qualifier, condition or scope
+ * ("for annual plans", "unless …", "after the first year", "other than …") breaks the match.
+ * Absence is never inferred from silence.
+ */
+export type Absence = 'fixedCharges' | 'extraFees' | 'minimumTermPeriods' | 'exitFee';
+export function deriveAbsence(sentence: string): Absence[] {
+  const t = lc(sentence).replace(/[.!]+$/, '').trim();
+  if (/^(?:there are no other charges(?: or fees)?|no other charges(?: or fees)?)$/.test(t)) return ['fixedCharges', 'extraFees'];
+  if (/^(?:there is no minimum term|no minimum term)$/.test(t)) return ['minimumTermPeriods'];
+  if (/^(?:there is no cancellation fee|there are no cancellation fees|no cancellation fees?)$/.test(t)) return ['exitFee'];
+  return [];
 }

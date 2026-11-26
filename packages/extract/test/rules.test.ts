@@ -116,12 +116,12 @@ describe('rulesExtract — fixture cases', () => {
 
 describe('paraphrase pairs → same values', () => {
   const pairs: [keyof typeof DERIVERS, string, string, unknown][] = [
-    ['trialDays', '7-day free trial', 'free for 7 days', 7],
+    ['trialDays', '7-day free trial', 'the trial is free for 7 days', 7],
     ['trialDays', 'seven-day free trial', 'Try 7 days free', 7],
     ['recurringAmount', 'then $119.88 per year', 'then $119.88/year', '119.88'],
     ['recurringPeriod', 'billed $119.88 annually', 'renews at $119.88 each year', 'year'],
     ['recurringPeriod', '$9.99/mo', 'then $9.99 per month', 'month'],
-    ['processingMaxHours', 'requests are processed within 72 hours', 'processing takes no more than 72 hours', 72],
+    ['processingMaxHours', 'cancellation requests are processed within 72 hours', 'cancellation processing takes no more than 72 hours', 72],
     ['effectiveOn', 'Cancellation is effective immediately upon request', 'Cancellation takes effect as soon as you request it', 'request'],
     ['effectiveOn', 'Cancellation takes effect when processing is complete', 'Your cancellation becomes effective once it is processed', 'completion'],
     ['accessEnd', 'You keep access until the end of your billing period', 'Access continues until the end of the current period', 'at_period_end'],

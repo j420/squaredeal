@@ -12,8 +12,9 @@
  * whose label cite fails is dropped. If no option survives, ok is false.
  */
 import { OfferProposalSchema, type CaptureResult, type OfferProposal } from '@sd/domain';
-import { DERIVERS, sameValue, type FieldId, type FieldValue } from './derive.js';
-import { checkCite, indexCapture, type CaptureIndex } from './evidence-index.js';
+import { sameValue, type FieldId, type FieldValue } from './derive.js';
+import { checkCite, groundValue, indexCapture, type CaptureIndex } from './evidence-index.js';
+import { buildScopes } from './scope.js';
 import { normalizeText } from './text.js';
 
 export type Rejection = { path: string; reason: string };
@@ -36,9 +37,9 @@ function checkField<T extends FieldValue>(
   if (!c.ok) return fail(c.reason);
   const scope = scopeOk(c.cite.evidenceId);
   if (scope) return fail(scope);
-  const d = DERIVERS[field](c.cite.quote);
-  if (!d.ok) return fail(`value_not_derivable_from_quote:${d.reason}`);
-  if (!sameValue(field, d.value, p.value)) return fail('value_differs_from_quote');
+  const g = groundValue(field, c.cite, idx);
+  if (!g.ok) return fail(g.reason);
+  if (!sameValue(field, g.value, p.value)) return fail('value_differs_from_quote');
   return { status: 'stated', value: p.value, cite: c.cite };
 }
 
@@ -52,6 +53,11 @@ export function validateProposal(proposal: unknown, capture: CaptureResult): Val
   const rejected: Rejection[] = [];
   const radioLabels = new Set(capture.controls.filter((c) => c.kind === 'radio' || c.kind === 'select').map((c) => c.labelEvidenceId));
   const checkboxLabels = new Set(capture.controls.filter((c) => c.kind === 'checkbox').map((c) => c.labelEvidenceId));
+  const boxIds = new Set(capture.controls.filter((c) => c.kind === 'checkbox').map((c) => c.controlId));
+  const addOnGroup = new Set(capture.snippets.filter((x) => x.controlId !== undefined && boxIds.has(x.controlId)).map((x) => x.evidenceId));
+  const sc = buildScopes(capture, idx);
+  const multi = sc.radios.length > 1;
+  const pageLevelIds = new Set(sc.pageLevel.map((x) => x.evidenceId));
 
   const options: OfferProposal['options'] = [];
   const keys = new Set<string>();
@@ -72,20 +78,27 @@ export function validateProposal(proposal: unknown, capture: CaptureResult): Val
       label = lc.cite.quote.slice(0, 120);
     }
     const own = lc.cite.evidenceId;
-    const scopeOk = (ev: string): string | null => {
+    const allowed = sc.optionScope(own);
+    const scopeFor = (f: FieldId) => (ev: string): string | null => {
+      if (checkboxLabels.has(ev) || addOnGroup.has(ev)) return 'cite_is_add_on_label';
+      if (multi) {
+        // Review H4/H5: with several options every option fact must come from that option's own scope.
+        if (f === 'extraFeesIncluded' && pageLevelIds.has(ev)) return null;
+        if (!allowed) return 'option_not_bound_to_control';
+        return allowed.has(ev) ? null : (radioLabels.has(ev) ? 'cite_is_other_option_label' : 'cite_outside_option_scope');
+      }
       if (ev !== own && radioLabels.has(ev)) return 'cite_is_other_option_label';
-      if (checkboxLabels.has(ev)) return 'cite_is_add_on_label';
       return null;
     };
     const out = { optionKey: o.optionKey, label, labelCite: lc.cite } as OfferProposal['options'][number];
     for (const [k, f] of Object.entries(OPTION_FIELD_MAP) as [keyof typeof OPTION_FIELD_MAP, FieldId][]) {
-      (out as Record<string, unknown>)[k] = checkField(f, o[k] as Proposed<FieldValue>, `${path}.${k}`, idx, rejected, scopeOk);
+      (out as Record<string, unknown>)[k] = checkField(f, o[k] as Proposed<FieldValue>, `${path}.${k}`, idx, rejected, scopeFor(f));
     }
     options.push(out);
   });
 
   const cancellation = {} as OfferProposal['cancellation'];
-  const cancelScope = (ev: string): string | null => (checkboxLabels.has(ev) ? 'cite_is_add_on_label' : null);
+  const cancelScope = (ev: string): string | null => (checkboxLabels.has(ev) || addOnGroup.has(ev) ? 'cite_is_add_on_label' : null);
   for (const [k, f] of Object.entries(CANCEL_FIELD_MAP) as [keyof typeof CANCEL_FIELD_MAP, FieldId][]) {
     (cancellation as Record<string, unknown>)[k] = checkField(f, p.cancellation[k] as Proposed<FieldValue>, `cancellation.${k}`, idx, rejected, cancelScope);
   }
@@ -104,7 +117,8 @@ export function validateProposal(proposal: unknown, capture: CaptureResult): Val
       rejected.push({ path: `${path}.label`, reason: 'label_not_in_cited_text:replaced_by_quote' });
       label = lc.cite.quote.slice(0, 120);
     }
-    const own = (ev: string): string | null => (ev === lc.cite.evidenceId ? null : 'add_on_cite_outside_its_label');
+    const mineAdd = sc.addOnScope(lc.cite.evidenceId);
+    const own = (ev: string): string | null => (mineAdd.has(ev) ? null : 'add_on_cite_outside_its_label');
     addOns.push({
       label, labelCite: lc.cite,
       amount: checkField('addOnAmount', a.amount, `${path}.amount`, idx, rejected, own),

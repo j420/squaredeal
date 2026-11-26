@@ -105,12 +105,13 @@ describe('compileOffer', () => {
     expect(r.unsupported).toContain('addon_charge_timing_not_stated:addon_note');
   });
 
-  it('coverage gaps and capture-after-now become unsupported entries', async () => {
-    const c = capture(honestTrial().snippets.map((s) => ({ id: s.evidenceId.slice(3), role: s.role, text: s.text })), [], {
-      coverage: { crossOriginFrames: 1, truncated: true, excludedSensitiveFields: 0 }, capturedAt: '2026-11-27T00:00:00Z',
-    });
+  it('coverage gaps become unsupported entries; a capture from the future is rejected (never clamped)', async () => {
+    const snips = honestTrial().snippets.map((s) => ({ id: s.evidenceId.slice(3), role: s.role, text: s.text }));
+    const c = capture(snips, [], { coverage: { crossOriginFrames: 1, truncated: true, excludedSensitiveFields: 0 } });
     const r = await compileOffer(rulesClaims(c)!, c, CTX);
-    expect(r.unsupported).toEqual(expect.arrayContaining(['capture_truncated', 'cross_origin_frames_not_captured', 'capture_after_now']));
+    expect(r.unsupported).toEqual(expect.arrayContaining(['capture_truncated', 'cross_origin_frames_not_captured']));
+    const future = capture(snips, [], { capturedAt: '2026-11-27T00:00:00Z' });
+    await expect(compileOffer(rulesClaims(future)!, future, CTX)).rejects.toThrow('capture_after_now');
   });
 
   it('defence in depth: an unvalidated proposal with a forged cite is re-checked and dropped', async () => {
@@ -119,7 +120,7 @@ describe('compileOffer', () => {
     p.options[0]!.dueNow = { status: 'stated', value: '0.00', cite: { evidenceId: 'ev_price', quote: 'then $119.88 per year' } };
     const r = await compileOffer(p, c, CTX);
     expect(r.offer.options[0]!.dueNow.kind).toBe('unknown');
-    expect(r.dropped).toEqual([{ path: 'option:main.dueNow', reason: 'value_not_derivable_from_quote' }]);
+    expect(r.dropped).toEqual([{ path: 'option:main.dueNow', reason: 'value_not_derivable_from_quote:no_due_now_wording' }]);
   });
 
   it('rejects non-UTC zones', async () => {
