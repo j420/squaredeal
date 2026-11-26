@@ -52,17 +52,18 @@ function usePromiseTests(result: Extract<PanelState, { phase: 'ready' | 'stale' 
   const offer = result?.offer ?? null;
   const intent = result?.intent ?? null;
   const evidence = result?.evidence ?? null;
+  const capture = result?.capture ?? null;
   return useMemo(() => {
-    if (!offer || !intent || !evidence) return null;
+    if (!offer || !intent || !evidence || !capture) return null;
     const now = clock();
     try {
-      return extractPromises(evidence).promises.slice(0, MAX_PROMISES)
+      return extractPromises(capture, evidence).promises.slice(0, MAX_PROMISES)
         .map((p) => testPromise({ offer, intent, now, zone: 'UTC', promise: { kind: p.kind, ref: p.ref } }));
     } catch (e) {
       if (e instanceof EngineInputError) return null;
       throw e;
     }
-  }, [offer, intent, evidence, clock]);
+  }, [offer, intent, evidence, capture, clock]);
 }
 
 export function PreviewPanel({ controller, clock }: { controller: PanelController; clock: () => Instant }): ReactNode {

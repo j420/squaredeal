@@ -58,6 +58,7 @@ export function PromiseTests({ tests, offer, ...shared }: PromiseTestsProps): Re
         <div key={v.key} className="sd-promise">
           <p className="sd-muted">{PROMISE_COPY.pageSays}</p>
           <EvidenceQuote quote={v.promiseQuote} {...shared} />
+          {v.notes.map((n) => <p key={n} className="sd-promise__note" role="note">{n}</p>)}
           <ul className="sd-scenarios" aria-label={PROMISE_COPY.casesLabel}>
             {v.cases.map((c) => <CaseItem key={c.key} c={c} shared={shared} />)}
           </ul>

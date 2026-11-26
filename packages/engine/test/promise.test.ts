@@ -1,8 +1,9 @@
 /** F03 Promise Tests: "cancel anytime" → three plans, each hold / fail / unknown from the pure engine. */
 import { describe, expect, it } from 'vitest';
+import { seconds } from '@sd/domain';
 import { EngineInputError, testPromise, type PromiseInput, type PromiseTest } from '../src/index.js';
 import {
-  A_NOW, B_NOW, B_RENEWAL, F10_NOW, caseAIntent, caseAOffer, caseBIntent, caseBOffer, f10Intent, f10Offer, obs, ref, unk, usd,
+  A_NOW, B_NOW, B_RENEWAL, F10_NOW, caseAIntent, caseAOffer, caseBIntent, caseBOffer, f10Intent, f10Offer, na, obs, ref, unk, usd,
 } from './fixtures.js';
 
 const promise: PromiseInput = { kind: 'cancel_anytime', ref: ref('Cancel anytime', 'ev_terms') };
@@ -102,6 +103,65 @@ describe('F03 cancel-anytime promise tests', () => {
     expect(() => testPromise({ offer: o, intent: caseBIntent(), now: B_NOW, promise: { kind: 'free_exit' as 'cancel_anytime', ref: promise.ref } })).toThrow(EngineInputError);
     expect(() => testPromise({ offer: o, intent: caseBIntent(), now: B_NOW, promise: { kind: 'cancel_anytime', ref: { evidenceId: 'bad id', quote: 'x' } } })).toThrow(EngineInputError);
     expect(() => testPromise({ offer: o, intent: caseBIntent(), now: B_NOW, promise: { kind: 'cancel_anytime', ref: { evidenceId: 'ev_x', quote: '' } } })).toThrow(EngineInputError);
+  });
+
+  // ── review fixes (B2, a, b, d) ──────────────────────────────────────────────────────────
+  const noTermOffer = (over: Parameters<typeof f10Offer>[0] = {}) => f10Offer({ minimumTermPeriods: na<number>('No minimum term.'), ...over });
+
+  it('B2: no minimum term and the page silent on fees → never "hold", fee unknown, names the fee term', () => {
+    const t = testPromise({ offer: noTermOffer({ exitFee: unk('exit fee') }), intent: { ...f10Intent(), maxExitFee: usd(0) }, now: F10_NOW, promise });
+    for (const c of t.cases) {
+      expect(c.status).toBe('unknown');
+      expect(c.reason).toBe('exit_fee_unknown');
+      expect(c.exitFee).toEqual({ kind: 'unknown' });
+      expect(c.dependsOn).toContain('option:monthly.exitFee');
+    }
+  });
+
+  it('B2: a stated fee with no minimum term is reported and checked against the exit-fee limit', () => {
+    const o = noTermOffer({ exitFee: obs({ kind: 'fixed' as const, amount: usd(5000) }, '$50 cancellation fee') });
+    const over = testPromise({ offer: o, intent: { ...f10Intent(), maxExitFee: usd(1000) }, now: F10_NOW, promise });
+    for (const c of over.cases) {
+      expect(c.status).toBe('fail');
+      expect(c.violated).toEqual(['max_exit_fee']);
+      expect(c.exitFee).toEqual({ kind: 'amount', min: usd(5000), max: usd(5000) });
+      expect(c.refs.map((r) => r.quote)).toContain('$50 cancellation fee');
+    }
+    const noLimit = testPromise({ offer: o, intent: f10Intent(), now: F10_NOW, promise });
+    expect(noLimit.cases.map((c) => [c.status, c.exitFee.kind])).toEqual([['hold', 'amount'], ['hold', 'amount'], ['hold', 'amount']]);
+  });
+
+  it('B2: "none" only when the fee is evidenced not applicable; a stated term fee not falling due is "not_charged"', () => {
+    const none = testPromise({ offer: noTermOffer({ exitFee: na('no cancellation fee') }), intent: f10Intent(), now: F10_NOW, promise });
+    expect(none.cases.every((c) => c.status === 'hold' && c.exitFee.kind === 'none')).toBe(true);
+    const short = f10Offer({ minimumTermPeriods: obs(1, '1-month minimum term') });
+    const t = testPromise({ offer: short, intent: f10Intent(), now: F10_NOW, promise });
+    expect(t.cases.map((c) => c.exitFee.kind)).toEqual(['not_charged', 'not_charged', 'not_charged']);
+  });
+
+  it('(a) billed in advance, completion-effective with 72 h processing: cancelling 1 s before renewal fails with evidence', () => {
+    const o = noTermOffer({ exitFee: na('no cancellation fee') });
+    o.cancellation = { ...o.cancellation, effectiveOn: obs<'request' | 'completion'>('completion', 'effective once processed'), processing: obs({ maxSec: '259200', maxClosed: true }, 'up to 72 hours') };
+    const c = byCase(testPromise({ offer: o, intent: f10Intent(), now: F10_NOW, promise }));
+    expect(c.at_purchase?.status).toBe('hold');
+    expect(c.before_renewal?.status).toBe('fail');
+    expect(c.before_renewal?.violated).toEqual(['recurrence']);
+    expect(c.before_renewal?.refs.map((r) => r.quote)).toContain('up to 72 hours');
+    expect(c.before_renewal?.chargeAfter?.at).toBe('2027-02-01T00:00:00Z');
+  });
+
+  it('(b) access needed until a date and access ends on request → flagged; at period end → not flagged', () => {
+    const o = caseBOffer({ effectiveOn: obs('request'), accessEnd: obs<'on_request' | 'on_completion' | 'at_period_end'>('on_request', 'access ends when you cancel') });
+    expect(testPromise({ offer: o, intent: caseBIntent({ accessUntil: '2026-12-01T00:00:00Z' }), now: B_NOW, promise }).accessMayEndOnCancel).toBe(true);
+    expect(testPromise({ offer: o, intent: caseBIntent(), now: B_NOW, promise }).accessMayEndOnCancel).toBe(false);
+    expect(testPromise({ offer: caseBOffer(), intent: caseBIntent({ accessUntil: '2026-12-01T00:00:00Z' }), now: B_NOW, promise }).accessMayEndOnCancel).toBe(false);
+  });
+
+  it('(d) identical request instants are reported once', () => {
+    const o = caseBOffer({ effectiveOn: obs('request') }, { recurring: obs({ amount: usd(1), period: seconds(1), first: { kind: 'after_purchase', offset: seconds(1) } }, '1 cent per second') });
+    const t = testPromise({ offer: o, intent: caseBIntent({ horizonEnd: '2026-11-26T00:01:00Z' }), now: B_NOW, promise });
+    expect(t.cases.map((c) => c.caseId)).toEqual(['at_purchase']);
+    expect(new Set(t.cases.map((c) => c.requestAt)).size).toBe(t.cases.length);
   });
 
   it('deterministic and JSON-serialisable (no BigInt in the output)', () => {

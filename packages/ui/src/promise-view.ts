@@ -11,15 +11,17 @@ import type { QuoteItem } from './components/EvidenceQuote.js';
 
 export const PROMISE_COPY = {
   title: 'Promise tests: “cancel anytime”',
-  intro: 'The page says you can cancel at any time. Square Deal tried three cancellation times against the other terms on the page — processing time, deadline and fees included.',
-  pageSays: 'What the page says',
+  intro: 'Square Deal tried up to three cancellation times against the other terms on the page — processing time, deadline and fees included.',
+  pageSays: 'The page contains:',
+  accessNote: 'Access may end when you cancel.',
   none: 'No “cancel anytime” wording was found on this page, so there is nothing to test.',
   footer: 'This is a model-based check of the page’s own terms against each other. It is not legal advice and not a statement by the merchant. “Cancel anytime” is never read as a free exit.',
   casesLabel: 'Cancellation times tested',
   requested: 'Cancel requested ',
   effectiveBy: 'Takes effect by ',
   effectiveUnknown: 'When the cancellation takes effect is unknown.',
-  feeNone: 'No early-exit fee applies in the cases modeled.',
+  feeNone: 'No early-exit fee applies (the page states there is none).',
+  feeNotCharged: 'The page states an early-exit fee, but none falls due for this cancellation in the cases modeled.',
   feeUnknown: 'Early-exit fee: unknown.',
   evidence: 'Terms this result rests on',
 } as const;
@@ -60,7 +62,7 @@ export type PromiseCaseView = {
   quotes: QuoteItem[];
 };
 
-export type PromiseTestView = { key: string; promiseQuote: QuoteItem; cases: PromiseCaseView[] };
+export type PromiseTestView = { key: string; promiseQuote: QuoteItem; cases: PromiseCaseView[]; notes: string[] };
 
 function sentenceOf(c: PromiseCase, offer?: Offer): string {
   if (c.status === 'hold') return 'In every case modeled, no renewal charge follows this cancellation.';
@@ -84,7 +86,9 @@ function sentenceOf(c: PromiseCase, offer?: Offer): string {
 function feeLine(c: PromiseCase): string | null {
   if (c.plan === null) return null;
   const f = c.exitFee;
+  // "No early-exit fee" only when the page itself says so (fee evidenced not applicable).
   if (f.kind === 'none') return PROMISE_COPY.feeNone;
+  if (f.kind === 'not_charged') return PROMISE_COPY.feeNotCharged;
   if (f.kind === 'unknown') return PROMISE_COPY.feeUnknown;
   return f.min.minor === f.max.minor
     ? `An early-exit fee of ${fmtMoney(f.max)} still applies.`
@@ -114,5 +118,6 @@ export function promiseTestView(t: PromiseTest, offer?: Offer): PromiseTestView 
     key: `${t.promiseRef.evidenceId}|${t.promiseRef.start ?? ''}|${t.promiseRef.quote}`,
     promiseQuote: { ...t.promiseRef, fieldLabel: 'cancelling at any time' },
     cases: t.cases.map((c) => promiseCaseView(c, offer)),
+    notes: t.accessMayEndOnCancel ? [PROMISE_COPY.accessNote] : [],
   };
 }

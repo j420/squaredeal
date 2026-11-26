@@ -113,6 +113,28 @@ describe('F03 PromiseTests component', () => {
     }
   });
 
+  it('B2: a page silent on fees never renders "No early-exit fee" or "Holds"; the page\'s own "no fee" wording does', () => {
+    const silent = caseBOffer({ effectiveOn: obs('request') }, { exitFee: unk('exit fee') });
+    const a = render(<PromiseTests tests={[run(silent)]} offer={silent} registry={registry(silent)} />).container;
+    expect(a.textContent).not.toContain('No early-exit fee');
+    expect(a.textContent).not.toContain('Holds');
+    expect(a.textContent).toContain('Early-exit fee: unknown.');
+    expect(a.textContent).toContain('not treated as a free exit');
+    cleanup();
+    const stated = caseBOffer({ effectiveOn: obs('request') });
+    const b = render(<PromiseTests tests={[run(stated)]} offer={stated} registry={registry(stated)} />).container;
+    expect(b.textContent).toContain('No early-exit fee applies (the page states there is none).');
+  });
+
+  it('(b) access note when access is needed and may end on cancelling; (c) the intro quotes, never paraphrases', () => {
+    const offer = caseBOffer({ effectiveOn: obs('request'), accessEnd: obs<'on_request' | 'on_completion' | 'at_period_end'>('on_request', 'access ends when you cancel') });
+    const t = testPromise({ offer, intent: caseBIntent({ accessUntil: '2026-12-01T00:00:00Z' }), now: B_NOW, promise });
+    const { container } = render(<PromiseTests tests={[t]} offer={offer} registry={registry(offer)} />);
+    expect(container.querySelector('[role="note"]')?.textContent).toBe('Access may end when you cancel.');
+    expect(container.textContent).toContain('The page contains:“You can cancel anytime.”');
+    expect(container.textContent).not.toContain('The page says you can cancel');
+  });
+
   it('view model: every case has a distinct title; the stale result never shows a hold', () => {
     const stale = testPromise({ offer: completion(), intent: caseBIntent(), now: B_NOW, promise, stale: true });
     const v = promiseTestView(stale);

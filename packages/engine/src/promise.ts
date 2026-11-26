@@ -21,13 +21,15 @@
  */
 import {
   ENGINE_VERSION, EvidenceRefSchema, epochSec, instantFromEpochSec, isDeterminate, minorOf,
-  type CashFlow, type ConstraintId, type EvidenceRef, type Instant, type Intent, type Money, type Plan,
+  type CashFlow, type ConstraintId, type EvidenceRef, type Instant, type Intent, type Money, type OfferOption, type Plan,
 } from '@sd/domain';
+import { evalPlan, type PlanEval } from './aggregate.js';
 import { BEYOND_RANGE, calNth, calRef } from './caltime.js';
-import { coreVerify, guarded, makeEnv, newBudget, prepare, type Core } from './core.js';
+import { guarded, makeEnv, newBudget, prepare } from './core.js';
 import { baselinePlan } from './plan.js';
 import { EngineInputError, type EngineInput, type EngineWorld } from './types.js';
 import { canonicalRefs, gapKey, sortGaps, uniqSorted } from './util.js';
+import { definiteViolation } from './worlds.js';
 
 /** Closed set of promise kinds the engine can test (H: one). */
 export const PROMISE_KINDS = ['cancel_anytime'] as const;
@@ -57,7 +59,13 @@ export type PromiseReason =
   | 'mandatory_charges'
   | 'outside_promise';
 
-export type PromiseExitFee = { kind: 'none' } | { kind: 'amount'; min: Money; max: Money } | { kind: 'unknown' };
+/**
+ * none        : the page evidences that no early-exit fee applies (fact not_applicable);
+ * not_charged : the page states a fee but none falls due for this cancellation in any modelled world;
+ * amount      : the fee (range across worlds / rounding);
+ * unknown     : the page is silent or unclear about the fee, or it cannot be computed.
+ */
+export type PromiseExitFee = { kind: 'none' } | { kind: 'not_charged' } | { kind: 'amount'; min: Money; max: Money } | { kind: 'unknown' };
 
 export type PromiseCase = {
   caseId: PromiseCaseId;
@@ -84,7 +92,10 @@ export type PromiseTest = {
   promiseRef: EvidenceRef;
   /** First renewal instant used for the template, or null when it is not determinate. */
   renewalAt: Instant | null;
+  /** 1–3 cases in PROMISE_CASE_IDS order; cases with the same request instant are reported once. */
   cases: PromiseCase[];
+  /** The caller needs access until a date and the page does not evidence access to the period end. */
+  accessMayEndOnCancel: boolean;
   engineVersion: string;
   offerRevision: string;
   intentRevision: string;
@@ -178,28 +189,57 @@ function renewalVerdict(w: EngineWorld, req: bigint): 'SAT' | 'VIOL' | 'UNK' {
   return 'SAT';
 }
 
-/** Classify one plan from its own verify run (its worlds, witnesses and coverage gaps). */
-function classify(caseId: PromiseCaseId, plan: Plan, core: Core, hasFixedSeries: boolean): PromiseCase {
-  const worlds = core.worlds;
-  const gaps = sortGaps(core.coverageGaps);
+/**
+ * The page's early-exit fee as the promise test sees it (B2). The engine computes a fee only inside
+ * a minimum term; the fee fact itself is read here so that silence is never shown as "no fee":
+ *  - not_applicable        → the engine's result ('none' only when the fee is evidenced as n/a);
+ *  - unknown / conflict / alternatives → unknown, and no case can hold;
+ *  - determinate, with a determinate term → the engine's result ('not_charged' when none falls due);
+ *  - determinate fixed fee, term n/a      → the stated amount on every cancellation, checked here
+ *    against the caller's exit-fee limit;
+ *  - anything else                         → unknown.
+ */
+type FeeView = { kind: 'engine'; noneWord: 'none' | 'not_charged' } | { kind: 'unknown'; field: string } | { kind: 'fixed'; amount: Money; refs: EvidenceRef[] };
+function feeView(option: OfferOption): FeeView {
+  const field = `option:${option.id}.exitFee`;
+  const fee = option.exitFee;
+  if (fee.kind === 'not_applicable') return { kind: 'engine', noneWord: 'none' };
+  if (!isDeterminate(fee)) return { kind: 'unknown', field };
+  const term = option.minimumTermPeriods;
+  if (isDeterminate(term)) return { kind: 'engine', noneWord: 'not_charged' };
+  if (term.kind === 'not_applicable' && fee.value.kind === 'fixed') return { kind: 'fixed', amount: fee.value.amount, refs: fee.refs };
+  return { kind: 'unknown', field };
+}
+
+type ClassifyCtx = { hasFixedSeries: boolean; fee: FeeView; maxExitFee: Money | undefined };
+
+/** Classify one plan from its own evaluation (its world tree, worlds and coverage gaps). */
+function classify(caseId: PromiseCaseId, plan: Plan, pe: PlanEval, x: ClassifyCtx): PromiseCase {
+  const worlds = pe.worlds;
+  const gaps = sortGaps(pe.coverage.gaps);
   const req = epochSec(plan.cancelRequestAt ?? plan.purchaseAt);
-  const base = { caseId, plan, requestAt: plan.cancelRequestAt, effectiveBy: effectiveBy(worlds), exitFee: exitFeeOf(worlds) };
-  const byId = new Map(worlds.map((w) => [w.worldId, w]));
-  // Definite engine witnesses on the promise's constraints; a renewal witness counts only when a
-  // renewal charge after the request occurs in that world.
-  const definite = core.witnesses.filter((x) => {
-    const w = byId.get(x.worldId);
-    if (!x.definite || !w) return false;
-    if (x.constraintId === 'recurrence') return renewalVerdict(w, req) === 'VIOL';
-    return x.constraintId === 'max_exit_fee';
-  });
-  if (definite.length > 0) {
-    const violated = uniqSorted(definite.map((x) => x.constraintId)) as ConstraintId[];
+  const engineFee = exitFeeOf(worlds);
+  const exitFee: PromiseExitFee = x.fee.kind === 'unknown' ? { kind: 'unknown' }
+    : x.fee.kind === 'fixed' ? { kind: 'amount', min: x.fee.amount, max: x.fee.amount }
+      : engineFee.kind === 'none' ? { kind: x.fee.noneWord } : engineFee;
+  const base = { caseId, plan, requestAt: plan.cancelRequestAt, effectiveBy: effectiveBy(worlds), exitFee };
+
+  // Definiteness on the world tree with the promise's own leaf reading (a renewal VIOL counts only
+  // where a renewal charge after the request occurs), so every reading/delay rule of the engine holds.
+  const renewalLeaf = (w: EngineWorld): boolean => renewalVerdict(w, req) === 'VIOL';
+  const renewalDefinite = definiteViolation(pe.root, 'recurrence', renewalLeaf);
+  const feeDefinite = definiteViolation(pe.root, 'max_exit_fee');
+  const fixedOver = x.fee.kind === 'fixed' && x.maxExitFee !== undefined && x.maxExitFee.currency === x.fee.amount.currency
+    && minorOf(x.fee.amount) > minorOf(x.maxExitFee);
+  if (renewalDefinite || feeDefinite || fixedOver) {
+    const violated: ConstraintId[] = [];
     const refs: EvidenceRef[] = [];
     let chargeAfter: PromiseCase['chargeAfter'] = null;
-    for (const w of worlds) {
-      const cs = new Set(definite.filter((x) => x.worldId === w.worldId).map((x) => x.constraintId));
-      if (cs.has('recurrence')) {
+    if (renewalDefinite) {
+      violated.push('recurrence');
+      for (const w of worlds) {
+        const r = w.constraints.recurrence;
+        if (r.verdict !== 'VIOL' || r.dependsOnUnknown.length > 0 || !renewalLeaf(w)) continue;
         refs.push(...refsFrom([w], CANCEL_STEPS));
         for (const c of w.cashflows) {
           if (!isRenewal(c) || epochSec(c.at) <= req) continue;
@@ -207,11 +247,15 @@ function classify(caseId: PromiseCaseId, plan: Plan, core: Core, hasFixedSeries:
           if (chargeAfter === null || epochSec(c.at) < epochSec(chargeAfter.at)) chargeAfter = { at: c.at, amount: c.amount, refs: canonicalRefs(c.refs) };
         }
       }
-      if (cs.has('max_exit_fee')) refs.push(...refsFrom([w], FEE_STEPS));
     }
-    return { ...base, status: 'fail', reason: 'violated', violated, dependsOn: [], refs: canonicalRefs(refs), chargeAfter };
+    if (feeDefinite || fixedOver) {
+      violated.push('max_exit_fee');
+      if (feeDefinite) refs.push(...refsFrom(worlds.filter((w) => w.constraints.max_exit_fee.verdict === 'VIOL'), FEE_STEPS));
+      if (x.fee.kind === 'fixed') refs.push(...x.fee.refs);
+    }
+    return { ...base, status: 'fail', reason: 'violated', violated: uniqSorted(violated) as ConstraintId[], dependsOn: [], refs: canonicalRefs(refs), chargeAfter };
   }
-  const consulted = refsFrom(worlds, new Set([...CANCEL_STEPS, ...FEE_STEPS]));
+  const consulted = canonicalRefs([...refsFrom(worlds, new Set([...CANCEL_STEPS, ...FEE_STEPS])), ...(x.fee.kind === 'fixed' ? x.fee.refs : [])]);
   const notSat: { c: ConstraintId; w: EngineWorld }[] = [];
   for (const w of worlds) {
     for (const c of Object.keys(w.constraints) as ConstraintId[]) {
@@ -220,25 +264,28 @@ function classify(caseId: PromiseCaseId, plan: Plan, core: Core, hasFixedSeries:
     }
   }
   const deps = uniqSorted([
-    ...notSat.flatMap((x) => [...x.w.constraints[x.c].dependsOnUnknown, ...x.w.openFields.map((f) => f.field)]),
+    ...notSat.flatMap((n) => [...n.w.constraints[n.c].dependsOnUnknown, ...n.w.openFields.map((f) => f.field)]),
     ...gaps.map((g) => (g.kind === 'missing_field' || g.kind === 'conflict' || g.kind === 'non_exhaustive' ? g.field : gapKey(g))),
   ]);
   const unk = (reason: PromiseReason, extra: string[] = []): PromiseCase => ({ ...base, status: 'unknown', reason, violated: [], dependsOn: uniqSorted([...deps, ...extra]), refs: consulted, chargeAfter: null });
   if (worlds.length === 0) return unk('depends_on_terms');
-  if (notSat.some((x) => !PROMISE_CONSTRAINTS.includes(x.c))) return unk('outside_promise');
+  if (notSat.some((n) => !PROMISE_CONSTRAINTS.includes(n.c))) return unk('outside_promise');
   // An unknown exit fee is named as such (never read as a free exit), even if other terms are open too.
+  if (x.fee.kind === 'unknown') return unk('exit_fee_unknown', [x.fee.field]);
   if (worlds.some((w) => w.exitFee.kind === 'unknown')) {
     return unk('exit_fee_unknown', worlds.flatMap((w) => (w.exitFee.kind === 'unknown' ? w.exitFee.dependsOn : [])));
   }
+  if (x.fee.kind === 'fixed' && x.maxExitFee !== undefined && x.maxExitFee.currency !== x.fee.amount.currency) return unk('exit_fee_unknown', ['currency']);
   if (notSat.length > 0 || gaps.length > 0) return unk('depends_on_terms');
-  if (hasFixedSeries) return unk('mandatory_charges');
+  if (x.hasFixedSeries) return unk('mandatory_charges');
   return { ...base, status: 'hold', reason: 'consistent', violated: [], dependsOn: [], refs: consulted, chargeAfter: null };
 }
 
 /**
  * Test a "cancel anytime" promise with three cancellation plans on the as-selected option: cancel at
- * purchase, cancel mid-way to the first renewal, and cancel one second before the first renewal.
- * Throws EngineInputError on invalid input (offer, intent or promise).
+ * purchase, cancel mid-way to the first renewal, and cancel one second before the first renewal
+ * (cases whose request instants coincide are reported once). Throws EngineInputError on invalid
+ * input (offer, intent or promise).
  */
 export function testPromise(input: PromiseTestInput): PromiseTest {
   return guarded(() => {
@@ -251,9 +298,12 @@ export function testPromise(input: PromiseTestInput): PromiseTest {
     prepare(engineInput, budget); // validates offer, intent, limits; throws EngineInputError
 
     const { offer, now } = input;
+    const ae = offer.cancellation.accessEnd;
     const head = {
       kind: input.promise.kind, promiseRef: input.promise.ref,
       engineVersion: ENGINE_VERSION, offerRevision: offer.revision, intentRevision: input.intent.revision, computedAt: now,
+      // (b) The caller needs access until a date, and access is not evidenced to last to the period end.
+      accessMayEndOnCancel: input.intent.accessUntil !== undefined && !(isDeterminate(ae) && ae.value === 'at_period_end'),
     };
     const allUnknown = (reason: PromiseReason, renewalAt: Instant | null, deps: string[] = []): PromiseTest =>
       ({ ...head, renewalAt, cases: PROMISE_CASE_IDS.map((c) => unknownCase(c, reason, deps)) });
@@ -286,18 +336,19 @@ export function testPromise(input: PromiseTestInput): PromiseTest {
     if (R - 1n < P) return allUnknown('renewal_not_after_purchase', renewalAt);
 
     const base = baselinePlan(offer, now);
-    const at = (s: bigint): Plan => ({ ...base, cancelRequestAt: instantFromEpochSec(s) });
-    const plans: Record<PromiseCaseId, Plan> = {
-      at_purchase: at(P),
-      mid_period: at(P + (R - P) / 2n),
-      before_renewal: at(R - 1n),
-    };
-    const hasFixedSeries = option.fixedCharges.kind !== 'not_applicable';
-    // Each plan is verified on its own (shared step budget), so a gap in one plan's worlds
+    const requestOf: Record<PromiseCaseId, bigint> = { at_purchase: P, mid_period: P + (R - P) / 2n, before_renewal: R - 1n };
+    const ctx: ClassifyCtx = { hasFixedSeries: option.fixedCharges.kind !== 'not_applicable', fee: feeView(option), maxExitFee: intent.maxExitFee };
+    // (d) Identical request instants (very short periods) are tested and reported once.
+    const seen = new Set<bigint>();
+    const ids = PROMISE_CASE_IDS.filter((c) => { const r = requestOf[c]; if (seen.has(r)) return false; seen.add(r); return true; });
+    // Each plan is evaluated on its own (shared step budget), so a gap in one plan's worlds
     // does not leak into another plan's verdict.
     return {
       ...head, renewalAt,
-      cases: PROMISE_CASE_IDS.map((c) => classify(c, plans[c], coreVerify(env, plans[c]), hasFixedSeries)),
+      cases: ids.map((c) => {
+        const plan: Plan = { ...base, cancelRequestAt: instantFromEpochSec(requestOf[c]) };
+        return classify(c, plan, evalPlan(env, plan, plan), ctx);
+      }),
     };
   });
 }

@@ -57,15 +57,19 @@ export function enumerateWorlds(ctx: SimCtx, budget: Budget): Enumeration {
  * branch on the way, including the unlisted remainder of a non-exhaustive branch. Merchant-
  * controlled delay needs one violating value.
  */
-export function definiteViolation(n: WorldNode, c: ConstraintId): boolean {
+/**
+ * `leaf` optionally narrows which leaf violations count (F03 re-reads the renewal verdict); it is
+ * applied on top of the engine's own leaf rule, never instead of it.
+ */
+export function definiteViolation(n: WorldNode, c: ConstraintId, leaf?: (w: EngineWorld) => boolean): boolean {
   switch (n.kind) {
     // A VIOL that still names unknowns (e.g. an unevidenced calendar interpretation) is not definite.
-    case 'leaf': { const r = n.world.constraints[c]; return r.verdict === 'VIOL' && r.dependsOnUnknown.length === 0; }
-    case 'env': return n.atoms.some((a) => definiteViolation(a.node, c));
+    case 'leaf': { const r = n.world.constraints[c]; return r.verdict === 'VIOL' && r.dependsOnUnknown.length === 0 && (leaf === undefined || leaf(n.world)); }
+    case 'env': return n.atoms.some((a) => definiteViolation(a.node, c, leaf));
     // Non-exhaustive branches (including every set with a model hypothesis, SEM-2) carry an extra
     // UNLISTED child (field treated as unknown), so every reading — listed or not — must violate:
     // a definite violation never rests on a hypothesis.
-    case 'interp': return n.children.length > 0 && n.children.every((ch) => definiteViolation(ch.node, c));
+    case 'interp': return n.children.length > 0 && n.children.every((ch) => definiteViolation(ch.node, c, leaf));
     case 'truncated': return false;
   }
 }
