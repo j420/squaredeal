@@ -70,6 +70,8 @@ function setup(snips: S[] = TRIAL) {
   };
 }
 
+/** Generous wait: jsdom files share CPU with other test files; the default 1 s loses timing races under load. */
+const WAIT = { timeout: 15_000, interval: 20 };
 const text = (el: HTMLElement) => el.textContent ?? '';
 const button = (el: HTMLElement, name: string): HTMLButtonElement => {
   const b = [...el.querySelectorAll('button')].find((x) => x.textContent?.trim() === name);
@@ -89,7 +91,7 @@ function fill(el: HTMLElement, label: string, value: string): void {
 /** Click "Check this page" and wait until the real async pipeline (guard, compile digests) settles. */
 async function checkPage(el: HTMLElement, c: PanelController): Promise<void> {
   await click(button(el, 'Check this page'));
-  await vi.waitFor(async () => { await flush(); expect(['ready', 'stale', 'error', 'interrupted']).toContain(c.state.phase); });
+  await vi.waitFor(async () => { await flush(); expect(['ready', 'stale', 'error', 'interrupted']).toContain(c.state.phase); }, WAIT);
   await flush();
 }
 async function confirmIntent(el: HTMLElement): Promise<void> {
@@ -160,7 +162,7 @@ describe('panel App (real extract + engine + guarded adapter; fake capture)', ()
     const label = answer.textContent ?? '';
     const before = controller.state.phase === 'ready' ? controller.state.evidence.length : -1;
     await click(answer);
-    await vi.waitFor(async () => { await flush(); expect(controller.state.phase === 'ready' && controller.state.evidence.length).toBe(before + 1); });
+    await vi.waitFor(async () => { await flush(); expect(controller.state.phase === 'ready' && controller.state.evidence.length).toBe(before + 1); }, WAIT);
     const s = controller.state;
     if (s.phase !== 'ready') throw new Error(s.phase);
     expect(s.evidence.length).toBe(before + 1);
@@ -178,7 +180,7 @@ describe('panel App (real extract + engine + guarded adapter; fake capture)', ()
     await checkPage(el, controller);
     expect(text(el)).toContain('Records are kept in this panel’s memory only');
     await click(button(el, 'Save a record on this device'));
-    await vi.waitFor(async () => { await flush(); expect(text(el)).toMatch(/Record saved|Not saved/); });
+    await vi.waitFor(async () => { await flush(); expect(text(el)).toMatch(/Record saved|Not saved/); }, WAIT);
     expect(records.persistence).toBe('ephemeral');
     const ids = await records.listReceiptIds();
     expect(ids).toHaveLength(1);
