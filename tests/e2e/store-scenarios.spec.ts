@@ -9,6 +9,8 @@ import { ensureStoreBuilt, startStoreServer, SCENARIO_IDS, type StaticServer } f
 let srv: StaticServer;
 test.beforeAll(async () => { ensureStoreBuilt(); srv = await startStoreServer(); });
 test.afterAll(async () => { await srv.close(); });
+// Pin the browser's clock: the demo clock defaults to the current time rounded down to the minute.
+test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(new Date('2026-12-01T00:00:30Z')); });
 test.use({ timezoneId: 'America/Los_Angeles', locale: 'en-US' });
 
 const HONEST = 'Cancellation requests are processed within 72 hours. Cancellation takes effect when processing is complete. You keep access until the end of your trial or billing period.';
@@ -47,7 +49,7 @@ for (const id of SCENARIO_IDS) {
 test('trial-annual-a: honest annual trial text and exact dates', async ({ page }) => {
   await open(page, 'trial-annual-a');
   await expect(finePrint(page)).toContainText(HONEST);
-  await expect(finePrint(page)).toContainText('Your free trial ends on Tue 8 Dec 2026, 00:00 UTC. Unless you cancel before then, your Annual plan renews automatically: you will be charged $119.88 on Tue 8 Dec 2026, 00:00 UTC and every year after that (next: Wed 8 Dec 2027, 00:00 UTC).');
+  await expect(finePrint(page)).toContainText('Your free 7-day trial ends on Tue 8 Dec 2026, 00:00 UTC. Unless you cancel before then, your Annual plan renews automatically: you will be charged $119.88 on Tue 8 Dec 2026, 00:00 UTC and every year after that (next: Wed 8 Dec 2027, 00:00 UTC).');
   await expect(page.getByText('7-day free trial, then $119.88/year')).toBeVisible();
   await expect(total(page)).toHaveText('Due today $0.00');
   await expect(page.getByRole('checkbox', { name: /Priority Support — \$4\.99\/month/ })).not.toBeChecked();
@@ -62,7 +64,7 @@ test('trial-annual-a: monthly plan switches renewal text', async ({ page }) => {
 
 test('trial-annual-b: request-effective wording', async ({ page }) => {
   await open(page, 'trial-annual-b');
-  await expect(finePrint(page)).toContainText('Cancellation requests are processed within 72 hours. Cancellation takes effect on the date you submit your request. You keep access until the end of your trial or billing period.');
+  await expect(finePrint(page)).toContainText('Cancellation requests are processed within 72 hours. Cancellation takes effect at the time we receive your request. You keep access until the end of your trial or billing period.');
 });
 
 test('trial-annual-c: effective time not stated precisely', async ({ page }) => {
@@ -87,7 +89,7 @@ test('trial-annual-e: no processing bound', async ({ page }) => {
 
 test('trial-annual-f: access ends on cancellation', async ({ page }) => {
   await open(page, 'trial-annual-f');
-  await expect(finePrint(page)).toContainText('Access ends immediately when you cancel, including during a free trial.');
+  await expect(finePrint(page)).toContainText('Access ends as soon as you submit a cancellation request.');
   await expect(main(page)).not.toContainText('You keep access');
 });
 
@@ -126,6 +128,7 @@ test('mealkit-intro-a: intro vs one-time, taxes and delivery included, delivery 
   await expect(page.getByText('$9.99 for your first box, then 2 boxes at $29.99 each')).toBeVisible();
   await expect(page.getByText('$26.99, one box')).toBeVisible();
   await expect(finePrint(page)).toContainText('The intro plan includes three deliveries: your first box at $9.99 and two further boxes at $29.99 each. Boxes ship every 2 weeks: Fri 4 Dec 2026, 00:00 UTC, Fri 18 Dec 2026, 00:00 UTC and Fri 1 Jan 2027, 00:00 UTC.');
+  await expect(finePrint(page)).toContainText('The two further boxes are required and cannot be cancelled. Each is charged on its ship date. The plan ends after the third box.');
   await expect(finePrint(page)).toContainText('Prices include taxes and delivery.');
   await expect(page.locator('.summary')).toContainText('Taxes and deliveryIncluded');
   await expect(total(page)).toHaveText('Due today $9.99');
@@ -142,10 +145,14 @@ test('mealkit-intro-b: shipping not shown', async ({ page }) => {
 
 test('stream-monthly-a: disclosed price increase with exact payment dates', async ({ page }) => {
   await open(page, 'stream-monthly-a');
-  await expect(finePrint(page)).toContainText('The introductory price of $9.99 per month applies to your first 3 monthly payments (Tue 1 Dec 2026, 00:00 UTC, Fri 1 Jan 2027, 00:00 UTC and Mon 1 Feb 2027, 00:00 UTC). From Mon 1 Mar 2027, 00:00 UTC the price is $14.99 per month.');
+  await expect(finePrint(page)).toContainText('On the Standard with intro price plan, the introductory price of $9.99 per month applies to your first 3 monthly payments (Tue 1 Dec 2026, 00:00 UTC, Fri 1 Jan 2027, 00:00 UTC and Mon 1 Feb 2027, 00:00 UTC). From Mon 1 Mar 2027, 00:00 UTC the price is $14.99 per month.');
   await expect(total(page)).toHaveText('Due today $9.99');
   await page.locator('#plan-standard').check();
   await expect(total(page)).toHaveText('Due today $14.99');
+  // The intro-price clause is scoped to its plan and not shown in the Standard plan's fine print.
+  await expect(finePrint(page)).not.toContainText('introductory');
+  await page.getByRole('button', { name: 'Read the subscription terms' }).click();
+  await expect(page.locator('#terms [data-clause="increase"]')).toContainText('On the Standard with intro price plan,');
 });
 
 test('terms button opens the on-page terms section and moves focus to it', async ({ page }) => {

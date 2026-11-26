@@ -10,6 +10,8 @@ import { ensureStoreBuilt, startStoreServer, SCENARIO_IDS, type StaticServer } f
 let srv: StaticServer;
 test.beforeAll(async () => { ensureStoreBuilt(); srv = await startStoreServer(); });
 test.afterAll(async () => { await srv.close(); });
+// Pin the browser's clock: the demo clock defaults to the current time rounded down to the minute.
+test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(new Date('2026-12-01T00:00:30Z')); });
 
 type AxeViolation = { id: string; impact?: string | null; nodes: { target: unknown }[] };
 const severe = (vs: AxeViolation[]): string[] =>
