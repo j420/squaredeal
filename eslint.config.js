@@ -33,7 +33,7 @@ const NETWORK_PROPS = [
 ];
 
 export default tseslint.config(
-  { ignores: ['**/dist/**', '**/node_modules/**', 'coverage/**', 'test-results/**', 'playwright-report/**', 'evidence/**'] },
+  { ignores: ['.claude/**', '**/dist/**', '**/node_modules/**', 'coverage/**', 'test-results/**', 'playwright-report/**', 'evidence/**'] },
   js.configs.recommended,
   ...tseslint.configs.strict,
   {
@@ -85,6 +85,17 @@ export default tseslint.config(
     // The boot hardening module is the one place allowed to touch these APIs (to disable them).
     files: ['apps/extension/src/panel/boot.ts'],
     rules: { 'no-restricted-syntax': 'off', 'no-restricted-globals': 'off' },
+  },
+  {
+    // Hosted no-install preview: fictional page, must make no network requests and never load AI.
+    files: ['apps/web/preview/**/*.ts', 'apps/web/preview/**/*.tsx'],
+    rules: {
+      'no-restricted-globals': ['error', ...NETWORK_BANS],
+      'no-restricted-properties': ['error', ...NETWORK_PROPS],
+      'no-restricted-imports': ['error', { patterns: [
+        { group: ['firebase', 'firebase/*', '@firebase/*', '@sd/ai-cloud', '@sd/ai-local'], message: 'The preview is rules-only and offline (ADR-014).' },
+      ] }],
+    },
   },
   {
     // Content scripts additionally cannot navigate or open tabs.
