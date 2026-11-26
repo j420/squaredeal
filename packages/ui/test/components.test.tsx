@@ -13,7 +13,7 @@ import {
   ALL_CASES, B_NOW, ambiguousB, bannedIn, caseBIntent, caseBOffer, caseBPlan, exitC, exitCInfeasible, exitCUnresolved, honestB,
   mealKitA, missingPriceB, obs, registryFor, staleB, unk, unknownPriceA, type Case,
 } from './cases.js';
-import { intent as fxIntent, offer as fxOffer, option as fxOption, usd as fxUsd } from '../../engine/test/fixtures.js';
+import { alts, intent as fxIntent, offer as fxOffer, option as fxOption, usd as fxUsd } from '../../engine/test/fixtures.js';
 
 afterEach(cleanup);
 
@@ -444,7 +444,37 @@ describe('CrashTestCard (F04) — nonmonotone outcome', () => {
   });
 });
 
-const AUTO_ACTION = /we('ll| will) cancel|cancelled for you|auto-?cancel/i;
+describe('CrashTestCard (F05) — each reading shows its own source', () => {
+  const groupsOf = (el: HTMLElement): HTMLElement[] => [...el.querySelectorAll<HTMLElement>('.sd-group')];
+  it('ambiguous B: $0 and $119.88 readings each show only their own quote, resolved through the registry', () => {
+    const c = ambiguousB();
+    const { container } = render(<CrashTestCard decision={c.decision} offer={c.offer} intent={c.intent} registry={registryFor(c.offer)} currentRevision="rev1" onShowOnPage={vi.fn()} />);
+    const gs = groupsOf(container);
+    const req = gs.find((g) => g.querySelector('h4')?.textContent === 'If cancelling counts when you request it');
+    const comp = gs.find((g) => g.querySelector('h4')?.textContent === 'If cancelling only counts once the merchant has processed it');
+    if (!req || !comp) throw new Error('groups missing');
+    const q = (g: HTMLElement): string[] => [...g.querySelectorAll('.sd-group__source blockquote')].map((b) => b.textContent ?? '');
+    expect(req.textContent).toContain('$0.00');
+    expect(comp.textContent).toContain('$119.88');
+    expect(q(req)).toEqual(['“wording request”']);
+    expect(q(comp)).toEqual(['“wording completion”']);
+    // Registry-resolved source label and an exact-match highlight offer.
+    expect(req.querySelector('.sd-group__source')?.textContent).toContain('Checkout page');
+    expect(within(req).getByRole('button', { name: 'Show on page' })).toBeTruthy();
+  });
+  it('a hypothesis reading has no quote and no source wording', () => {
+    const offer = caseBOffer({ effectiveOn: alts<'request' | 'completion'>([['request', 'request', 'wording'], ['completion', 'completion', 'hypothesis']]) });
+    const intent = caseBIntent();
+    const d = evaluate({ offer, intent, now: B_NOW, plans: [caseBPlan()] });
+    const { container } = render(<CrashTestCard decision={d} offer={offer} intent={intent} registry={registryFor(offer)} currentRevision="rev1" />);
+    const hyp = groupsOf(container).find((g) => g.querySelector('h4')?.textContent === 'If cancelling only counts once the merchant has processed it');
+    if (!hyp) throw new Error('group missing');
+    expect(hyp.querySelector('.sd-group__source, blockquote')).toBeNull();
+    expect(hyp.textContent).not.toMatch(/comes from|Checkout page|From the page/);
+  });
+});
+
+const AUTO_ACTION =/we('ll| will) cancel|cancelled for you|auto-?cancel/i;
 
 describe('ExitPlan (F07) — never an automatic action', () => {
   it('control: the pattern catches automatic-action copy', () => {

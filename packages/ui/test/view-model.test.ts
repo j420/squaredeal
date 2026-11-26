@@ -11,7 +11,7 @@ import {
   inclusiveB, inclusivityUnknownB, mealKitA, missingPriceB, obs, registryFor, staleB, unavailableB, unknownPriceA,
 } from './cases.js';
 import {
-  intent as fxIntent, obs as fxObs, offer as fxOffer, option as fxOption, unk, usd as fxUsd,
+  alts, intent as fxIntent, obs as fxObs, offer as fxOffer, option as fxOption, unk, usd as fxUsd,
 } from '../../engine/test/fixtures.js';
 
 const dv = (c: ReturnType<typeof ambiguousB>) => decisionView({ decision: c.decision, offer: c.offer, intent: c.intent, exitPlan: c.exitPlan });
@@ -339,6 +339,40 @@ describe('F04 non-monotone outcome (view-model breakpoint path)', () => {
     expect(JSON.stringify(v)).not.toMatch(/Turning point[ :(]/);
     expect(JSON.stringify(v)).not.toMatch(/global minimum|earliest possible|lowest possible/i);
     expect(bannedIn([v.headline, v.breakpoint ?? '', ...v.conditional, ...v.conflicts].join(' '))).toEqual([]);
+    // Grammar: every line reads "If <condition>: …", never a dangling "If for some …".
+    const lines = v.groups.flatMap((g) => g.lines.map((l) => l.sentence));
+    expect(lines).toContain('If processing takes certain modeled times (such as 35 h 59 min 59 s): modeled total $25.00, including a renewal charge.');
+    for (const l of lines) expect(l).not.toMatch(/^If (for|in) /);
+    // No reading here, so no source is claimed for the group.
+    expect(v.groups.every((g) => g.quotes.length === 0)).toBe(true);
+  });
+});
+
+describe('F05 group sources', () => {
+  it('ambiguous B: each reading carries its own quote from the engine refs, never the other reading’s', () => {
+    const c = ambiguousB();
+    const v = dv(c);
+    const byCause = new Map(v.groups.map((g) => [g.cause, g.quotes.map((q) => q.quote)]));
+    expect(byCause.get('If cancelling counts when you request it')).toEqual(['wording request']);
+    expect(byCause.get('If cancelling only counts once the merchant has processed it')).toEqual(['wording completion']);
+    for (const g of v.groups) {
+      expect(g.quotes.every((q) => q.field === 'cancellation.effectiveOn' && q.fieldLabel === 'when cancelling takes effect')).toBe(true);
+      // Exactly the refs the engine attached to this group.
+      // (group keys are `${planId}|cancellation.effectiveOn=<altId>`)
+      const src = c.decision.uncertainty?.groups.find((x) => g.key === `${x.planId}|cancellation.effectiveOn=${x.cause['cancellation.effectiveOn'] ?? ''}`);
+      expect(src).toBeDefined();
+      expect(g.quotes.map(({ evidenceId, quote }) => ({ evidenceId, quote }))).toEqual((src?.refs ?? []).map(({ evidenceId, quote }) => ({ evidenceId, quote })));
+    }
+  });
+  it('a hypothesis reading (no page wording) has no quote and claims no source', () => {
+    const offer = caseBOffer({ effectiveOn: alts<'request' | 'completion'>([['request', 'request', 'wording'], ['completion', 'completion', 'hypothesis']]) });
+    const intent = caseBIntent();
+    const d = evaluate({ offer, intent, now: B_NOW, plans: [caseBPlan()] });
+    const v = decisionView({ decision: d, offer, intent });
+    const hyp = v.groups.find((g) => g.cause === 'If cancelling only counts once the merchant has processed it');
+    const worded = v.groups.find((g) => g.cause === 'If cancelling counts when you request it');
+    expect(hyp?.quotes).toEqual([]);
+    expect(worded?.quotes.map((q) => q.quote)).toEqual(['wording request']);
   });
 });
 

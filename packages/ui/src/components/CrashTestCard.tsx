@@ -112,6 +112,12 @@ export function CrashTestCard(p: CrashTestCardProps): ReactNode {
               <h4 className="sd-subhead">{g.cause}</h4>
               <ul className="sd-list">{g.lines.map((l) => <li key={l.key}>{l.sentence}</li>)}</ul>
               <p className="sd-muted">{g.range ? `Range: ${g.range}. ` : ''}{g.note}</p>
+              {g.quotes.length > 0 ? (
+                <div className="sd-group__source">
+                  <p className="sd-muted">Where this reading comes from:</p>
+                  <QuoteList quotes={g.quotes} registry={p.registry} currentRevision={p.currentRevision} onShowOnPage={p.onShowOnPage} />
+                </div>
+              ) : null}
             </div>
           ))}
         </details>

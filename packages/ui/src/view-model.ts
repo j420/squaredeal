@@ -120,6 +120,11 @@ export type OutcomeGroupView = {
   /** "$0.00 to $119.88" — only when the engine reports a bounded, complete range. */
   range: string | null;
   note: string;
+  /**
+   * F05: the page text this reading comes from (the engine's per-group refs, exactly as cited).
+   * Empty when the reading is not quoted from the page; no source is then claimed.
+   */
+  quotes: QuoteRef[];
 };
 
 export type Chip = { key: string; text: string };
@@ -234,8 +239,9 @@ function groupView(g: UncertaintyGroup, d: EngineDecision, offer?: Offer): Outco
     const ws = o.worldIds.map((id) => worldsById.get(id)).filter((w): w is EngineWorld => w !== undefined);
     let cond = '';
     if (g.outcomes.length > 1) {
+      // Every condition reads after "If …" / "If <reading> and …" (no dangling "If for some …").
       cond = (bp && o.processingSec.length > 0 ? delayCondition(o.processingSec, bp) : null)
-        ?? (o.processingSec.length > 0 ? `for some processing times we modeled (such as ${fmtSeconds(o.processingSec[o.processingSec.length - 1] ?? '0')})` : 'in some modeled cases');
+        ?? (o.processingSec.length > 0 ? `processing takes certain modeled times (such as ${fmtSeconds(o.processingSec[o.processingSec.length - 1] ?? '0')})` : 'other modeled details differ');
     }
     const e = byCond.get(cond) ?? { totals: [], ws: [] };
     e.totals.push(o.total);
@@ -269,7 +275,15 @@ function groupView(g: UncertaintyGroup, d: EngineDecision, offer?: Offer): Outco
     note: g.range ? 'Range across every modeled case for this reading.'
       : g.outcomes.some((o) => o.total === null) ? 'Some amounts are unknown, so no maximum is shown.'
         : 'Examples only: these cases don’t cover every possibility, so no range is shown.',
+    quotes: groupQuotes(g, offer),
   };
+}
+
+/** The engine's refs for this group's reading; labelled by the reading's field when there is exactly one. */
+function groupQuotes(g: UncertaintyGroup, offer?: Offer): QuoteRef[] {
+  const fields = Object.keys(g.cause);
+  const field = fields.length === 1 ? (fields[0] ?? null) : null;
+  return dedupeQuotes((g.refs ?? []).map((r) => ({ ...r, field, fieldLabel: field ? fieldLabel(field, offer) : null })));
 }
 
 function verdictPhrase(v: 'SAT' | 'VIOL' | 'UNK', constraints: string[]): string {
