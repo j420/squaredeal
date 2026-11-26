@@ -50,7 +50,7 @@ const na = <T>(quote: string): Fact<T> => ({ kind: 'not_applicable', refs: [ref(
 
 /** Private-side synthetic checkout: price facts only; every cancellation fact unknown. */
 export const fitnessOffer = (over: Partial<Offer> = {}): Offer => ({
-  id: 'offer_fit', revision: 'r1', scope: { merchantKey: 'fictional-fitness-plus', region: 'US', observedAt: NOW, language: 'en' },
+  id: 'offer_fit', revision: 'r1', scope: { merchantKey: 'fictional-fitness-plus', region: 'US', observedAt: NOW, language: 'en', zone: obs('UTC', 'All times are shown in UTC') },
   options: [{
     id: 'annual', label: 'Annual', quantity: obs(1, 'one membership'), dueNow: obs(money('USD', 0n), '$0.00 due today'),
     fixedCharges: na('no other charges'),

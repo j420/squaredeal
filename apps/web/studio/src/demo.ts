@@ -27,10 +27,10 @@ export const DEMO_CASES: readonly DemoCase[] = [
   {
     docId: 'fictional-fitness-plus-terms-v1',
     merchantKey: 'fictional-fitness-plus',
-    checkoutSummary: 'Synthetic checkout: $0.00 due today, then $119.88/year after a 7-day trial; cancel before the trial ends. No cancellation processing or access terms shown.',
+    checkoutSummary: 'Synthetic checkout: $0.00 due today, then $119.88/year after a 7-day trial; cancel before the trial ends; all times shown in UTC. No cancellation processing or access terms shown.',
     offer: (now) => ({
       id: 'demo_fitness', revision: 'demo-1',
-      scope: { merchantKey: 'fictional-fitness-plus', region: 'US', observedAt: now, language: 'en' },
+      scope: { merchantKey: 'fictional-fitness-plus', region: 'US', observedAt: now, language: 'en', zone: obs('UTC', 'All times are shown in UTC') },
       options: [{
         id: 'annual', label: 'Annual membership', quantity: obs(1, 'one membership'), dueNow: obs(money('USD', 0n), '$0.00 due today'),
         fixedCharges: na('no other charges listed'),
@@ -54,10 +54,10 @@ export const DEMO_CASES: readonly DemoCase[] = [
   {
     docId: 'fictional-meal-box-terms-v1',
     merchantKey: 'fictional-meal-box',
-    checkoutSummary: 'Synthetic checkout: intro box $9.99 selected; one-time box $26.99 also shown. Follow-on boxes not shown on the checkout.',
+    checkoutSummary: 'Synthetic checkout: intro box $9.99 selected; one-time box $26.99 also shown. Follow-on boxes not shown on the checkout; all times shown in UTC.',
     offer: (now) => ({
       id: 'demo_meal', revision: 'demo-1',
-      scope: { merchantKey: 'fictional-meal-box', observedAt: now, language: 'en' },
+      scope: { merchantKey: 'fictional-meal-box', observedAt: now, language: 'en', zone: obs('UTC', 'All times are shown in UTC') },
       options: [
         { id: 'intro', label: 'Intro box', quantity: unk(), dueNow: obs(money('USD', 999n), '$9.99 first box'), fixedCharges: unk(), recurring: unk(), extraFees: na('taxes and delivery included'), minimumTermPeriods: na('no minimum term shown'), exitFee: na('no exit fee shown') },
         { id: 'onetime', label: 'One-time box', quantity: obs(1, 'one box'), dueNow: obs(money('USD', 2699n), '$26.99 one-time box'), fixedCharges: na('no subscription'), recurring: na('no subscription'), extraFees: na('taxes and delivery included'), minimumTermPeriods: na('no subscription'), exitFee: na('no subscription') },
