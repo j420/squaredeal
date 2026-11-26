@@ -18,12 +18,17 @@
  *  - F01/F23 pack tests: a bundled pack (validated at load; trust from provenance) adds candidate
  *    tests ONLY for an offer whose merchant/scope it applies to. They are computed beside the
  *    baseline and never change `verify`/`plan`/`total`; an unreviewed or imported pack is never definite.
+ *  - F03 promise tests: exact "cancel anytime" sentences from THIS result's capture + evidence
+ *    (deterministic rules, no model), each tested by the pure engine with the same `now` and zone
+ *    as the decision. Computed with the decision, so they are bound to the same capture revision;
+ *    cleared when the result goes stale, without an intent, or when the engine cannot run.
  */
 import type { CaptureResult, Evidence, Fact, InferenceFailure, InferenceOutcome, Instant, Intent, Offer, OfferProposal, ResultSource, SelectionResult, SelectionStatus } from '@sd/domain';
 import { scopeApplies } from '@sd/domain';
-import type { EngineDecision, TrueTotal } from '@sd/engine';
-import { evaluate, fieldDescriptors, planExits, trueTotal } from '@sd/engine';
+import type { EngineDecision, PromiseTest, TrueTotal } from '@sd/engine';
+import { evaluate, fieldDescriptors, planExits, testPromise, trueTotal } from '@sd/engine';
 import type { ClaimSet } from '@sd/extract';
+import { extractPromises } from '@sd/extract';
 import { packToEngineHints, type EngineHints } from '../../../../packages/extract/src/pack/index.js';
 import type { LoadedPack } from './bundled-pack.js';
 import { combineCapture, findingText, huntTarget, judgeSelection, relabelEvidence, type AppliedSelection } from './evidence-hunter.js';
@@ -108,6 +113,8 @@ export type PanelState =
       verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null;
       /** Candidate tests from the bundled pack for THIS offer (null: no pack, no intent, or it does not apply). */
       packTests: PackTests | null;
+      /** F03: one engine testPromise result per extracted promise sentence (max 3); [] = none found; null = not run. */
+      promiseTests: PromiseTest[] | null;
       hunt: HuntState;
     };
 
@@ -128,7 +135,10 @@ export type PackTests = {
   hints: EngineHints;
 };
 
-type Computed = { verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null; packTests: PackTests | null };
+type Computed = { verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null; packTests: PackTests | null; promiseTests: PromiseTest[] | null };
+
+/** Most promise sentences tested per page (each runs three engine plans); same as the web preview. */
+export const MAX_PROMISES = 3;
 
 type Answer = { fieldId: string; value: unknown; evidence: Evidence };
 const RULES_ONLY: ExtractionSummary = { source: 'rules', modelOutcome: 'not_attempted', modelFailure: null, rejectedModelFields: 0, local: null };
@@ -173,7 +183,7 @@ export class PanelController {
     const s = this.#state;
     if (s.phase === 'capturing' || s.phase === 'extracting') { this.#set({ phase: 'interrupted' }); return; }
     if ((s.phase === 'ready' || s.phase === 'stale') && s.capture.revision !== rev) {
-      this.#set({ ...s, phase: 'stale', verify: s.verify ? evaluateStale(s, this.#deps.now()) : null, plan: null, packTests: null });
+      this.#set({ ...s, phase: 'stale', verify: s.verify ? evaluateStale(s, this.#deps.now()) : null, plan: null, packTests: null, promiseTests: null });
     }
   }
 
@@ -223,7 +233,7 @@ export class PanelController {
     this.#answers = [];
     const hunt: HuntState = { checkout: capture, applied: [], busy: false, pending: null, last: null };
     const base = { capture, offer: compiled.offer, evidence: compiled.evidence, extraction, intent: this.#intent, cancelAt: null, hunt };
-    this.#set({ phase: 'ready', ...base, ...this.#compute(compiled.offer, this.#intent) });
+    this.#set({ phase: 'ready', ...base, ...this.#compute(compiled.offer, this.#intent, capture, compiled.evidence) });
   }
 
   /** Confirmed intent changed or what-if (F02): engine only, no model call. */
@@ -231,7 +241,7 @@ export class PanelController {
     if (intent && intent.explicitlyConfirmed !== true) throw new Error('intent must be explicitly confirmed');
     this.#intent = intent;
     const s = this.#state;
-    if (s.phase === 'ready') this.#set({ ...s, intent, ...this.#compute(s.offer, intent) });
+    if (s.phase === 'ready') this.#set({ ...s, intent, ...this.#compute(s.offer, intent, s.capture, s.evidence) });
     if (s.phase === 'stale') this.#set({ ...s, intent });
   }
 
@@ -239,7 +249,7 @@ export class PanelController {
   setCancelAt(at: Instant | null): void {
     this.#cancelAt = at;
     const s = this.#state;
-    if (s.phase === 'ready') this.#set({ ...s, cancelAt: at, ...this.#compute(s.offer, s.intent) });
+    if (s.phase === 'ready') this.#set({ ...s, cancelAt: at, ...this.#compute(s.offer, s.intent, s.capture, s.evidence) });
   }
 
   /**
@@ -261,7 +271,8 @@ export class PanelController {
     };
     const offer = d.replace(s.offer, { kind: 'observed', value, refs: [{ evidenceId: id, quote: text }] });
     this.#answers.push({ fieldId, value, evidence: ev });
-    this.#set({ ...s, offer, evidence: [...s.evidence, ev], ...this.#compute(offer, s.intent) });
+    const evidence = [...s.evidence, ev];
+    this.#set({ ...s, offer, evidence, ...this.#compute(offer, s.intent, s.capture, evidence) });
     return true;
   }
 
@@ -388,7 +399,7 @@ export class PanelController {
     this.#currentRevision = after.capture.revision;
     this.#set({
       phase: 'ready', capture: after.capture, offer, evidence, extraction: RULES_ONLY, intent: s.intent, cancelAt: this.#cancelAt,
-      hunt: { checkout: base, applied, busy: false, pending: null, last }, ...this.#compute(offer, s.intent),
+      hunt: { checkout: base, applied, busy: false, pending: null, last }, ...this.#compute(offer, s.intent, after.capture, evidence),
     });
   }
 
@@ -430,19 +441,19 @@ export class PanelController {
     return { ok: true, capture, offer, claims, merchantKey: this.#deps.merchantKeyFor(capture), demoStore, checkedAt: this.#deps.now() };
   }
 
-  #compute(offer: Offer, intent: Intent | null): Computed {
-    if (!intent) return { verify: null, plan: null, total: null, packTests: null };
+  #compute(offer: Offer, intent: Intent | null, capture: CaptureResult, evidence: readonly Evidence[]): Computed {
+    if (!intent) return { verify: null, plan: null, total: null, packTests: null, promiseTests: null };
     const now = this.#deps.now();
     const input = { offer, intent, now };
     const plan = { optionId: offer.selectedOptionId, addOnIds: offer.addOns.filter((a) => a.initiallySelected).map((a) => a.id), purchaseAt: now, cancelRequestAt: this.#cancelAt };
-    let base: Omit<Computed, 'packTests'>;
+    let base: Omit<Computed, 'packTests' | 'promiseTests'>;
     try {
       base = { verify: evaluate({ ...input, plans: [plan] }), plan: planExits(input), total: trueTotal(input) };
     } catch {
       // EngineInputError: the compiled offer/intent is outside what the engine accepts. Fail closed (no pack tests either).
-      try { return { verify: evaluate({ ...input, unavailable: true }), plan: null, total: null, packTests: null }; } catch { return { verify: null, plan: null, total: null, packTests: null }; }
+      try { return { verify: evaluate({ ...input, unavailable: true }), plan: null, total: null, packTests: null, promiseTests: null }; } catch { return { verify: null, plan: null, total: null, packTests: null, promiseTests: null }; }
     }
-    return { ...base, packTests: this.#packTests(offer, intent, now) };
+    return { ...base, packTests: this.#packTests(offer, intent, now), promiseTests: promiseTestsFor(offer, intent, now, capture, evidence) };
   }
 
   /**
@@ -460,6 +471,18 @@ export class PanelController {
       return { packId: p.pack.packId, version: p.pack.version, trust: p.trust, digest: p.digest, provider: cw.provider, ...(cw.provider === 'developer-authored' ? { tooling: cw.tooling } : {}), hints };
     } catch { return null; }
   }
+}
+
+/**
+ * F03: exact "cancel anytime" sentences from the capture's evidence (rules, no model), at most
+ * MAX_PROMISES, each tested by the pure engine. Any failure (EngineInputError: the offer/intent is
+ * outside what the engine accepts) omits the section — never a guessed or partial result.
+ */
+function promiseTestsFor(offer: Offer, intent: Intent, now: Instant, capture: CaptureResult, evidence: readonly Evidence[]): PromiseTest[] | null {
+  try {
+    return extractPromises(capture, evidence).promises.slice(0, MAX_PROMISES)
+      .map((p) => testPromise({ offer, intent, now, zone: 'UTC', promise: { kind: p.kind, ref: p.ref } }));
+  } catch { return null; }
 }
 
 function evaluateStale(s: Extract<PanelState, { phase: 'ready' | 'stale' }>, now: Instant): EngineDecision | null {

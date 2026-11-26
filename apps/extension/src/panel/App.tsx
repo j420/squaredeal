@@ -9,6 +9,7 @@
  *
  * F38/F46: "My subscriptions" reads the same in-memory RecordStore (wrapped only to re-read after
  * a change). F01/F23: pack tests come from the controller (bundled pack, validated at load).
+ * F03: promise tests come from the controller (rules extraction + pure engine, no model).
  */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CaptureResult, Instant, Intent, LocalCapability } from '@sd/domain';
@@ -245,6 +246,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
         }}
         onIntentConfirmed={(i) => { setIntent(i); controller.setIntent(i); }}
         onSaveRecord={onSaveRecord}
+        promiseTests={result?.promiseTests ?? null}
       />
       {/* F29 (step 1 notes) and F10 (step 3) render after the flow: DecisionFlow has no slot for them yet. */}
       {result ? (
