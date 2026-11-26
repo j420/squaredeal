@@ -1,0 +1,189 @@
+// @vitest-environment jsdom
+/**
+ * Panel App tests (jsdom). REAL: @sd/extract adapters, pure engine, PanelController, @sd/ui,
+ * @sd/records (in-memory store) and GuardedLocalModel — given a global WITHOUT LanguageModel, so its
+ * guard refuses before any model object exists (this is the real "on-device AI unavailable" path,
+ * not a fake model). FAKE: the capture orchestrator (synthetic fictional CaptureResult) and the tab
+ * target, since jsdom has no chrome.* runtime.
+ */
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { act, StrictMode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { CaptureResultSchema, type CaptureResult } from '@sd/domain';
+import { GuardedLocalModel } from '@sd/ai-local';
+import { N1_EXTRACT_PROMPT } from '@sd/extract';
+import { EphemeralRecordStore } from '@sd/records';
+import { PanelController } from '../src/panel/controller.js';
+import { capturePort, extractPort, localModelPort, merchantKeyFor } from '../src/panel/adapters.js';
+import { App, PrivacyLog, type LocalAi, type TabTargetApi } from '../src/panel/App.js';
+
+const NOW = '2026-11-26T00:00:00Z';
+const REV1 = `sha256:${'1'.repeat(64)}`, REV2 = `sha256:${'2'.repeat(64)}`;
+type S = { id: string; role: 'heading' | 'price' | 'total' | 'terms' | 'notice'; text: string };
+const TRIAL: S[] = [
+  { id: 'head', role: 'heading', text: 'Annual membership' },
+  { id: 'price', role: 'price', text: 'Try 7 days free, then $119.88 per year.' },
+  { id: 'total', role: 'total', text: 'Due today: $0.00' },
+  { id: 'renew', role: 'terms', text: 'Your membership renews automatically each year. Cancel before your trial ends to avoid being charged.' },
+  { id: 'access', role: 'terms', text: 'You keep access until the end of your trial or billing period.' },
+  { id: 'fees', role: 'notice', text: 'Price includes all taxes and fees.' },
+  { id: 'tz', role: 'notice', text: 'All times are UTC.' },
+];
+const capture = (snips: S[], revision = REV1): CaptureResult => CaptureResultSchema.parse({
+  type: 'sd.captureResult', requestId: 'req_test0001', sanitizedUrl: 'https://store.example.test/checkout', revision,
+  capturedAt: NOW, language: 'en', title: 'Fictional checkout', controls: [],
+  snippets: snips.map((s, i) => ({ evidenceId: `ev_${s.id}`, role: s.role, text: s.text, visibility: 'visible', order: i })),
+  coverage: { crossOriginFrames: 0, truncated: false, excludedSensitiveFields: 0 },
+});
+
+beforeAll(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true; });
+
+let root: Root | null = null;
+let host: HTMLElement | null = null;
+afterEach(() => { act(() => root?.unmount()); host?.remove(); root = null; host = null; });
+
+function setup(snips: S[] = TRIAL) {
+  let revCb: (n: { tabId: number; revision: string }) => void = () => undefined;
+  const page = capture(snips, REV1);
+  const orchestrator = {
+    captureActiveTab: async () => page,
+    onRevisionChanged: (cb: typeof revCb) => { revCb = cb; return () => undefined; },
+  };
+  const privacy = new PrivacyLog();
+  // Real guarded adapter; `global: {}` has no LanguageModel → guard refuses before model creation.
+  const model = new GuardedLocalModel({ firebaseConfig: { apiKey: 'test-not-a-real-key', projectId: 'sd-ci-synthetic', appId: '1:0:web:0' }, global: {}, onEvent: privacy.push });
+  const local: LocalAi = { get capability() { return model.capability; }, refreshCapability: () => model.refreshCapability(), arm: (p) => model.arm(N1_EXTRACT_PROMPT, p) };
+  const target: TabTargetApi = { mode: 'side_panel', picked: null, listTabs: async () => [] };
+  const controller = new PanelController({
+    capture: capturePort(orchestrator, async () => 7), extract: extractPort, local: localModelPort(model),
+    now: () => NOW, merchantKeyFor,
+  });
+  const records = new EphemeralRecordStore('real');
+  host = document.createElement('main');
+  document.body.append(host);
+  const r = createRoot(host);
+  root = r;
+  act(() => r.render(<StrictMode><App controller={controller} local={local} privacy={privacy} target={target} records={records} clock={() => NOW} /></StrictMode>));
+  return {
+    controller, records, el: host,
+    changePage: (rev: string) => act(() => revCb({ tabId: 7, revision: rev })),
+  };
+}
+
+const text = (el: HTMLElement) => el.textContent ?? '';
+const button = (el: HTMLElement, name: string): HTMLButtonElement => {
+  const b = [...el.querySelectorAll('button')].find((x) => x.textContent?.trim() === name);
+  if (!b) throw new Error(`no button ${name}; have: ${[...el.querySelectorAll('button')].map((x) => x.textContent).join(' | ')}`);
+  return b;
+};
+const click = async (b: HTMLElement) => { await act(async () => { b.click(); }); };
+const flush = async () => { for (let i = 0; i < 5; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
+function fill(el: HTMLElement, label: string, value: string): void {
+  const l = [...el.querySelectorAll('label')].find((x) => x.textContent === label);
+  const input = l && document.getElementById(l.htmlFor) as HTMLInputElement | null;
+  if (!input) throw new Error(`no input ${label}`);
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  if (!setter) throw new Error('no value setter');
+  act(() => { setter.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
+}
+/** Click "Check this page" and wait until the real async pipeline (guard, compile digests) settles. */
+async function checkPage(el: HTMLElement, c: PanelController): Promise<void> {
+  await click(button(el, 'Check this page'));
+  await vi.waitFor(async () => { await flush(); expect(['ready', 'stale', 'error', 'interrupted']).toContain(c.state.phase); });
+  await flush();
+}
+async function confirmIntent(el: HTMLElement): Promise<void> {
+  fill(el, 'Most you want to pay in total (US dollars, optional)', '0.00');
+  fill(el, 'Check charges up to (UTC)', '2027-12-01T00:00');
+  await click(button(el, 'Review requirements'));
+  await click(button(el, 'Confirm requirements'));
+}
+
+describe('panel App (real extract + engine + guarded adapter; fake capture)', () => {
+  it('provenance shows Rules only when on-device AI is unavailable; the guard refusal is logged; never the device label', async () => {
+    const { el, controller } = setup();
+    await flush();
+    expect(text(el)).toContain('On-device AI is not available in this browser. Square Deal will use rules only.');
+    expect(text(el)).toContain('Not run yet');
+    await checkPage(el, controller);
+    expect(text(el)).toContain('Read: Fictional checkout');
+    expect(text(el)).toContain('Rules only');
+    expect(text(el)).not.toContain('Gemini Nano on this device');
+    expect(text(el)).toContain('isn’t available on this device, so it was never started');
+    expect(text(el)).toContain('0 on-device AI runs');
+    expect(text(el)).toContain('1 run refused before the model started');
+  });
+
+  it('no engine output before a confirmed intent; a real engine decision after confirming', async () => {
+    const { el, controller } = setup();
+    await checkPage(el, controller);
+    const s = controller.state;
+    expect(s.phase).toBe('ready');
+    if (s.phase === 'ready') { expect(s.verify).toBeNull(); expect(s.total).toBeNull(); }
+    expect(text(el)).toContain('Check a page and confirm what you want to see the crash test.');
+    expect(el.querySelector('.sd-crash')).toBeNull();
+    expect(button(el, 'Save a record on this device').disabled).toBe(true);
+    await confirmIntent(el);
+    await flush();
+    expect(el.querySelector('.sd-crash')).not.toBeNull();
+    const after = controller.state;
+    expect(after.phase === 'ready' && after.verify?.state).toBe('VIOLATION_FOUND'); // $119.88 renewal vs $0 budget
+    expect(text(el)).toContain('Conflicts with what you asked for');
+  });
+
+  it('a page revision change marks the result STALE and disables saving', async () => {
+    const { el, controller, changePage } = setup();
+    await confirmIntent(el); // intent first, then check
+    await checkPage(el, controller);
+    expect(button(el, 'Save a record on this device').disabled).toBe(false);
+    changePage(REV2);
+    await flush();
+    expect(controller.state.phase).toBe('stale');
+    expect(text(el)).toContain('Page changed — check again');
+    expect(text(el)).toContain('The page changed since it was read');
+    expect(button(el, 'Save a record on this device').disabled).toBe(true);
+  });
+
+  it('answering the clarification question records user_report evidence (never merchant evidence)', async () => {
+    // Processing time stated, but not WHEN cancellation takes effect; with a cancellation request
+    // inside the trial (FutureLab, via the UI) the engine asks about it.
+    const { el, controller } = setup([...TRIAL, { id: 'proc', role: 'terms', text: 'Cancellation requests are processed within 72 hours.' }]);
+    await confirmIntent(el);
+    await checkPage(el, controller);
+    fill(el, 'Exact time (UTC)', '2026-12-02T12:00:00Z');
+    await click(button(el, 'Set time'));
+    await flush();
+    expect(controller.state.phase === 'ready' && controller.state.cancelAt).toBe('2026-12-02T12:00:00Z');
+    const group = el.querySelector('[role="group"][aria-label="If you have checked, which is it?"]');
+    const answer = group?.querySelector('button');
+    if (!answer) throw new Error('no clarification answer buttons');
+    const label = answer.textContent ?? '';
+    const before = controller.state.phase === 'ready' ? controller.state.evidence.length : -1;
+    await click(answer);
+    await vi.waitFor(async () => { await flush(); expect(controller.state.phase === 'ready' && controller.state.evidence.length).toBe(before + 1); });
+    const s = controller.state;
+    if (s.phase !== 'ready') throw new Error(s.phase);
+    expect(s.evidence.length).toBe(before + 1);
+    const ev = s.evidence.at(-1);
+    if (!ev) throw new Error('no evidence');
+    expect(ev.sourceKind).toBe('user_report');
+    expect(ev.captureMethod).toBe('user_report');
+    expect(ev.normalizedText).toBe(`You said: ${label}`);
+    expect(s.extraction.source).toBe('rules');
+  });
+
+  it('saving a record writes to the in-memory store and says it is not persistent', async () => {
+    const { el, records, controller } = setup();
+    await confirmIntent(el);
+    await checkPage(el, controller);
+    expect(text(el)).toContain('Records are kept in this panel’s memory only');
+    await click(button(el, 'Save a record on this device'));
+    await vi.waitFor(async () => { await flush(); expect(text(el)).toMatch(/Record saved|Not saved/); });
+    expect(records.persistence).toBe('ephemeral');
+    const ids = await records.listReceiptIds();
+    expect(ids).toHaveLength(1);
+    expect(text(el)).toContain('Record saved (1 in this session).');
+    const loaded = await records.loadReceipt(ids[0] ?? '');
+    expect(loaded.receipt.scope.merchantKey).toBe('store.example.test');
+  });
+});

@@ -99,7 +99,7 @@ export default tseslint.config(
   },
   {
     // Tests may assert presence with non-null assertions; production code may not.
-    files: ['**/test/**/*.ts', 'tests/**/*.ts'],
+    files: ['**/test/**/*.ts', '**/test/**/*.tsx', 'tests/**/*.ts'],
     rules: { '@typescript-eslint/no-non-null-assertion': 'off' },
   },
 );
