@@ -22,6 +22,7 @@
     "eval:real": "node scripts/eval-real-instructions.mjs"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.0",
     "@eslint/js": "10.0.1",
     "@playwright/test": "1.63.0",
     "@secretlint/secretlint-rule-preset-recommend": "13.1.0",
@@ -31,6 +32,7 @@
     "eslint": "10.14.0",
     "fast-check": "4.10.2",
     "globals": "17.14.0",
+    "jsdom": "31.0.0",
     "secretlint": "13.1.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.72.2",

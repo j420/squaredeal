@@ -12,7 +12,7 @@ const aiBrowserEsm = join(dirname(reqFb.resolve('@firebase/ai/package.json')), '
 export default defineConfig({
   test: {
     projects: [
-      { test: { name: 'unit', include: ['packages/*/test/**/*.test.ts', 'apps/*/test/**/*.test.ts'], exclude: ['**/*.browser-sdk.test.ts', '**/node_modules/**'], environment: 'node' } },
+      { test: { name: 'unit', include: ['packages/*/test/**/*.test.ts', 'packages/*/test/**/*.test.tsx', 'apps/*/test/**/*.test.ts', 'apps/*/test/**/*.test.tsx'], exclude: ['**/*.browser-sdk.test.ts', '**/node_modules/**'], environment: 'node' } },
       {
         // Resolve packages with the 'browser' export condition so @firebase/ai uses the same
         // build the extension bundles (the Node build has no Chrome adapter at all).

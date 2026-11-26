@@ -10,11 +10,19 @@
     "@sd/ai-local": "workspace:*",
     "@sd/domain": "workspace:*",
     "@sd/engine": "workspace:*",
+    "@sd/extract": "workspace:*",
+    "@sd/records": "workspace:*",
+    "@sd/ui": "workspace:*",
     "firebase": "13.4.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/chrome": "0.3.7",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
     "vite": "8.3.8"
   }
 }

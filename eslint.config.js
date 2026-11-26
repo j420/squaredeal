@@ -47,7 +47,7 @@ export default tseslint.config(
   },
   {
     // Pure packages: no IO, no DOM, no clock, no randomness.
-    files: ['packages/domain/src/**/*.ts', 'packages/engine/src/**/*.ts'],
+    files: ['packages/domain/src/**/*.ts', 'packages/engine/src/**/*.ts', 'packages/extract/src/**/*.ts'],
     rules: {
       'no-restricted-globals': ['error', ...NETWORK_BANS,
         { name: 'document', message: 'Engine/domain are pure (no DOM).' },
@@ -63,7 +63,7 @@ export default tseslint.config(
   },
   {
     // Private extension + local inference: no network.
-    files: ['apps/extension/src/**/*.ts', 'packages/ai-local/src/**/*.ts'],
+    files: ['apps/extension/src/**/*.ts', 'apps/extension/src/**/*.tsx', 'packages/ai-local/src/**/*.ts', 'packages/ui/src/**/*.ts', 'packages/ui/src/**/*.tsx', 'packages/records/src/**/*.ts'],
     rules: {
       'no-restricted-globals': ['error', ...NETWORK_BANS],
       'no-restricted-properties': ['error', ...NETWORK_PROPS],
