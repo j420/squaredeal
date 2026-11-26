@@ -139,6 +139,8 @@ function unreadableAt(el: Element): boolean {
   }
   // Images painted by CSS (round-4): background, mask, border image, list bullet image.
   const cs = style(el);
+  // The element itself replaced by generated content (`content: url(…)` / a string) (round 5).
+  if (cs.content && cs.content !== 'normal' && cs.content !== 'none') return true;
   for (const v of [cs.backgroundImage, cs.maskImage, cs.getPropertyValue('-webkit-mask-image'), cs.borderImageSource, cs.listStyleImage]) {
     if (v && v !== 'none' && v !== 'initial') return true;
   }

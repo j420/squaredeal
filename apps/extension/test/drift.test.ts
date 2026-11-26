@@ -178,5 +178,22 @@ describe('driftView (F16/F34 narrow)', () => {
     expect(clausePeriod('7-day free trial, then $119.88/year')).toBe('year');
     expect(clausePeriod('$0.00 today')).toBeNull();
   });
+  // Round-5 hardening: split / multiplied charges are never read as the saved period.
+  it.each([
+    '$119.88 per year, charged each season', '$119.88 annually in January and July', '$119.88 per year ×2', '$119.88 per year per seat',
+    '$119.88 charged per term', '$119.88 per semester', '$119.88 x2', '$119.88 in two payments', '$119.88 in four instalments', '$119.88 payable in 12 instalments',
+  ])('clausePeriod("%s") is mixed (never consistent)', (t) => {
+    expect(clausePeriod(t)).toBe('mixed');
+  });
+  it.each([
+    ['$119.88 for a year', 'year'], ['$119.88 once a year', 'year'], ['7-day free trial, then $119.88/year', 'year'], ['$119.88 per annum', 'year'],
+    ['$119.88\u00A0per\u00A0year', 'year'], ['$119.88 per\u200Byear', 'year'], ['$119.88 every\u200D year', 'year'],
+  ])('clausePeriod("%s") stays %s', (t, u) => {
+    expect(clausePeriod(t)).toBe(u);
+  });
+  it('a split charge next to the saved renewal amount is never consistent in the drift view', () => {
+    const v = driftView(input({ capture: cap([{ text: 'Your Plus monthly plan renews: you will be charged $14.99 per month, in two payments.' }]) }));
+    expect(v.verdict).toBe('unresolved');
+  });
 });
 

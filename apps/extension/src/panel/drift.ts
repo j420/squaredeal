@@ -136,6 +136,15 @@ const MONEY_CUE = /\$|\busd\b|\bdollars?\b|\bprice\b|\bcharge[sd]?\b|\bcost\b|\b
 const PERIOD_EXACT = /(?<![\p{L}\p{N}\-‐-―])(?:(?:per|every|each|a|an)\s+(day|week|month|year)|(daily|weekly|monthly|yearly|annually|annual)|(per\s+annum))(?![\p{L}\p{N}\-‐-―])|\/\s?(day|wk|week|mo|month|yr|year)(?![\p{L}\p{N}])/giu;
 const MULTIPLIER_BEFORE = /(?:\btwice|\bthrice|\btimes|\b\d+\s*x|\bx|\bevery\s+other|\bbi|\bsemi|(?<![$.,\d])\b\d+|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve))\s*[-‐-―]?\s*$/i;
 const CADENCE_LEFTOVER = /(?:\b|[-‐-―])(?:annual\w*|annum|year\w*|yr|month\w*|mo|week\w*|wk|daily|fortnight\w*|quarter\w*|bi[-‐-―]?(?:annual|ennial|month|week|year)\w*|semi[-‐-―]?(?:annual|month|week|year)\w*|twice|thrice|times|every\s+other|every\s+\d+|per\s+\d+)\b/i;
+/** Round-5 hardening: other ways a clause can split or multiply a charge — any match → 'mixed'. */
+const NUM_OR_WORD = '(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|each|every|per)';
+const SPLIT_CHARGE = new RegExp([
+  `\\b${NUM_OR_WORD}\\s+(?:seasons?|terms?|semesters?|instal{1,2}ments?|payments?)\\b`,
+  '[×x]\\s*\\d', '\\d\\s*[×x]\\b',
+  '\\bper\\s+(?:seat|user|device|person|profile|licen[cs]e|member|account)s?\\b',
+  `\\bin\\s+${NUM_OR_WORD}\\s+(?:\\w+\\s+)?(?:payments?|instal{1,2}ments?)\\b`,
+].join('|'), 'i');
+const MONTH_NAME = /\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\b/gi;
 const unitOf = (w: string): 'day' | 'week' | 'month' | 'year' => {
   const x = w.toLowerCase().replace(/\s+/g, ' ');
   if (x === 'day' || x === 'daily') return 'day';
@@ -144,7 +153,10 @@ const unitOf = (w: string): 'day' | 'week' | 'month' | 'year' => {
   return 'year';
 };
 export function clausePeriod(clause: string): 'week' | 'month' | 'year' | 'mixed' | null {
-  const text = clause.normalize('NFKC');
+  const text = normalizeText(normalizeText(clause.normalize('NFKC')).replace(/\p{Cf}/gu, ''));
+  if (SPLIT_CHARGE.test(text)) return 'mixed';
+  // Two or more DIFFERENT month names ("in January and July"); a date repeated ("3 Dec 2026 … 3 Dec 2027") is one.
+  if (new Set((text.match(MONTH_NAME) ?? []).map((m) => m.toLowerCase().slice(0, 3))).size >= 2) return 'mixed';
   const units = new Set<string>();
   let rest = '';
   let last = 0;

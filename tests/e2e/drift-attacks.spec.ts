@@ -81,6 +81,11 @@ const muts: M[] = [
   { name: 'D1a "bi-annually" → never consistent', run: async (p) => { await replaceText(p, '$119.88 per year', '$119.88 bi-annually'); return replaceText(p, 'and every year after that', 'and bi-annually after that', 'Unless you cancel'); }, expect: /^(Change detected|Price change detected|Can’t tell)/ },
   { name: 'D1b "semi-annually" → never consistent', run: async (p) => { await replaceText(p, '$119.88 per year', '$119.88 semi-annually'); return replaceText(p, 'and every year after that', 'and semi-annually after that', 'Unless you cancel'); }, expect: /^(Change detected|Price change detected|Can’t tell)/ },
   { name: 'D1c "twice a year" → never consistent', run: async (p) => { await replaceText(p, '$119.88 per year', '$119.88 twice a year'); return replaceText(p, 'and every year after that', 'and twice a year after that', 'Unless you cancel'); }, expect: /^(Change detected|Price change detected|Can’t tell)/ },
+  // Round-5: split or multiplied charges in the binding paragraph are never read as the saved yearly period.
+  { name: 'R5a "charged each season" → never consistent', run: (p) => replaceText(p, 'and every year after that', 'and every year after that, charged each season', 'Unless you cancel'), expect: /^(Change detected|Price change detected|Can’t tell)/ },
+  { name: 'R5b "×2" → never consistent', run: (p) => replaceText(p, '$119.88 on', '$119.88 ×2 on', 'Unless you cancel'), expect: /^(Change detected|Price change detected|Can’t tell)/ },
+  { name: 'R5c "per seat" → never consistent', run: (p) => replaceText(p, '$119.88 on', '$119.88 per seat on', 'Unless you cancel'), expect: /^(Change detected|Price change detected|Can’t tell)/ },
+  { name: 'R5d "in four instalments" → never consistent', run: (p) => replaceText(p, '$119.88 on', '$119.88 in four instalments starting on', 'Unless you cancel'), expect: /^(Change detected|Price change detected|Can’t tell)/ },
   { name: 'N5 decimal comma $149,88 → unresolved', run: (p) => replaceText(p, '$119.88', '$149,88', 'Unless you cancel'), expect: UNRESOLVED },
 ];
 
