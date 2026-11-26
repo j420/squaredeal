@@ -143,28 +143,50 @@ class EncryptedRecordStore implements RecordStore {
     }
   }
 
-  private async readHead(id: string): Promise<{ raw: Envelope; head: HeadBody }> {
-    const raw = await this.db.get('heads', id) as Envelope | undefined;
-    if (!raw) throw new RecordsError('not_found', 'receipt not found');
+  private async decodeHead(id: string, raw: unknown): Promise<HeadBody> {
     const { body } = await this.decode('heads', id, raw, RECEIPT_DATA_VERSION);
     const h = body as HeadBody;
     if (!h || h.receiptId !== id || !Number.isInteger(h.seq) || typeof h.digest !== 'string' || typeof h.receiptDigest !== 'string' || !Array.isArray(h.evidenceDigests)) throw new RecordsError('integrity', 'head record malformed');
-    return { raw, head: h };
+    return h;
+  }
+
+  /**
+   * All raw records of one receipt from ONE read-only transaction, so a concurrent append (which
+   * writes event + head atomically) is seen either completely or not at all. Decryption happens
+   * afterwards: awaiting WebCrypto inside an IDB transaction would let it auto-commit.
+   */
+  private async snapshot(id: string): Promise<{ head: Envelope | undefined; receipt: unknown; events: Envelope[]; evidence: Envelope[] }> {
+    const tx = this.db.transaction(['heads', 'receipts', 'events', 'evidence'], 'readonly');
+    const [head, receipt, events, evidence] = await Promise.all([
+      tx.objectStore('heads').get(id) as Promise<Envelope | undefined>,
+      tx.objectStore('receipts').get(id),
+      tx.objectStore('events').index('rid').getAll(id) as Promise<Envelope[]>,
+      tx.objectStore('evidence').index('rid').getAll(id) as Promise<Envelope[]>,
+    ]);
+    await tx.done;
+    return { head, receipt, events, evidence };
   }
 
   /** Full verified load: head, receipt digest, contiguous hash chain, evidence digests. */
   async loadReceipt(receiptId: string): Promise<LoadedReceipt> {
+    return (await this.loadVerified(receiptId)).loaded;
+  }
+
+  private async loadVerified(receiptId: string): Promise<{ loaded: LoadedReceipt; headRaw: Envelope; head: HeadBody }> {
     this.live();
     const id = ReceiptIdSchema.parse(receiptId);
-    const { head } = await this.readHead(id);
-    const rRaw = await this.db.get('receipts', id);
+    const snap = await this.snapshot(id);
+    if (!snap.head) throw new RecordsError('not_found', 'receipt not found');
+    const headRaw = snap.head;
+    const head = await this.decodeHead(id, headRaw);
+    const rRaw = snap.receipt;
     if (!rRaw) throw new RecordsError('integrity', 'receipt record missing for head');
     const r = await this.decode('receipts', id, rRaw, RECEIPT_DATA_VERSION);
     if (await sha256Hex(r.text) !== head.receiptDigest) throw new RecordsError('integrity', 'receipt record does not match head (substitution/rollback)');
     const receipt = checkReceipt(r.body);
     if (receipt.receiptId !== id) throw new RecordsError('integrity', 'receipt id mismatch');
 
-    const evRaws = await this.db.getAllFromIndex('events', 'rid', id) as Envelope[];
+    const evRaws = snap.events;
     const chain: { body: EventBody; digest: string }[] = [];
     for (const raw of evRaws) {
       const d = await this.decode('events', raw.id, raw, RECEIPT_DATA_VERSION);
@@ -182,7 +204,7 @@ class EncryptedRecordStore implements RecordStore {
     if (head.seq !== chain.length - 1 || head.digest !== prev) throw new RecordsError('integrity', 'hash chain does not reach head (truncation/rollback)');
     const events = chain.map((c) => checkEvent(c.body.event, this.mode));
 
-    const vRaws = await this.db.getAllFromIndex('evidence', 'rid', id) as Envelope[];
+    const vRaws = snap.evidence;
     const evidence: Evidence[] = [];
     const digests: string[] = [];
     for (const raw of vRaws) {
@@ -194,7 +216,7 @@ class EncryptedRecordStore implements RecordStore {
     }
     if (canonicalJson(digests.sort()) !== canonicalJson([...head.evidenceDigests].sort())) throw new RecordsError('integrity', 'evidence set does not match head');
     evidence.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    return { receipt, events, evidence };
+    return { loaded: { receipt, events, evidence }, headRaw, head };
   }
 
   appendEvent(input: ReceiptEvent): Promise<'appended' | 'duplicate'> {
@@ -208,9 +230,10 @@ class EncryptedRecordStore implements RecordStore {
     const e = checkEvent(input, this.mode);
     for (let attempt = 0; attempt < 8; attempt++) {
       if (attempt > 0) await new Promise((ok) => setTimeout(ok, 5 + Math.floor(Math.random() * 20 * attempt))); // jittered backoff vs other instances
-      const loaded = await this.loadReceipt(e.receiptId); // verify before extending the chain
+      // Verify a consistent snapshot, then compare-and-set against THAT head (no fork: the write
+      // transaction re-reads the head and aborts if any other writer moved it).
+      const { loaded, headRaw, head } = await this.loadVerified(e.receiptId);
       if (dedupe(loaded.events, e) === 'duplicate') return 'duplicate';
-      const { raw: headRaw, head } = await this.readHead(e.receiptId);
       const body: EventBody = { receiptId: e.receiptId, seq: head.seq + 1, prevDigest: head.digest, event: e };
       const text = this.payload(body);
       const newHead: HeadBody = { ...head, seq: body.seq, digest: await sha256Hex(text) };

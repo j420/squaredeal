@@ -194,6 +194,17 @@ replacement restores the original — withdrawing everything now means withdrawi
 cruised)`, `verify:release — test: OK` with the lead's records-harness wiring, real-Chromium restart spec 1/1 (proof file updated).
 Still open for the lead: the `records-browser` Playwright project (§2.3).
 
-## 12. Git
+## 12. Flake fix: torn read under concurrent appends (lead report, 26 Nov)
+
+Symptom: `review L-2 concurrent appends` failed once with `hash chain does not reach head`. Root cause (reproduced with a new stress test
+before fixing): `loadReceipt` read the head and the events in **separate** IndexedDB transactions; another instance's append (event + head,
+atomically) committing between the two reads produced a torn snapshot and a false integrity error. Writes were never at risk of forking:
+the append transaction re-reads the head and aborts unless it is unchanged (compare-and-set), and IndexedDB serialises overlapping
+read-write transactions. Fix: every verified load reads head, receipt, events and evidence in ONE read-only transaction, then decrypts;
+`appendEvent` compare-and-sets against the head of that same snapshot. Regression: `store.test.ts` stress test, 50 iterations of 3+3
+concurrent appends across two instances with 4 concurrent verified reads each, asserting 6 appended, 6 unique events, no integrity error
+(failed on the old code, passes now). `pnpm test:unit` run 5× consecutively: 509/509 each time.
+
+## 13. Git
 
 Commits on `claude/lane-records`, pushed after the owner approved the merge-and-push in this session.
