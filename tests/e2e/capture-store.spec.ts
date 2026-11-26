@@ -6,7 +6,7 @@
 import { test, expect } from '@playwright/test';
 import { existsSync } from 'node:fs';
 import { CaptureResultSchema } from '@sd/domain';
-import { launch, teardown, openFixture, capture, type Env } from '../fixtures/pages/_support/env.js';
+import { launch, teardown, openFixture, capture, SHOP, type Env } from '../fixtures/pages/_support/env.js';
 
 let e: Env;
 test.beforeAll(async () => {
@@ -47,3 +47,23 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 600, height: 900 
     expect(summary?.controlId).toBeUndefined();
   });
 }
+
+test('tab lookup ignores only the fragment: a page-rewritten hash still finds its tab, another query never matches, two candidates are refused', async () => {
+  for (const p of e.ctx.pages()) if (p.url().startsWith(SHOP)) await p.close();
+  const tabIdFor = (u: string) => e.harness.evaluate((x) => globalThis.__sdCaptureHarness.tabIdFor(x), u);
+  const a = await e.ctx.newPage(); await a.goto(`${SHOP}/structure.html?v=1`);
+  const b = await e.ctx.newPage(); await b.goto(`${SHOP}/structure.html?v=2`);
+  const asLoaded = a.url();
+  // The page rewrites its own fragment after load, as the store does.
+  await a.evaluate(() => { history.replaceState(null, '', '#s=moved'); });
+  await expect.poll(() => e.harness.evaluate(async () => (await chrome.tabs.query({})).some((t) => t.url?.endsWith('?v=1#s=moved')))).toBe(true);
+  const idA = await tabIdFor(asLoaded);
+  expect(await tabIdFor(`${SHOP}/structure.html?v=1#s=moved`)).toBe(idA);
+  const idB = await tabIdFor(b.url());
+  expect(idB).not.toBe(idA);
+  await expect(tabIdFor(`${SHOP}/structure.html?v=3`)).rejects.toThrow('found 0');
+  // Same document in two tabs (fragments differ): ambiguous, so refused rather than guessed.
+  const c = await e.ctx.newPage(); await c.goto(`${SHOP}/structure.html?v=1#other`);
+  await expect(tabIdFor(asLoaded)).rejects.toThrow('found 2');
+  for (const p of [a, b, c]) await p.close();
+});

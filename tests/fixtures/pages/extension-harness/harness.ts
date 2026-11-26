@@ -9,8 +9,21 @@ const orch = createCaptureOrchestrator((tabId, msg) => chrome.tabs.sendMessage(t
 const notices: RevisionNotice[] = [];
 orch.onRevisionChanged((n) => notices.push(n));
 
+/**
+ * The document a tab shows: the URL without its fragment. Pages may rewrite their own fragment
+ * with history.replaceState at any time (the fictional store keeps its state in `#s=…&t=…`), so the
+ * test's `page.url()` and Chrome's tab URL can differ only there. Origin, path and query must match
+ * exactly, and exactly one tab must match, so a different page or query is never picked.
+ */
+function withoutFragment(url: string): string {
+  const u = new URL(url);
+  u.hash = '';
+  return u.href;
+}
+
 async function tabIdFor(url: string): Promise<number> {
-  const tabs = (await chrome.tabs.query({})).filter((x) => x.url === url);
+  const want = withoutFragment(url);
+  const tabs = (await chrome.tabs.query({})).filter((x) => x.url !== undefined && withoutFragment(x.url) === want);
   if (tabs.length !== 1 || tabs[0]?.id === undefined) throw new Error(`expected exactly one tab for ${url}, found ${tabs.length}`);
   return tabs[0].id;
 }
