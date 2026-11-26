@@ -259,13 +259,34 @@ describe('engine properties', () => {
     };
     let ranged = 0;
     let overall = 0;
+    let multiGroup = 0;
+    let hypWithRefs = 0;
+    let current: Offer | null = null;
+    // Some hypothesis candidates carry a merchant quote (review of b7a9ba1): it must never be shown as the source.
+    const quoteHyp = (o: Offer, on: boolean): Offer => {
+      if (!on) return o;
+      const q = <T>(f: Fact<T>): Fact<T> => (f.kind === 'alternatives'
+        ? { ...f, candidates: f.candidates.map((c) => (c.source === 'hypothesis' ? { ...c, refs: ref(`hyp quote ${c.altId}`) } : c)) } : f);
+      return { ...o, cancellation: { ...o.cancellation, effectiveOn: q(o.cancellation.effectiveOn), inclusivity: q(o.cancellation.inclusivity) } };
+    };
     const check = (d: EngineDecision): void => {
       const u = d.uncertainty;
       if (!u) return;
       for (const g of u.groups) {
         const ws = d.worlds.filter((w) => w.planId === g.planId && key(w.interpretation) === key(g.cause));
         expect(g.outcomes.flatMap((o) => o.worldIds).sort()).toEqual(ws.map((w) => w.worldId).sort());
-        expect(Array.isArray(g.refs)).toBe(true);
+        // Refs are exactly the wording-sourced refs of the chosen readings; a hypothesis reading
+        // contributes none even when it carries a quote (computed independently of src/).
+        const want = new Set<string>();
+        for (const [field, altId] of Object.entries(g.cause)) {
+          const k = /^cancellation\.(effectiveOn|inclusivity)$/.exec(field)?.[1] as 'effectiveOn' | 'inclusivity' | undefined;
+          const f = k && current ? current.cancellation[k] : undefined;
+          if (!f || f.kind !== 'alternatives') continue;
+          const c = f.candidates.find((x) => x.altId === altId);
+          if (c?.source === 'hypothesis' && c.refs.length > 0) hypWithRefs++;
+          if (c?.source === 'wording') for (const r of c.refs) want.add(r.quote);
+        }
+        expect((g.refs ?? []).map((r) => r.quote).sort()).toEqual([...want].sort());
         if (g.range === null) continue;
         ranged++;
         // A range is shown only for a complete bounded group: no null total, and min/max are its own.
@@ -279,16 +300,19 @@ describe('engine properties', () => {
         const minOf = rs.reduce((a, r) => (a === null || minorOf(r.min) < a ? minorOf(r.min) : a), null as bigint | null);
         expect(minorOf(u.overallRange.max)).toBe(maxOf);
         expect(minorOf(u.overallRange.min)).toBe(minOf);
-        // Never a sum of maxima: with ≥2 groups each positive, the sum would exceed the max.
-        if (rs.filter((r) => minorOf(r.max) > 0n).length >= 2) expect(minorOf(u.overallRange.max) < rs.reduce((a, r) => a + minorOf(r.max), 0n)).toBe(true);
+        if (rs.length >= 2) multiGroup++;
       }
     };
     // Evidenced UTC zone so calendar readings do not block every range (FR-2): otherwise the property is vacuous.
-    const utcCase = caseArb.map((c) => ({ ...c, offer: { ...c.offer, scope: scopeOf('UTC') } }));
-    fc.assert(fc.property(utcCase, ({ offer, intent, cancel }) => { check(verify(offer, intent, cancel)); }), runs(800));
-    fc.assert(fc.property(caseArb, ({ offer, intent }) => { check(planExits({ offer, intent, now: NOW, searchOptions: true, clarify: false })); }), runs(150));
+    const utcCase = fc.tuple(caseArb, fc.boolean()).map(([c, h]) => ({ ...c, offer: quoteHyp({ ...c.offer, scope: scopeOf('UTC') }, h) }));
+    fc.assert(fc.property(utcCase, ({ offer, intent, cancel }) => { current = offer; check(verify(offer, intent, cancel)); }), runs(800));
+    const anyCase = fc.tuple(caseArb, fc.boolean()).map(([c, h]) => ({ ...c, offer: quoteHyp(c.offer, h) }));
+    fc.assert(fc.property(anyCase, ({ offer, intent }) => { current = offer; check(planExits({ offer, intent, now: NOW, searchOptions: true, clarify: false })); }), runs(150));
     expect(ranged).toBeGreaterThan(0);
     expect(overall).toBeGreaterThan(0);
+    // Non-vacuous: the max-not-sum check ran on multi-group ranges, and quoted hypotheses were exercised.
+    expect(multiGroup).toBeGreaterThan(0);
+    expect(hypWithRefs).toBeGreaterThan(0);
   }, 600_000);
 
   it('Z1: an offer using calendar durations without an evidenced zone is never SUPPORTED (verify and plan query)', () => {

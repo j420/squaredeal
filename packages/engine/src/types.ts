@@ -120,9 +120,10 @@ export type UncertaintyGroup = {
   outcomes: UncertaintyOutcome[];
   range: { min: Money; max: Money } | null;
   /**
-   * F05 source refs: the evidence refs of the interpretation alternatives this group's cause
-   * selects (deduplicated, sorted by evidence id then quote). Empty when no chosen reading is
-   * evidenced (hypothesis alternatives, the unlisted remainder, engine calendar readings).
+   * F05 source refs: the evidence refs of the wording-sourced interpretation alternatives this
+   * group's cause selects (deduplicated, sorted by JSON key [evidenceId, quote, start, end]). Empty
+   * when no chosen reading is wording-evidenced (hypothesis alternatives, even if they carry a
+   * quote; the unlisted remainder; engine calendar readings).
    * Optional so callers constructing groups need not supply it; the engine always sets it.
    */
   refs?: EvidenceRef[];

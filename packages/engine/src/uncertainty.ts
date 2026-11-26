@@ -48,9 +48,11 @@ function rangeOf(totals: (Money | null)[]): { min: Money; max: Money } | null {
 }
 
 /**
- * Evidence refs of the alternatives a cause selects (F05 "with source"). Only alternatives facts
- * carry per-reading refs; engine readings (zone, DST, month-end, overlap) and the unlisted
- * remainder have none. Deduplicated and sorted so output is independent of evidence order.
+ * Evidence refs of the wording-sourced alternatives a cause selects (F05 "with source"). Only
+ * wording alternatives count: a hypothesis reading is not merchant evidence even if it carries a
+ * quote, and engine readings (zone, DST, month-end, overlap) and the unlisted remainder have none.
+ * Deduplicated and sorted by JSON key [evidenceId, quote, start, end], so output is independent of
+ * evidence order.
  */
 export function causeRefs(cause: WorldChoices, offer: Offer): EvidenceRef[] {
   const facts = new Map(fieldDescriptors(offer).map((d) => [d.id, d.fact]));
@@ -59,6 +61,7 @@ export function causeRefs(cause: WorldChoices, offer: Offer): EvidenceRef[] {
     const f = facts.get(field);
     if (!f || f.kind !== 'alternatives') continue;
     const c = f.candidates.find((x) => x.altId === altId);
+    if (c?.source !== 'wording') continue;
     for (const r of c?.refs ?? []) seen.set(JSON.stringify([r.evidenceId, r.quote, r.start ?? null, r.end ?? null]), r);
   }
   return [...seen.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, r]) => r);

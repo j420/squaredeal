@@ -29,6 +29,17 @@ describe('F05 uncertainty groups carry their own source refs', () => {
     const byReading = Object.fromEntries((d.uncertainty?.groups ?? []).map((x) => [x.cause['cancellation.effectiveOn'] ?? '-', x.refs]));
     expect(byReading.completion).toEqual([ref('wording completion')]);
     expect(byReading.request).toEqual([]);
+    // A hypothesis candidate that carries a merchant quote is still not a source (review of b7a9ba1).
+    const quoted = evaluate({
+      offer: caseBOffer({ effectiveOn: { kind: 'alternatives', exhaustive: true, candidates: [
+        { altId: 'completion', value: 'completion', source: 'wording', refs: [ref('wording completion')] },
+        { altId: 'request', value: 'request', source: 'hypothesis', refs: [ref('cancel before your trial ends')] },
+      ] } }),
+      intent: caseBIntent(), now: B_NOW, plans: [caseBPlan()],
+    });
+    const q = (quoted.uncertainty?.groups ?? []).find((x) => x.cause['cancellation.effectiveOn'] === 'request');
+    expect(q?.interpretationEvidenced).toBe(false);
+    expect(q?.refs).toEqual([]);
     const honest = evaluate({ offer: caseBOffer({ effectiveOn: obs('request') }), intent: caseBIntent(), now: B_NOW, plans: [caseBPlan()] });
     expect(honest.uncertainty?.groups.map((x) => x.refs)).toEqual([[]]);
   });
