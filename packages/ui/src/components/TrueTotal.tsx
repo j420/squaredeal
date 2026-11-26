@@ -5,9 +5,28 @@ import type { TrueTotal as TrueTotalData } from '@sd/engine';
 import { trueTotalView } from '../view-model.js';
 import { Notice } from './primitives.js';
 
-export function TrueTotal({ total, offer }: { total: TrueTotalData; offer?: Offer | undefined }): ReactNode {
+export type TrueTotalProps = {
+  total: TrueTotalData;
+  offer?: Offer | undefined;
+  /** The page changed since this total was computed: figures are withheld. */
+  stale?: boolean | undefined;
+  /** The check could not run: figures are withheld. */
+  unavailable?: boolean | undefined;
+};
+
+export function TrueTotal({ total, offer, stale, unavailable }: TrueTotalProps): ReactNode {
   const v = trueTotalView(total, offer);
   const id = useId();
+  if (stale || unavailable) {
+    return (
+      <section className="sd-card sd-total" aria-labelledby={`${id}-t`}>
+        <h3 className="sd-card__title" id={`${id}-t`}>True total</h3>
+        <div role="status" aria-live="polite">
+          <Notice tone={stale ? 'stale' : 'warning'}>{stale ? 'The page changed since this total was worked out. Check the page again to see it.' : 'We couldn’t check this page right now, so no total is shown.'}</Notice>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="sd-card sd-total" aria-labelledby={`${id}-t`}>
       <h3 className="sd-card__title" id={`${id}-t`}>True total</h3>

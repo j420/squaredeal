@@ -18,7 +18,8 @@ const { AxeBuilder } = reqRoot('@axe-core/playwright');
     await page.addInitScript(() => { document.addEventListener('securitypolicyviolation', (e) => console.error('CSP violation', e.violatedDirective, e.blockedURI)); });
     await page.goto(`http://127.0.0.1:8765/index.html?case=${kase}&theme=${theme}`);
     await page.waitForSelector('.sd-flow');
-    // open all details so the screenshot shows everything
+    // open every <details> so axe and the screenshot cover hidden content too
+    await page.evaluate(() => { for (const d of document.querySelectorAll('details')) d.open = true; });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     const axe = await new AxeBuilder({ page }).analyze();
     const serious = axe.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => `${v.id} (${v.nodes.length})`);

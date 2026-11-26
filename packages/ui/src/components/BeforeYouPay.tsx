@@ -15,21 +15,22 @@ export type BeforeYouPayProps = {
   decision?: EngineDecision | null | undefined;
   exitPlan?: EngineDecision | null | undefined;
   stale?: boolean | undefined;
+  unavailable?: boolean | undefined;
   registry?: ReadonlyMap<string, Evidence> | undefined;
   currentRevision?: string | null | undefined;
   onShowOnPage?: ((ref: EvidenceRef) => void) | undefined;
 };
 
 export function BeforeYouPay(p: BeforeYouPayProps): ReactNode {
-  const v = beforeYouPayView({ total: p.total, offer: p.offer, decision: p.decision ?? null, exitPlan: p.exitPlan ?? null, stale: p.stale === true });
+  const v = beforeYouPayView({ total: p.total, offer: p.offer, decision: p.decision ?? null, exitPlan: p.exitPlan ?? null, stale: p.stale === true, unavailable: p.unavailable === true });
   const id = useId();
   const quotes = plainLanguageView(p.offer, p.total.optionId).flatMap((i) => i.quotes.map((q) => ({ ...q, fieldLabel: i.topic.toLowerCase() })));
   return (
     <section className="sd-card sd-before" aria-labelledby={`${id}-t`}>
       <h3 className="sd-card__title" id={`${id}-t`}>Before you pay</h3>
-      <div role="status" aria-live="polite">{v.staleText ? <Notice tone="stale">{v.staleText}</Notice> : null}</div>
-      <ol className="sd-statements">{v.statements.map((s) => <li key={s}>{s}</li>)}</ol>
-      <p className="sd-cost" aria-live="polite"><strong>Total:</strong> {v.cost}</p>
+      <div role="status" aria-live="polite">{v.staleText ? <Notice tone={v.stale ? 'stale' : 'warning'}>{v.staleText}</Notice> : null}</div>
+      {v.statements.length > 0 ? <ol className="sd-statements">{v.statements.map((s) => <li key={s}>{s}</li>)}</ol> : null}
+      {v.cost ? <p className="sd-cost" aria-live="polite"><strong>Total:</strong> {v.cost}</p> : null}
       {v.unknowns.length > 0 ? <p className="sd-unknowns"><strong>Unknown:</strong> {v.unknowns.join('; ')}.</p> : null}
       <details className="sd-details">
         <summary>See the page text behind this</summary>

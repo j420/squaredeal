@@ -71,7 +71,8 @@ describe('hero crash test (F01/F04/F05) — ambiguous trial B', () => {
     const v = dv(ambiguousB());
     expect(v.latestRequest?.at).toBe('2026-11-30T11:59:59Z');
     expect(v.latestRequest?.firstFailingAfter).toBe('2026-11-30T12:00:00Z');
-    expect(v.latestRequest?.text).toBe('Request cancellation before 30 Nov 2026, 12:00 UTC and the modeled total is at most $0.00 in every modeled case.');
+    expect(v.latestRequest?.from).toBe('2026-11-26T00:00:00Z');
+    expect(v.latestRequest?.text).toBe('Request cancellation any time from 26 Nov 2026, 00:00 UTC up to 30 Nov 2026, 11:59:59 UTC and the modeled total is at most $0.00 in every modeled case. From 30 Nov 2026, 12:00 UTC it no longer works in every modeled case.');
     expect(v.chips.map((c) => c.text).join(' ')).toContain('more than one reading of when cancelling takes effect');
     expect(v.chips.map((c) => c.text).join(' ')).toContain('0 to 72 h');
   });
@@ -93,7 +94,8 @@ describe('hero crash test (F01/F04/F05) — ambiguous trial B', () => {
 
   it('strict vs inclusive vs unknown cutoff wording follows the engine breakpoint side', () => {
     expect(dv(inclusiveB()).conditional[0]).toContain('processing takes longer than 24 h');
-    expect(dv(inclusiveB()).latestRequest?.text).toContain('before 30 Nov 2026, 12:00:01 UTC');
+    expect(dv(inclusiveB()).latestRequest?.text).toContain('up to 30 Nov 2026, 12:00 UTC');
+    expect(dv(inclusiveB()).latestRequest?.text).toContain('From 30 Nov 2026, 12:00:01 UTC it no longer works');
     const u = dv(inclusivityUnknownB());
     expect(u.groups[0]?.lines.map((l) => l.sentence)).toContain('If cancelling only counts once the merchant has processed it and processing takes exactly 24 h: modeled total unknown — it depends on whether cancelling exactly at the deadline counts.');
     expect(u.groups[0]?.range).toBeNull();
@@ -165,7 +167,7 @@ describe('exit plan C (F07/F09)', () => {
     expect(v.state).toBe('SUPPORTED_IN_MODEL');
     expect(v.plan?.text).toBe('Buy the option shown and request cancellation right after buying (1 Dec 2026, 00:00 UTC).');
     expect(v.ties.map((t) => t.text)).toContain('Buy the option shown and request cancellation at 4 Dec 2026, 23:59:59 UTC.');
-    expect(v.latest?.text).toBe('Request cancellation before 5 Dec 2026, 00:00 UTC and the modeled total is at most $0.00 in every modeled case.');
+    expect(v.latest?.text).toBe('Request cancellation any time from 1 Dec 2026, 00:00 UTC up to 4 Dec 2026, 23:59:59 UTC and the modeled total is at most $0.00 in every modeled case. From 5 Dec 2026, 00:00 UTC it no longer works in every modeled case.');
   });
 
   it('infeasible (access ends on request): reason given, budget never suggested to change', () => {
@@ -173,7 +175,9 @@ describe('exit plan C (F07/F09)', () => {
     const v = exitPlanView(c.exitPlan ?? c.decision, c.offer);
     expect(v.state).toBe('NO_SUPPORTED_PLAN');
     expect(v.plan).toBeNull();
-    expect(v.reasons[0]).toBe('Every plan we checked conflicts with your budget, your renewal preference and the date you need access until.');
+    // Never a union of constraints across different plans (review item 11).
+    expect(v.reasons[0]).toBe('Each plan we checked conflicts with at least one of your requirements in some modeled case. The table shows which.');
+    expect(v.candidates.find((c) => c.text.includes('right after buying'))?.result).toBe('Conflicts with the date you need access until');
     expect(JSON.stringify(v)).not.toMatch(/raise|increase|higher budget|more budget|spend more/i);
   });
 

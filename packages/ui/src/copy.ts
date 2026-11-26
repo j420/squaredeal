@@ -44,8 +44,22 @@ export const FIELD_LABELS: Readonly<Record<string, string>> = {
   optional: 'whether the add-on can be removed',
 };
 
+/** Engine pseudo-fields that are not page terms (calendar, zone, overlap, add-on billing). */
+const PSEUDO_FIELD_LABELS: Readonly<Record<string, string>> = {
+  'scope.zone': 'the time zone of the dates',
+  'calendar.dst': 'how daylight-saving changes affect the dates',
+  'calendar.month_end': 'how month-end dates are counted',
+};
+
 /** Field id → plain label, qualified by the option/add-on label when the offer has more than one. */
 export function fieldLabel(field: string, offer?: Offer): string {
+  const pseudo = PSEUDO_FIELD_LABELS[field];
+  if (pseudo) return pseudo;
+  if (field.startsWith('calendar.')) return 'how calendar dates are counted';
+  if (field.startsWith('cap:')) return 'our check was limited in size';
+  if (field.startsWith('unsupported:')) return 'a term we can’t model yet';
+  if (field.endsWith('.first')) return `whether ${field.includes('.fixedCharges.') ? 'the first follow-on charge' : 'the first renewal charge'} is the same as today’s charge`;
+  if (field.endsWith('.appliesTo')) return 'whether the add-on is charged on a $0 first payment';
   const dot = field.lastIndexOf('.');
   const kind = dot < 0 ? field : field.slice(dot + 1);
   const base = FIELD_LABELS[kind] ?? 'a term on the page';
