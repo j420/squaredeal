@@ -1,14 +1,18 @@
 /** View-model tests over REAL engine outputs (see cases.ts). */
 import { describe, expect, it } from 'vitest';
-import type { DecisionState, Offer } from '@sd/domain';
+import { calendarDays, type DecisionState, type Evidence, type Offer } from '@sd/domain';
+import { evaluate, reconcileExpectations } from '@sd/engine';
 import {
-  STATE_COPY, beforeYouPayView, clarificationView, decisionView, exitPlanView, fmtMoney, fmtSeconds, localLaneView, packLaneView,
-  plainLanguageView, privacyMeterView, trueTotalView,
+  STATE_COPY, beforeYouPayView, clarificationView, decisionView, exitPlanView, expectationsView, fmtMoney, fmtSeconds, futureTotalsView,
+  localLaneView, packLaneView, plainLanguageView, privacyMeterView, trueTotalView,
 } from '../src/index.js';
 import {
-  ALL_CASES, ambiguousB, bannedIn, completionB, exitC, exitCInfeasible, exitCUnresolved, honestB, inclusiveB, inclusivityUnknownB,
-  mealKitA, missingPriceB, obs, staleB, unavailableB, unknownPriceA,
+  ALL_CASES, B_NOW, ambiguousB, bannedIn, caseBIntent, caseBOffer, caseBPlan, completionB, exitC, exitCInfeasible, exitCUnresolved, honestB,
+  inclusiveB, inclusivityUnknownB, mealKitA, missingPriceB, obs, registryFor, staleB, unavailableB, unknownPriceA,
 } from './cases.js';
+import {
+  alts, intent as fxIntent, obs as fxObs, offer as fxOffer, option as fxOption, unk, usd as fxUsd,
+} from '../../engine/test/fixtures.js';
 
 const dv = (c: ReturnType<typeof ambiguousB>) => decisionView({ decision: c.decision, offer: c.offer, intent: c.intent, exitPlan: c.exitPlan });
 
@@ -307,5 +311,143 @@ describe('format', () => {
     expect(fmtSeconds('259200')).toBe('72 h');
     expect(fmtSeconds('90061')).toBe('25 h 1 min 1 s');
     expect(fmtSeconds('0')).toBe('0 s');
+  });
+});
+
+// ── WP3: F04 nonmonotone, F06/F15 user report, F15 neutral expectations, F02 totals ─────────
+
+describe('F04 non-monotone outcome (view-model breakpoint path)', () => {
+  it('a fee that makes the budget verdict flip more than once yields the "no single turning point" sentence, never a turning point', () => {
+    const now = '2026-11-26T00:00:00Z';
+    const o = fxOffer({
+      options: [fxOption('daily', {
+        recurring: fxObs({ amount: fxUsd(1000), period: calendarDays(1), first: { kind: 'after_purchase', offset: calendarDays(1) } }),
+        minimumTermPeriods: fxObs(2), exitFee: fxObs({ kind: 'fixed' as const, amount: fxUsd(1500) }),
+      })],
+      cancellation: {
+        effectiveOn: fxObs<'request' | 'completion'>('completion'), processing: fxObs({ maxSec: '259200', maxClosed: true }),
+        cutoff: fxObs({ kind: 'after_purchase', offset: calendarDays(1) }), inclusivity: fxObs<'before' | 'at_or_before'>('before'),
+        accessEnd: fxObs<'on_request' | 'on_completion' | 'at_period_end'>('at_period_end'),
+      },
+    });
+    const i = fxIntent({ recurrencePolicy: 'recurring_ok', maxTotal: fxUsd(2200) });
+    const d = evaluate({ offer: o, intent: i, now, plans: [{ optionId: 'daily', addOnIds: [], purchaseAt: now, cancelRequestAt: '2026-11-26T12:00:00Z' }] });
+    expect(d.nonMonotone.length).toBeGreaterThan(0); // precondition: the real engine reports it
+    const v = decisionView({ decision: d, offer: o, intent: i });
+    expect(v.breakpoint).toBe('The outcome changes more than once as processing time grows, so no single turning point is claimed.');
+    // The single-threshold claim ("Turning point: …" / "Turning point (if …)") never appears.
+    expect(JSON.stringify(v)).not.toMatch(/Turning point[ :(]/);
+    expect(JSON.stringify(v)).not.toMatch(/global minimum|earliest possible|lowest possible/i);
+    expect(bannedIn([v.headline, v.breakpoint ?? '', ...v.conditional, ...v.conflicts].join(' '))).toEqual([]);
+    // Grammar: every line reads "If <condition>: …", never a dangling "If for some …".
+    const lines = v.groups.flatMap((g) => g.lines.map((l) => l.sentence));
+    expect(lines).toContain('If processing takes certain modeled times (such as 35 h 59 min 59 s): modeled total $25.00, including a renewal charge.');
+    for (const l of lines) expect(l).not.toMatch(/^If (for|in) /);
+    // No reading here, so no source is claimed for the group.
+    expect(v.groups.every((g) => g.quotes.length === 0)).toBe(true);
+  });
+});
+
+describe('F05 group sources', () => {
+  it('ambiguous B: each reading carries its own quote from the engine refs, never the other reading’s', () => {
+    const c = ambiguousB();
+    const v = dv(c);
+    const byCause = new Map(v.groups.map((g) => [g.cause, g.quotes.map((q) => q.quote)]));
+    expect(byCause.get('If cancelling counts when you request it')).toEqual(['wording request']);
+    expect(byCause.get('If cancelling only counts once the merchant has processed it')).toEqual(['wording completion']);
+    for (const g of v.groups) {
+      expect(g.quotes.every((q) => q.field === 'cancellation.effectiveOn' && q.fieldLabel === 'when cancelling takes effect')).toBe(true);
+      // Exactly the refs the engine attached to this group.
+      // (group keys are `${planId}|cancellation.effectiveOn=<altId>`)
+      const src = c.decision.uncertainty?.groups.find((x) => g.key === `${x.planId}|cancellation.effectiveOn=${x.cause['cancellation.effectiveOn'] ?? ''}`);
+      expect(src).toBeDefined();
+      expect(g.quotes.map(({ evidenceId, quote }) => ({ evidenceId, quote }))).toEqual((src?.refs ?? []).map(({ evidenceId, quote }) => ({ evidenceId, quote })));
+    }
+  });
+  it('a hypothesis reading (no page wording) has no quote and claims no source', () => {
+    const offer = caseBOffer({ effectiveOn: alts<'request' | 'completion'>([['request', 'request', 'wording'], ['completion', 'completion', 'hypothesis']]) });
+    const intent = caseBIntent();
+    const d = evaluate({ offer, intent, now: B_NOW, plans: [caseBPlan()] });
+    const v = decisionView({ decision: d, offer, intent });
+    const hyp = v.groups.find((g) => g.cause === 'If cancelling only counts once the merchant has processed it');
+    const worded = v.groups.find((g) => g.cause === 'If cancelling counts when you request it');
+    expect(hyp?.quotes).toEqual([]);
+    expect(worded?.quotes.map((q) => q.quote)).toEqual(['wording request']);
+  });
+});
+
+/** Same real engine decision; the registry says the cited evidence is the user's own note. */
+function userReportRegistry(c: ReturnType<typeof honestB>): Map<string, Evidence> {
+  const reg = registryFor(c.offer);
+  for (const [k, e] of reg) reg.set(k, { ...e, sourceKind: 'user_report', captureMethod: 'user_report' });
+  return reg;
+}
+
+describe('F06/F15 result resting on the user’s own note', () => {
+  it('honest trial with user-reported evidence: chip shown, no plain "Matches" wording, engine state unchanged', () => {
+    const c = honestB();
+    const plain = decisionView({ decision: c.decision, offer: c.offer, intent: c.intent, registry: registryFor(c.offer) });
+    expect(plain.basedOnUserReport).toBe(false);
+    expect(plain.pill.word).toBe('Matches');
+    const v = decisionView({ decision: c.decision, offer: c.offer, intent: c.intent, registry: userReportRegistry(c) });
+    expect(v.state).toBe('SUPPORTED_IN_MODEL');
+    expect(c.decision.state).toBe('SUPPORTED_IN_MODEL');
+    expect(v.basedOnUserReport).toBe(true);
+    expect(v.chips.map((x) => x.text)).toContain('Based on your note, not the merchant’s page');
+    expect(v.pill.word).toBe('Matches what you told us');
+    expect(v.headline).toBe('Matches what you told us — within what we could check');
+    expect(v.headline).not.toMatch(/what you asked for/);
+  });
+  it('a non-matching state keeps its own word but still shows the chip; stale shows neither', () => {
+    const c = completionB();
+    const v = decisionView({ decision: c.decision, offer: c.offer, intent: c.intent, registry: userReportRegistry(c) });
+    expect(v.pill.word).toBe('Conflicts');
+    expect(v.chips[0]?.text).toBe('Based on your note, not the merchant’s page');
+    const s = staleB();
+    const sv = decisionView({ decision: s.decision, offer: s.offer, intent: s.intent, registry: userReportRegistry(s) });
+    expect(sv.basedOnUserReport).toBe(false);
+    expect(sv.chips).toEqual([]);
+  });
+});
+
+const INTENT_WORDS = /\b(misled|mislead\w*|hid|hidden|hide|trick\w*|deceptive|deceiv\w*|scam\w*)\b/i;
+
+describe('F15 expectation rows', () => {
+  it('renewal preference is "Unclear" when the recurrence is unknown', () => {
+    const offer = caseBOffer({ effectiveOn: obs('completion') }, { recurring: unk('renewal terms') });
+    const intent = caseBIntent();
+    const d = evaluate({ offer, intent, now: B_NOW, plans: [caseBPlan()] });
+    const rows = expectationsView(reconcileExpectations(d), intent, d.state);
+    const r = rows.find((x) => x.key === 'recurrence');
+    expect(r?.word).toBe('Unclear');
+    expect(r?.status).toBe('uncertain');
+    expect(r?.text).toBe('Whether your renewal preference holds depends on terms that are unclear or unresolved.');
+  });
+  it('never contains intent-attributing words in any real case (control: the pattern catches them)', () => {
+    expect(INTENT_WORDS.test('The merchant hid the fee')).toBe(true);
+    for (const f of ALL_CASES) {
+      const c = f();
+      const rows = expectationsView(reconcileExpectations(c.decision), c.intent, c.decision.state);
+      for (const r of rows) expect(`${r.requirement} ${r.word} ${r.text}`).not.toMatch(INTENT_WORDS);
+    }
+  });
+});
+
+describe('F02 future totals', () => {
+  it('explicit half-open UTC horizon, due now from the true total, exact modeled total at the chosen time', () => {
+    const c = honestB();
+    const t = futureTotalsView({ purchaseAt: B_NOW, horizonEnd: c.intent.horizonEnd, requestAt: '2026-12-02T12:00:00Z', result: c.decision, total: c.total, offer: c.offer });
+    expect(t.horizon).toBe('From 26 Nov 2026, 00:00 UTC up to 1 Dec 2027, 00:00 UTC (that moment not included). Times are UTC.');
+    expect(t.dueNow).toBe('$0.00');
+    expect(t.projectedLabel).toBe('Modeled total if you request cancellation at 2 Dec 2026, 12:00 UTC, up to 1 Dec 2027, 00:00 UTC');
+    expect(t.projected).toBe('$0.00');
+  });
+  it('missing renewal price: projected is unknown, never a number; no result → not checked', () => {
+    const c = missingPriceB();
+    const t = futureTotalsView({ purchaseAt: B_NOW, horizonEnd: c.intent.horizonEnd, requestAt: null, result: c.decision, total: c.total, offer: c.offer });
+    expect(t.projected).toMatch(/^unknown/);
+    expect(t.projected).not.toMatch(/\$/);
+    expect(futureTotalsView({ purchaseAt: B_NOW, horizonEnd: c.intent.horizonEnd, requestAt: null }).projected).toBe('not checked');
+    expect(futureTotalsView({ purchaseAt: B_NOW, horizonEnd: c.intent.horizonEnd, requestAt: null }).dueNow).toBeNull();
   });
 });

@@ -5,7 +5,7 @@
  */
 import {
   epochSec, instantFromEpochSec, isDeterminate, refsOf,
-  type ConstraintId, type DecisionState, type EvidenceRef, type Fact, type Instant, type Intent, type Money, type Offer,
+  type ConstraintId, type DecisionState, type Evidence, type EvidenceRef, type Fact, type Instant, type Intent, type Money, type Offer,
   type OfferOption, type Plan, type TimeRef,
 } from '@sd/domain';
 import {
@@ -120,6 +120,11 @@ export type OutcomeGroupView = {
   /** "$0.00 to $119.88" — only when the engine reports a bounded, complete range. */
   range: string | null;
   note: string;
+  /**
+   * F05: the page text this reading comes from (the engine's per-group refs, exactly as cited).
+   * Empty when the reading is not quoted from the page; no source is then claimed.
+   */
+  quotes: QuoteRef[];
 };
 
 export type Chip = { key: string; text: string };
@@ -155,6 +160,11 @@ export type DecisionView = {
   quotes: QuoteRef[];
   modelNotes: string[];
   disclaimer: string;
+  /**
+   * F06/F15: some evidence this result rests on is the user's own note (sourceKind 'user_report'),
+   * not the merchant's page. The engine state is unchanged; only the wording is neutralised.
+   */
+  basedOnUserReport: boolean;
 };
 
 export type DecisionViewInput = {
@@ -163,7 +173,20 @@ export type DecisionViewInput = {
   intent?: Intent;
   /** Optional plan query (planExits) for the same offer/intent: supplies the latest workable request time. */
   exitPlan?: EngineDecision | null;
+  /** Evidence registry, used only to tell which cited evidence is the user's own note. */
+  registry?: ReadonlyMap<string, Evidence> | undefined;
 };
+
+export const USER_REPORT_CHIP = 'Based on your note, not the merchant’s page';
+export const USER_REPORT_MATCH_WORD = 'Matches what you told us';
+const USER_REPORT_MATCH_HEADLINE = 'Matches what you told us — within what we could check';
+
+/** True iff any evidence ref on the decision's traces or cashflows resolves to a user report. */
+export function restsOnUserReport(d: EngineDecision, registry?: ReadonlyMap<string, Evidence>): boolean {
+  if (!registry) return false;
+  const isUser = (r: EvidenceRef): boolean => registry.get(r.evidenceId)?.sourceKind === 'user_report';
+  return d.worlds.some((w) => w.trace.some((t) => (t.refs ?? []).some(isUser)) || w.cashflows.some((c) => c.refs.some(isUser)));
+}
 
 function delayCondition(ps: string[], bp: Breakpoint): string | null {
   const T = BigInt(bp.threshold);
@@ -216,8 +239,9 @@ function groupView(g: UncertaintyGroup, d: EngineDecision, offer?: Offer): Outco
     const ws = o.worldIds.map((id) => worldsById.get(id)).filter((w): w is EngineWorld => w !== undefined);
     let cond = '';
     if (g.outcomes.length > 1) {
+      // Every condition reads after "If …" / "If <reading> and …" (no dangling "If for some …").
       cond = (bp && o.processingSec.length > 0 ? delayCondition(o.processingSec, bp) : null)
-        ?? (o.processingSec.length > 0 ? `for some processing times we modeled (such as ${fmtSeconds(o.processingSec[o.processingSec.length - 1] ?? '0')})` : 'in some modeled cases');
+        ?? (o.processingSec.length > 0 ? `processing takes certain modeled times (such as ${fmtSeconds(o.processingSec[o.processingSec.length - 1] ?? '0')})` : 'other modeled details differ');
     }
     const e = byCond.get(cond) ?? { totals: [], ws: [] };
     e.totals.push(o.total);
@@ -251,7 +275,15 @@ function groupView(g: UncertaintyGroup, d: EngineDecision, offer?: Offer): Outco
     note: g.range ? 'Range across every modeled case for this reading.'
       : g.outcomes.some((o) => o.total === null) ? 'Some amounts are unknown, so no maximum is shown.'
         : 'Examples only: these cases don’t cover every possibility, so no range is shown.',
+    quotes: groupQuotes(g, offer),
   };
+}
+
+/** The engine's refs for this group's reading; labelled by the reading's field when there is exactly one. */
+function groupQuotes(g: UncertaintyGroup, offer?: Offer): QuoteRef[] {
+  const fields = Object.keys(g.cause);
+  const field = fields.length === 1 ? (fields[0] ?? null) : null;
+  return dedupeQuotes((g.refs ?? []).map((r) => ({ ...r, field, fieldLabel: field ? fieldLabel(field, offer) : null })));
 }
 
 function verdictPhrase(v: 'SAT' | 'VIOL' | 'UNK', constraints: string[]): string {
@@ -448,8 +480,13 @@ export function modelNotes(engineNotes: readonly string[]): string[] {
   return uniq(out);
 }
 
-export function decisionView({ decision: d, offer, intent, exitPlan }: DecisionViewInput): DecisionView {
-  const pill = pillFor(d.state);
+export function decisionView({ decision: d, offer, intent, exitPlan, registry }: DecisionViewInput): DecisionView {
+  const inactiveState = d.state === 'STALE' || d.state === 'UNAVAILABLE';
+  const basedOnUserReport = !inactiveState && restsOnUserReport(d, registry);
+  const basePill = pillFor(d.state);
+  // A match that rests on the user's own note is not a match with the merchant's page.
+  const pill: Pill = basedOnUserReport && d.state === 'SUPPORTED_IN_MODEL'
+    ? { ...basePill, word: USER_REPORT_MATCH_WORD, headline: USER_REPORT_MATCH_HEADLINE } : basePill;
   const checkedPlan = d.planSearch?.recommended ?? d.worlds[0]?.plan;
   const planIdOf = (p: Plan | undefined): string | undefined => d.worlds.find((w) => p && w.plan.cancelRequestAt === p.cancelRequestAt && w.plan.optionId === p.optionId)?.planId;
   const planId = d.query === 'verify' ? d.worlds[0]?.planId : planIdOf(checkedPlan);
@@ -488,7 +525,7 @@ export function decisionView({ decision: d, offer, intent, exitPlan }: DecisionV
   const witnessRefs: QuoteRef[] = d.witnesses.flatMap((x) => worldById.get(x.worldId)?.cashflows.flatMap((c) => c.refs.map((r) => ({ ...r, field: null, fieldLabel: c.label.toLowerCase() }))) ?? []);
   const quotes = dedupeQuotes([...(offer ? quotesForFields(offer, relevantFields) : []), ...witnessRefs]);
 
-  const inactive = d.state === 'STALE' || d.state === 'UNAVAILABLE';
+  const inactive = inactiveState;
   return {
     state: d.state,
     pill,
@@ -501,13 +538,56 @@ export function decisionView({ decision: d, offer, intent, exitPlan }: DecisionV
     latestRequest: d.state === 'STALE' || d.state === 'UNAVAILABLE' ? null : latestRequestOf(exitPlan ?? (d.query === 'plan' ? d : null), checkedPlan),
     conflicts: inactive ? [] : witnessSentences(true),
     possibleConflicts: inactive ? [] : witnessSentences(false),
-    chips: inactive ? [] : coverageChips(d, offer),
+    chips: inactive ? [] : [...(basedOnUserReport ? [{ key: 'user_report', text: USER_REPORT_CHIP }] : []), ...coverageChips(d, offer)],
     unknowns: inactive ? [] : unknowns,
     coverageNote,
     quotes: inactive ? [] : quotes,
     modelNotes: modelNotes(d.assumptions),
     disclaimer: DISCLAIMER,
+    basedOnUserReport,
   };
+}
+
+// ── FutureLab totals (F02) ────────────────────────────────────────────────────────────────────
+
+export type FutureTotalsView = {
+  /** Explicit half-open horizon, UTC. */
+  horizon: string;
+  /** Today's charge, from the engine's true total; null when no true total was supplied. */
+  dueNow: string | null;
+  /** Label for the modeled total at the chosen request time. */
+  projectedLabel: string;
+  /** Exact, a bounded range, or "unknown"/conditional — never zero-filled. */
+  projected: string;
+};
+
+/**
+ * F02: due now vs the modeled total for the chosen request time, over an explicit horizon. The
+ * projected figure is exact only when every modeled case of the checked plan has the same known
+ * total; a range only when the engine reports one; otherwise it is conditional or unknown.
+ */
+export function futureTotalsView(args: { purchaseAt: Instant; horizonEnd: Instant; requestAt: Instant | null; result?: EngineDecision | null; total?: TrueTotal | null; offer?: Offer }): FutureTotalsView {
+  const { purchaseAt, horizonEnd, requestAt, result: d, total, offer } = args;
+  const horizon = `From ${fmtInstantUTC(purchaseAt)} up to ${fmtInstantUTC(horizonEnd)} (that moment not included). Times are UTC.`;
+  const projectedLabel = requestAt === null
+    ? `Modeled total if you don’t cancel, up to ${fmtInstantUTC(horizonEnd)}`
+    : `Modeled total if you request cancellation at ${fmtInstantUTC(requestAt)}, up to ${fmtInstantUTC(horizonEnd)}`;
+  const dueNow = total ? fmtMoney(total.dueNow) : null;
+  let projected: string;
+  if (!d || d.state === 'STALE' || d.state === 'UNAVAILABLE') projected = 'not checked';
+  else {
+    const ws = d.query === 'verify' ? d.worlds.filter((w) => w.planId === d.worlds[0]?.planId) : d.worlds;
+    const totals = ws.map((w) => w.total);
+    const known = totals.filter((t): t is Money => t !== null);
+    if (ws.length === 0) projected = 'unknown';
+    else if (known.length < totals.length) {
+      const unk = uniq(ws.flatMap((w) => w.totalUnknowns)).map((f) => fieldLabel(f, offer));
+      projected = unk.length > 0 ? `unknown in some cases — it depends on ${joinAnd(unk)}` : 'unknown in some cases';
+    } else if (new Set(known.map((t) => `${t.currency}:${t.minor}`)).size === 1) projected = fmtMoney(known[0]);
+    else if (d.uncertainty?.overallRange) projected = `${fmtMoney(d.uncertainty.overallRange.min)} to ${fmtMoney(d.uncertainty.overallRange.max)}, depending on the case`;
+    else projected = 'depends on the case — see each case below';
+  }
+  return { horizon, dueNow, projectedLabel, projected };
 }
 
 // ── True Total (F31) ──────────────────────────────────────────────────────────────────────────
@@ -575,6 +655,8 @@ export type ExitPlanView = {
   reasons: string[];
   candidates: { key: string; text: string; result: string; worst: string }[];
   note: string;
+  /** Some cited evidence is the user's own note: the chip text, else null (wording only; state unchanged). */
+  userReportChip: string | null;
 };
 
 function planLine(p: Plan, offer?: Offer): PlanLine {
@@ -586,8 +668,10 @@ function planLine(p: Plan, offer?: Offer): PlanLine {
   return { key: `${p.optionId}|${p.addOnIds.join(',')}|${p.cancelRequestAt ?? 'never'}`, text: `${opt}${adds} ${when}.`, cancelAt: p.cancelRequestAt };
 }
 
-export function exitPlanView(d: EngineDecision, offer?: Offer): ExitPlanView {
-  const pill = pillFor(d.state);
+export function exitPlanView(d: EngineDecision, offer?: Offer, registry?: ReadonlyMap<string, Evidence>): ExitPlanView {
+  const userReport = d.state !== 'STALE' && d.state !== 'UNAVAILABLE' && restsOnUserReport(d, registry);
+  const basePill = pillFor(d.state);
+  const pill: Pill = userReport && d.state === 'SUPPORTED_IN_MODEL' ? { ...basePill, word: USER_REPORT_MATCH_WORD } : basePill;
   const ps = d.planSearch;
   const reasons: string[] = [];
   // Never a union across plans: each plan fails for its own reasons (see the table).
@@ -609,13 +693,16 @@ export function exitPlanView(d: EngineDecision, offer?: Offer): ExitPlanView {
   return {
     state: d.state,
     pill,
-    headline: d.state === 'SUPPORTED_IN_MODEL' ? 'A plan that works in every modeled case' : capOnly(d) ? CAP_HEADLINE : pill.headline,
+    headline: d.state === 'SUPPORTED_IN_MODEL'
+      ? (userReport ? `${USER_REPORT_MATCH_WORD} — a plan that works in every modeled case` : 'A plan that works in every modeled case')
+      : capOnly(d) ? CAP_HEADLINE : pill.headline,
     plan: ps?.recommended ? planLine(ps.recommended, offer) : null,
     ties: (ps?.ties ?? []).map((p) => planLine(p, offer)),
     latest: latestRequestOf(d, ps?.recommended ?? undefined),
     reasons,
     candidates: (ps?.candidates ?? []).map((c) => ({ key: c.planId, text: planLine(c.plan, offer).text, result: resultWord(c), worst: fmtMoney(c.worstTotal) })),
     note: 'Square Deal never cancels, buys or changes anything for you. Your requirements, including your budget, are kept exactly as you set them.',
+    userReportChip: userReport ? USER_REPORT_CHIP : null,
   };
 }
 

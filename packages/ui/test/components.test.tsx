@@ -3,16 +3,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
-import { IntentSchema, type Instant, type Intent } from '@sd/domain';
-import { evaluate } from '@sd/engine';
+import { IntentSchema, calendarDays, type Evidence, type Fact, type Instant, type Intent } from '@sd/domain';
+import { evaluate, trueTotal } from '@sd/engine';
 import {
   BeforeYouPay, Clarification, CrashTestCard, DecisionFlow, EvidenceQuote, ExitPlan, FormatContext, FutureLab, IntentForm,
-  PlainLanguageView, PrivacyMeter, ProvenanceStrip, TrueTotal,
+  PlainLanguageView, PrivacyMeter, ProvenanceStrip, QuoteList, TrueTotal,
 } from '../src/index.js';
 import {
   ALL_CASES, B_NOW, ambiguousB, bannedIn, caseBIntent, caseBOffer, caseBPlan, exitC, exitCInfeasible, exitCUnresolved, honestB,
-  mealKitA, missingPriceB, obs, registryFor, staleB, unknownPriceA, type Case,
+  mealKitA, missingPriceB, obs, registryFor, staleB, unk, unknownPriceA, type Case,
 } from './cases.js';
+import { alts, intent as fxIntent, offer as fxOffer, option as fxOption, usd as fxUsd } from '../../engine/test/fixtures.js';
 
 afterEach(cleanup);
 
@@ -372,5 +373,231 @@ describe('DecisionFlow', () => {
     expect(screen.getByRole('region', { name: 'Crash test result' }).textContent).toContain('Page changed — check again');
     expect(screen.queryByRole('region', { name: 'Exit plan' })).toBeNull();
     expect((screen.getByRole('button', { name: 'Save a record on this device' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+// ── WP3: F02 horizon/due now/equality, F04 nonmonotone, F07 no-auto-action copy, F06/F15 user note, F15 rows ──
+
+/** Host over the real engine for trial B with request-effective cancellation and a configurable inclusivity fact. */
+function EqualityHost({ inclusivity, start }: { inclusivity: Fact<'before' | 'at_or_before'>; start: Instant }): ReactNode {
+  const offer = caseBOffer({ effectiveOn: obs('request'), inclusivity });
+  const intent = caseBIntent();
+  const [at, setAt] = useState<Instant | null>(start);
+  const decision = evaluate({ offer, intent, now: B_NOW, plans: [caseBPlan(at)] });
+  const total = trueTotal({ offer, intent, now: B_NOW, plans: [caseBPlan(at)] });
+  return <FutureLab purchaseAt={B_NOW} horizonEnd={intent.horizonEnd} value={at} onChange={setAt} result={decision} offer={offer} intent={intent} total={total} />;
+}
+const labRegion = (): HTMLElement => screen.getByRole('region', { name: 'Try a different cancellation time' });
+const labLive = (): string => labRegion().querySelector('[aria-live="polite"]')?.textContent ?? '';
+
+describe('FutureLab (F02) — horizon, due now, equality', () => {
+  it('always shows the explicit half-open UTC horizon, without an error', () => {
+    render(<FutureLab purchaseAt={B_NOW} horizonEnd="2027-12-01T00:00:00Z" value="2026-12-02T12:00:00Z" onChange={vi.fn()} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(labRegion().textContent).toContain('Period checked: From 26 Nov 2026, 00:00 UTC up to 1 Dec 2027, 00:00 UTC (that moment not included). Times are UTC. Nothing is modeled beyond it.');
+  });
+
+  it('shows due now next to the modeled total for the chosen time, and both stay correct as the time moves', () => {
+    render(<EqualityHost inclusivity={obs('before')} start="2026-12-02T12:00:00Z" />);
+    expect(labRegion().textContent).toContain('Due now$0.00');
+    expect(labLive()).toContain('Modeled total if you request cancellation at 2 Dec 2026, 12:00 UTC, up to 1 Dec 2027, 00:00 UTC$0.00');
+    fireEvent.change(screen.getByLabelText('Exact time (UTC)'), { target: { value: '2026-12-03T12:00:00Z' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Set time' }));
+    // Strict "before" cutoff: a request exactly at the deadline is too late.
+    expect(labLive()).toContain('Modeled total if you request cancellation at 3 Dec 2026, 12:00 UTC, up to 1 Dec 2027, 00:00 UTC$119.88');
+    expect(labRegion().textContent).toContain('Due now$0.00');
+  });
+
+  it('equality instant 12:00:00Z with unknown inclusivity: live region says Depends / unknown, never $0', () => {
+    render(<EqualityHost inclusivity={unk<'before' | 'at_or_before'>()} start="2026-12-03T11:59:59Z" />);
+    expect(labLive()).toContain('$0.00'); // control: one second earlier the total is exact
+    fireEvent.change(screen.getByLabelText('Exact time (UTC)'), { target: { value: '2026-12-03T12:00:00Z' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Set time' }));
+    const live = labLive();
+    expect(live).toContain('Depends on something the page doesn’t say');
+    expect(live).toMatch(/unknown/);
+    expect(live).not.toMatch(/\$0(\.00)?\b/);
+    expect(live).toContain('whether cancelling exactly at the deadline counts');
+  });
+});
+
+describe('CrashTestCard (F04) — nonmonotone outcome', () => {
+  it('renders the "no single turning point" sentence from the real engine output', () => {
+    const now = '2026-11-26T00:00:00Z';
+    const o = fxOffer({
+      options: [fxOption('daily', {
+        recurring: obs({ amount: fxUsd(1000), period: calendarDays(1), first: { kind: 'after_purchase', offset: calendarDays(1) } }),
+        minimumTermPeriods: obs(2), exitFee: obs({ kind: 'fixed' as const, amount: fxUsd(1500) }),
+      })],
+      cancellation: {
+        effectiveOn: obs<'request' | 'completion'>('completion'), processing: obs({ maxSec: '259200', maxClosed: true }),
+        cutoff: obs({ kind: 'after_purchase', offset: calendarDays(1) }), inclusivity: obs<'before' | 'at_or_before'>('before'),
+        accessEnd: obs<'on_request' | 'on_completion' | 'at_period_end'>('at_period_end'),
+      },
+    });
+    const i = fxIntent({ recurrencePolicy: 'recurring_ok', maxTotal: fxUsd(2200) });
+    const d = evaluate({ offer: o, intent: i, now, plans: [{ optionId: 'daily', addOnIds: [], purchaseAt: now, cancelRequestAt: '2026-11-26T12:00:00Z' }] });
+    expect(d.nonMonotone.length).toBeGreaterThan(0);
+    const { container } = render(<CrashTestCard decision={d} offer={o} intent={i} />);
+    expect(container.querySelector('.sd-breakpoint')?.textContent).toBe('The outcome changes more than once as processing time grows, so no single turning point is claimed.');
+    expect(container.textContent).not.toMatch(/Turning point[ :(]|global minimum/);
+  });
+});
+
+describe('CrashTestCard (F05) — each reading shows its own source', () => {
+  const groupsOf = (el: HTMLElement): HTMLElement[] => [...el.querySelectorAll<HTMLElement>('.sd-group')];
+  it('ambiguous B: $0 and $119.88 readings each show only their own quote, resolved through the registry', () => {
+    const c = ambiguousB();
+    const { container } = render(<CrashTestCard decision={c.decision} offer={c.offer} intent={c.intent} registry={registryFor(c.offer)} currentRevision="rev1" onShowOnPage={vi.fn()} />);
+    const gs = groupsOf(container);
+    const req = gs.find((g) => g.querySelector('h4')?.textContent === 'If cancelling counts when you request it');
+    const comp = gs.find((g) => g.querySelector('h4')?.textContent === 'If cancelling only counts once the merchant has processed it');
+    if (!req || !comp) throw new Error('groups missing');
+    const q = (g: HTMLElement): string[] => [...g.querySelectorAll('.sd-group__source blockquote')].map((b) => b.textContent ?? '');
+    expect(req.textContent).toContain('$0.00');
+    expect(comp.textContent).toContain('$119.88');
+    expect(q(req)).toEqual(['“wording request”']);
+    expect(q(comp)).toEqual(['“wording completion”']);
+    // Registry-resolved source label and an exact-match highlight offer.
+    expect(req.querySelector('.sd-group__source')?.textContent).toContain('Checkout page');
+    expect(within(req).getByRole('button', { name: 'Show on page' })).toBeTruthy();
+  });
+  it('a hypothesis reading has no quote and no source wording', () => {
+    const offer = caseBOffer({ effectiveOn: alts<'request' | 'completion'>([['request', 'request', 'wording'], ['completion', 'completion', 'hypothesis']]) });
+    const intent = caseBIntent();
+    const d = evaluate({ offer, intent, now: B_NOW, plans: [caseBPlan()] });
+    const { container } = render(<CrashTestCard decision={d} offer={offer} intent={intent} registry={registryFor(offer)} currentRevision="rev1" />);
+    const hyp = groupsOf(container).find((g) => g.querySelector('h4')?.textContent === 'If cancelling only counts once the merchant has processed it');
+    if (!hyp) throw new Error('group missing');
+    expect(hyp.querySelector('.sd-group__source, blockquote')).toBeNull();
+    expect(hyp.textContent).not.toMatch(/comes from|Checkout page|From the page/);
+  });
+});
+
+const AUTO_ACTION =/we('ll| will) cancel|cancelled for you|auto-?cancel/i;
+
+describe('ExitPlan (F07) — never an automatic action', () => {
+  it('control: the pattern catches automatic-action copy', () => {
+    for (const s of ['We will cancel it', 'we’ll cancel', 'cancelled for you', 'Auto-cancel on', 'autocancel']) expect(s.replace(/’/g, "'")).toMatch(AUTO_ACTION);
+  });
+  it.each([['feasible', exitC], ['infeasible', exitCInfeasible], ['unresolved', exitCUnresolved]] as const)('%s: no automatic-action copy, no button or form', (_n, f) => {
+    const c = f();
+    if (!c.exitPlan) throw new Error('fixture');
+    const { container } = render(<ExitPlan decision={c.exitPlan} offer={c.offer} />);
+    const r = screen.getByRole('region', { name: 'Exit plan' });
+    expect(visibleText(r).replace(/’/g, "'")).not.toMatch(AUTO_ACTION);
+    expect(container.querySelector('button, form, input, select, textarea, [role="button"], a[href]')).toBeNull();
+    expect(screen.queryAllByRole('button')).toEqual([]);
+  });
+  it('the three fixtures really are three different states', () => {
+    const words = [exitC, exitCInfeasible, exitCUnresolved].map((f) => {
+      const c = f();
+      if (!c.exitPlan) throw new Error('fixture');
+      const { container, unmount } = render(<ExitPlan decision={c.exitPlan} offer={c.offer} />);
+      const w = container.querySelector('.sd-pill__word')?.textContent;
+      unmount();
+      return w;
+    });
+    expect(words).toEqual(['Matches', 'No plan works', 'Depends']);
+  });
+});
+
+describe('QuoteList keys (F25)', () => {
+  it('repeated identical quotes render without a duplicate-key warning', () => {
+    const c = ambiguousB();
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const q = { evidenceId: 'ev_checkout', quote: 'then $119.88/year', fieldLabel: 'the renewal price and schedule' };
+    const { container } = render(<QuoteList quotes={[q, { ...q, fieldLabel: 'the renewal charge' }]} registry={registryFor(c.offer)} currentRevision="rev1" />);
+    expect(container.querySelectorAll('li').length).toBe(2);
+    expect(err.mock.calls.flat().map(String).join(' ')).not.toMatch(/same key/i);
+    err.mockRestore();
+  });
+});
+
+/** Same real engine decision; the registry says the cited evidence is the user's own note. */
+function userReportRegistry(c: Case): Map<string, Evidence> {
+  const reg = registryFor(c.offer);
+  for (const [k, e] of reg) reg.set(k, { ...e, sourceKind: 'user_report', captureMethod: 'user_report' });
+  return reg;
+}
+
+describe('CrashTestCard (F06/F15) — result resting on the user’s own note', () => {
+  it('shows the chip and the neutral "Matches what you told us" instead of the plain "Matches"', () => {
+    const c = honestB();
+    render(<CrashTestCard decision={c.decision} offer={c.offer} intent={c.intent} registry={userReportRegistry(c)} currentRevision="rev1" />);
+    const card = screen.getByRole('region', { name: 'Crash test result' });
+    expect(card.querySelector('.sd-card__head .sd-pill__word')?.textContent).toBe('Matches what you told us');
+    expect(card.querySelector('.sd-headline')?.textContent).toBe('Matches what you told us — within what we could check');
+    expect(within(card).getByText('Based on your note, not the merchant’s page')).toBeTruthy();
+    expect(card.textContent).not.toMatch(/Matches what you asked for/);
+  });
+  it('control: the same decision with merchant-page evidence keeps the plain wording and no chip', () => {
+    const c = honestB();
+    render(<CrashTestCard decision={c.decision} offer={c.offer} intent={c.intent} registry={registryFor(c.offer)} currentRevision="rev1" />);
+    const card = screen.getByRole('region', { name: 'Crash test result' });
+    expect(card.querySelector('.sd-card__head .sd-pill__word')?.textContent).toBe('Matches');
+    expect(card.textContent).not.toContain('Based on your note');
+  });
+  it('ExitPlan: a feasible plan resting on the user’s note uses the neutral word in pill and headline, with the chip', () => {
+    const c = exitC();
+    if (!c.exitPlan) throw new Error('fixture');
+    expect(c.exitPlan.state).toBe('SUPPORTED_IN_MODEL');
+    render(<ExitPlan decision={c.exitPlan} offer={c.offer} registry={userReportRegistry(c)} />);
+    const r = screen.getByRole('region', { name: 'Exit plan' });
+    expect(r.querySelector('.sd-card__head .sd-pill__word')?.textContent).toBe('Matches what you told us');
+    expect(r.querySelector('.sd-headline')?.textContent).toBe('Matches what you told us — a plan that works in every modeled case');
+    expect(within(r).getByText('Based on your note, not the merchant’s page')).toBeTruthy();
+    expect([...r.querySelectorAll('.sd-pill__word')].map((e) => e.textContent)).not.toContain('Matches');
+    expect(c.exitPlan.state).toBe('SUPPORTED_IN_MODEL'); // engine state unchanged
+  });
+  it('ExitPlan control: merchant-page evidence (or no registry) keeps the plain wording and no chip', () => {
+    const c = exitC();
+    if (!c.exitPlan) throw new Error('fixture');
+    for (const reg of [registryFor(c.offer), undefined]) {
+      const { unmount } = render(<ExitPlan decision={c.exitPlan} offer={c.offer} registry={reg} />);
+      const r = screen.getByRole('region', { name: 'Exit plan' });
+      expect(r.querySelector('.sd-card__head .sd-pill__word')?.textContent).toBe('Matches');
+      expect(r.querySelector('.sd-headline')?.textContent).toBe('A plan that works in every modeled case');
+      expect(r.textContent).not.toContain('Based on your note');
+      unmount();
+    }
+  });
+  it('ExitPlan: a non-matching plan resting on the user’s note keeps its own word and shows the chip', () => {
+    const c = exitCInfeasible();
+    if (!c.exitPlan) throw new Error('fixture');
+    render(<ExitPlan decision={c.exitPlan} offer={c.offer} registry={userReportRegistry(c)} />);
+    const r = screen.getByRole('region', { name: 'Exit plan' });
+    expect(r.querySelector('.sd-card__head .sd-pill__word')?.textContent).toBe('No plan works');
+    expect(r.textContent).toContain('Based on your note, not the merchant’s page');
+  });
+  it('FutureLab shows the same neutral wording when given the registry', () => {
+    const c = honestB();
+    render(<FutureLab purchaseAt={B_NOW} horizonEnd={c.intent.horizonEnd} value="2026-12-02T12:00:00Z" onChange={vi.fn()} result={c.decision} offer={c.offer} intent={c.intent} registry={userReportRegistry(c)} />);
+    expect(labLive()).toContain('Matches what you told us');
+    expect(labLive()).toContain('Based on your note, not the merchant’s page');
+  });
+});
+
+const INTENT_WORDS = /\b(misled|mislead\w*|hid|hidden|hide|trick\w*|deceptive|deceiv\w*|scam\w*)\b/i;
+const expectationRows = (el: HTMLElement): string[] => [...el.querySelectorAll('.sd-expectation')].map((e) => e.textContent ?? '');
+
+describe('CrashTestCard (F15) — expectation rows', () => {
+  it('renewal row renders "Unclear" when the recurrence is unknown', () => {
+    const offer = caseBOffer({ effectiveOn: obs('completion') }, { recurring: unk('renewal terms') });
+    const intent = caseBIntent();
+    const d = evaluate({ offer, intent, now: B_NOW, plans: [caseBPlan()] });
+    const { container } = render(<CrashTestCard decision={d} offer={offer} intent={intent} />);
+    const row = expectationRows(container).find((t) => t.includes('Your renewal preference:'));
+    expect(row).toBeDefined();
+    expect(row).toContain('Unclear');
+    expect(row).not.toMatch(/Consistent|Mismatch/);
+  });
+  it.each(ALL_CASES.map((f) => [f().name, f] as const))('%s: rows never attribute intent', (_n, f) => {
+    const c = f();
+    const { container } = render(<CrashTestCard decision={c.decision} offer={c.offer} intent={c.intent} />);
+    for (const t of expectationRows(container)) expect(t).not.toMatch(INTENT_WORDS);
+  });
+  it('control: the intent-word pattern catches each listed word', () => {
+    for (const w of ['misled', 'hid', 'hidden', 'trick', 'deceptive', 'scam']) expect(`they ${w} it`).toMatch(INTENT_WORDS);
   });
 });

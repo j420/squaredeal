@@ -50,8 +50,9 @@ export function QuoteList({ quotes, ...rest }: Omit<EvidenceQuoteProps, 'quote'>
   if (quotes.length === 0) return null;
   return (
     <ul className="sd-quotes">
-      {quotes.map((q) => (
-        <li key={`${q.evidenceId}|${q.quote}`}><EvidenceQuote quote={q} {...rest} /></li>
+      {quotes.map((q, i) => (
+        // Index in the key: the same evidence id + quote can legitimately repeat (e.g. per field).
+        <li key={`${i}|${q.evidenceId}|${q.quote}`}><EvidenceQuote quote={q} {...rest} /></li>
       ))}
     </ul>
   );
