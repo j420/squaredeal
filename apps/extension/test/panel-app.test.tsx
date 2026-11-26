@@ -312,3 +312,121 @@ describe('F06 (WP4): answering a clarification moves the panel to the next quest
     expect(qAfter).not.toBe(qBefore);
   });
 });
+
+// Appended F26/F39/F40 cases (WP-B). Imports are hoisted; kept here so the block stays append-only.
+import { localLane } from '../src/panel/App.js';
+import { localLaneView, packLaneView } from '@sd/ui';
+
+/** Render App with a given controller and log (no local AI card capability). */
+function renderApp(controller: PanelController, privacy: PrivacyLog): HTMLElement {
+  host = document.createElement('main');
+  document.body.append(host);
+  const r = createRoot(host);
+  root = r;
+  const target: TabTargetApi = { mode: 'side_panel', picked: null, listTabs: async () => [] };
+  act(() => r.render(<StrictMode><App controller={controller} local={null} privacy={privacy} target={target} records={new EphemeralRecordStore('real')} clock={() => NOW} /></StrictMode>));
+  return host;
+}
+const fakeOrchestrator = () => ({ captureActiveTab: async () => capture(TRIAL), onRevisionChanged: () => () => undefined });
+
+describe('F39: CSP violations feed the privacy meter (boot.ts listener → PrivacyLog)', () => {
+  /** A synthetic violation carrying a URL and page-like sample in the fields that must NOT be recorded. */
+  function violation(directive: unknown): Event {
+    const SPV = (globalThis as { SecurityPolicyViolationEvent?: typeof SecurityPolicyViolationEvent }).SecurityPolicyViolationEvent;
+    const fields = {
+      effectiveDirective: directive, violatedDirective: directive, blockedURI: 'https://exfil.sd-canary.test/x?c=SDCANARY-CHECKOUT-7f3a91',
+      sample: 'SDCANARY-CHECKOUT-7f3a91 Renews at $119.88', sourceFile: 'chrome-extension://abc/panel.js', documentURI: 'chrome-extension://abc/panel.html',
+      originalPolicy: "connect-src 'none'", disposition: 'enforce', statusCode: 0, lineNumber: 1, columnNumber: 1,
+    };
+    // jsdom has no SecurityPolicyViolationEvent; there the same shape is built on a plain Event.
+    if (SPV && typeof directive === 'string') return new SPV('securitypolicyviolation', fields as SecurityPolicyViolationEventInit);
+    const e = new Event('securitypolicyviolation');
+    for (const [k, v] of Object.entries(fields)) Object.defineProperty(e, k, { value: v });
+    return e;
+  }
+
+  it("one violation → '1 blocked or discarded attempt'; the event holds the directive only, no URL or sample", async () => {
+    // Listener only: boot.ts hardening is covered by panel-boot-guard.test.ts and would cancel jsdom link clicks here.
+    (globalThis as Record<string, unknown>).__SD_DISABLE_HARDENING__ = true;
+    const boot = await import('../src/panel/boot.js');
+    const privacy = new PrivacyLog();
+    boot.onEgressBlocked(privacy.push); // exactly as main.tsx wires it
+    const controller = new PanelController({ capture: capturePort(fakeOrchestrator(), async () => 7), extract: extractPort, local: null, now: () => NOW, merchantKeyFor });
+    const el = renderApp(controller, privacy);
+    await flush();
+    expect(text(el)).toContain('0 blocked or discarded attempts');
+    act(() => { document.dispatchEvent(violation('connect-src')); });
+    await flush();
+    expect(text(el)).toContain('1 blocked or discarded attempt');
+    expect(text(el)).not.toContain('1 blocked or discarded attempts');
+    const events = privacy.snapshot();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({ type: 'egress_blocked', channel: 'connect-src', at: expect.any(Number) });
+    const json = JSON.stringify(events);
+    for (const bad of ['http', 'sd-canary', 'SDCANARY', '119.88', 'chrome-extension', 'panel.js', "'none'"]) expect(json).not.toContain(bad);
+    // A non-token directive (or none at all) is recorded as 'unknown', never echoed.
+    act(() => { document.dispatchEvent(violation('connect-src https://exfil.sd-canary.test')); document.dispatchEvent(violation(undefined)); });
+    await flush();
+    expect(privacy.snapshot().slice(1).map((e) => (e.type === 'egress_blocked' ? e.channel : e.type))).toEqual(['unknown', 'unknown']);
+    expect(text(el)).toContain('3 blocked or discarded attempts');
+    expect(JSON.stringify(privacy.snapshot())).not.toMatch(/http|sd-canary/);
+  });
+});
+
+describe("F40: 'running' local lane while the page is being read", () => {
+  it("controller phase 'extracting' maps to {kind:'running'}; no source is claimed until it finishes", () => {
+    expect(localLane({ phase: 'extracting' })).toEqual({ kind: 'running' });
+    expect(localLane({ phase: 'capturing' })).toEqual({ kind: 'not_run' });
+    expect(localLane({ phase: 'idle' })).toEqual({ kind: 'not_run' });
+    expect(localLane({ phase: 'interrupted' })).toEqual({ kind: 'not_run' });
+    const v = localLaneView({ kind: 'running' });
+    expect(v).toMatchObject({ label: 'Reading the page…', tone: 'neutral', source: 'not_run' });
+    expect(v.label + v.detail).not.toMatch(/Gemini Nano|cloud|Rules only/i);
+  });
+
+  it('the panel shows the running label while the local model call is pending, then the actual source', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => { release = r; });
+    // A held local call that then fails closed (the real "unavailable" outcome shape); no fake success.
+    const local = { generate: async () => { await gate; return { ok: false as const, reason: 'capability_missing' as const, source: 'unavailable' as const, detail: 'api_missing' }; } };
+    const controller = new PanelController({ capture: capturePort(fakeOrchestrator(), async () => 7), extract: extractPort, local, now: () => NOW, merchantKeyFor });
+    const el = renderApp(controller, new PrivacyLog());
+    await click(button(el, 'Check this page'));
+    await vi.waitFor(async () => { await flush(); expect(controller.state.phase).toBe('extracting'); }, WAIT);
+    expect(el.querySelector('.sd-provenance')?.textContent ?? '').toContain('Reading the page…');
+    release();
+    await vi.waitFor(async () => { await flush(); expect(controller.state.phase).toBe('ready'); }, WAIT);
+    const prov = el.querySelector('.sd-provenance')?.textContent ?? '';
+    expect(prov).toContain('Rules only');
+    expect(prov).not.toContain('Reading the page…');
+    expect(prov).not.toContain('Gemini Nano on this device');
+  });
+});
+
+describe('F26: pack age in the pack lane (packLaneView)', () => {
+  const base = { packId: 'pk_sd-fixture-shop-brightline', version: '1.2.0', trust: 'bundled-reviewed' as const, digest: `sha256:${'ab'.repeat(32)}` };
+  it('age = floor(now − builtAt) in whole days, with validTo; a current reviewed pack keeps the neutral tone', () => {
+    const v = packLaneView({ ...base, builtAt: '2026-11-20T00:00:00Z', validTo: '2027-11-20T00:00:00Z', now: '2026-11-26T12:00:00Z' });
+    expect(v.age).toEqual({ text: 'Built 6 days ago (2026-11-20); valid until 2027-11-20.', stale: false, ageDays: 6 });
+    expect(v.detail).toContain('Built 6 days ago (2026-11-20); valid until 2027-11-20.');
+    expect(v.tone).toBe('neutral');
+    expect(packLaneView({ ...base, builtAt: '2026-11-26T00:00:00Z', validTo: '2027-11-20T00:00:00Z', now: '2026-11-26T23:59:59Z' }).age?.text).toMatch(/^Built less than a day ago/);
+    expect(packLaneView({ ...base, builtAt: '2026-11-25T00:00:00Z', validTo: '2027-11-20T00:00:00Z', now: '2026-11-26T00:00:00Z' }).age?.text).toMatch(/^Built 1 day ago/);
+  });
+
+  it('stale labelling: at/after validTo, no validTo, a future builtAt or an unreadable date never reads as current', () => {
+    const atExpiry = packLaneView({ ...base, builtAt: '2026-11-20T00:00:00Z', validTo: '2027-11-20T00:00:00Z', now: '2027-11-20T00:00:00Z' });
+    expect(atExpiry.age).toMatchObject({ stale: true, ageDays: 365 });
+    expect(atExpiry.age?.text).toContain('out of date since 2027-11-20');
+    expect(atExpiry.detail).toContain('out of date since 2027-11-20');
+    expect(atExpiry.tone).toBe('warning'); // even a reviewed pack warns once stale
+    expect(packLaneView({ ...base, builtAt: '2026-11-20T00:00:00Z', now: '2026-11-26T00:00:00Z' }).age).toMatchObject({ stale: true, ageDays: 6 });
+    const skew = packLaneView({ ...base, builtAt: '2026-12-20T00:00:00Z', validTo: '2027-11-20T00:00:00Z', now: '2026-11-26T00:00:00Z' }).age;
+    expect(skew).toMatchObject({ stale: true, ageDays: null });
+    expect(skew?.text).not.toMatch(/-\d+ day/);
+    expect(packLaneView({ ...base, builtAt: 'not-a-date', now: '2026-11-26T00:00:00Z' }).age).toMatchObject({ stale: true, ageDays: null });
+    // No builtAt or no clock → no age at all (never a guessed age).
+    expect(packLaneView({ ...base, validTo: '2027-11-20T00:00:00Z', now: '2026-11-26T00:00:00Z' }).age).toBeNull();
+    expect(packLaneView(base).age).toBeNull();
+  });
+});

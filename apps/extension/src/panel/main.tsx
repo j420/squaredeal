@@ -3,7 +3,7 @@
  * Wires the real packages: capture orchestrator, @sd/extract, GuardedLocalModel (ONLY_ON_DEVICE,
  * guard first), pure engine via PanelController, @sd/ui DecisionFlow, @sd/records (in-memory).
  */
-import './boot.js';
+import { onEgressBlocked } from './boot.js';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { GuardedLocalModel } from '@sd/ai-local';
@@ -29,6 +29,8 @@ async function main(): Promise<void> {
   if (!root) throw new Error('panel root missing');
 
   const privacy = new PrivacyLog();
+  // F39: CSP violations on this page → 'egress_blocked' (directive name only; see boot.ts).
+  onEgressBlocked(privacy.push);
   const model = new GuardedLocalModel({ firebaseConfig: FIREBASE_CONFIG, onEvent: privacy.push });
   const local: LocalAi = {
     get capability() { return model.capability; },

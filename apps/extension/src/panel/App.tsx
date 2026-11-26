@@ -85,7 +85,7 @@ function captureStatus(s: PanelState): CaptureStatus {
 
 /** Provenance from the ACTUAL extraction: the device label only for an accepted on-device result. */
 export function localLane(s: PanelState): LocalLaneInput {
-  if (s.phase !== 'ready' && s.phase !== 'stale') return { kind: 'not_run' };
+  if (s.phase !== 'ready' && s.phase !== 'stale') return s.phase === 'extracting' ? { kind: 'running' } : { kind: 'not_run' };
   const x = s.extraction;
   if (x.source === 'on_device' && x.modelOutcome === 'accepted' && x.local?.ok && x.local.source === 'on_device') {
     return { kind: 'inference', outcome: { ok: true, source: 'on_device', ...(x.local.durationMs !== undefined ? { durationMs: x.local.durationMs } : {}) } };

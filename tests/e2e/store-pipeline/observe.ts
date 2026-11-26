@@ -22,6 +22,8 @@ export type Observation = {
   };
   total: { present: boolean; figures: Figure[]; horizon: string; unknowns: string; notice: string };
   exit: { present: boolean; pill: string; headline: string; plan: string; reasons: string[]; latestText: string; latestAt: string | null; candidates: string[] };
+  /** F35 "Before you pay" card: numbered statements, cost line, unknowns line, stale/unavailable notice, evidence quotes count. */
+  before: { present: boolean; statements: string[]; cost: string; unknowns: string; notice: string; quotes: number; hasForm: boolean };
   notStated: string[];
   plain: { topic: string; paraphrase: string; doubt: string }[];
   errors: string[];
@@ -49,6 +51,7 @@ export async function collect(panel: Page): Promise<Omit<Observation, 'key' | 's
     };
     const total = document.querySelector('.sd-total');
     const exit = document.querySelector('.sd-exit');
+    const before = document.querySelector('.sd-before');
     const cl = latestOf(crash);
     const el = latestOf(exit);
     const plainItems = [...document.querySelectorAll('.sd-plain__item')].map((li) => {
@@ -90,6 +93,15 @@ export async function collect(panel: Page): Promise<Omit<Observation, 'key' | 's
         reasons: exit ? [...exit.querySelectorAll('[aria-live] .sd-list > li')].map((x) => t(x)) : [],
         latestText: el.text, latestAt: el.at,
         candidates: exit ? [...exit.querySelectorAll('.sd-table tbody tr')].map((tr) => [...tr.children].map((c) => t(c)).join(' → ')) : [],
+      },
+      before: {
+        present: before !== null,
+        statements: all(before, '.sd-statements > li'),
+        cost: t(before?.querySelector('.sd-cost')),
+        unknowns: t(before?.querySelector('.sd-unknowns')),
+        notice: t(before?.querySelector('[role=status]')),
+        quotes: before ? before.querySelectorAll('details .sd-quotes > li').length : 0,
+        hasForm: before?.querySelector('form') != null,
       },
       notStated: plainItems.filter((i) => i.doubt === 'Not stated on the page.').map((i) => i.topic),
       plain: plainItems,

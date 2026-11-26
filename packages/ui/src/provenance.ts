@@ -3,7 +3,7 @@
  * driven only by the `source` the adapter returned (read from the SDK response); missing or
  * contradictory metadata renders "Unknown source", and a cloud source can never get the device label.
  */
-import type { InferenceFailure, InferenceOutcome, PackTrust, ResultSource } from '@sd/domain';
+import { Temporal, type Instant, type InferenceFailure, type InferenceOutcome, type PackTrust, type ResultSource } from '@sd/domain';
 import { shortDigest } from './format.js';
 
 export type LocalLaneInput =
@@ -11,6 +11,8 @@ export type LocalLaneInput =
   | { kind: 'inference'; outcome: Pick<InferenceOutcome<unknown>, 'ok' | 'source'> & { reason?: InferenceFailure; durationMs?: number } }
   /** The deterministic rules extractor ran (no AI). */
   | { kind: 'rules' }
+  /** Reading the page is in progress (controller phase 'extracting'); no result or source yet. */
+  | { kind: 'running' }
   | { kind: 'not_run' };
 
 export type LaneTone = 'device' | 'rules' | 'warning' | 'neutral';
@@ -29,6 +31,8 @@ const FAILURE_COPY: Readonly<Record<InferenceFailure, string>> = {
 
 export function localLaneView(input: LocalLaneInput | null | undefined): LocalLaneView {
   if (!input || input.kind === 'not_run') return { label: 'Not run yet', detail: 'Nothing has been read from this page yet.', tone: 'neutral', source: 'not_run' };
+  // No source is claimed while running: the label says nothing about where the result will come from.
+  if (input.kind === 'running') return { label: 'Reading the page…', detail: 'Reading the captured page text on this device. Where the result came from is shown when it finishes.', tone: 'neutral', source: 'not_run' };
   if (input.kind === 'rules') return { label: 'Rules only', detail: 'Read on this device by fixed rules — no AI was used.', tone: 'rules', source: 'rules' };
   const o = input.outcome;
   if (!o.ok) {
@@ -52,9 +56,15 @@ export function localLaneView(input: LocalLaneInput | null | undefined): LocalLa
  * `provider` is the pack's createdWith.provider and `tooling` its developer-authored tooling note
  * (absent = not stated). Neither is shown verbatim: they only choose fixed copy.
  */
-export type PackInput = { packId: string; version: string; trust: PackTrust; digest: string; provider?: PackProvider; tooling?: string } | null | undefined;
+export type PackInput = {
+  packId: string; version: string; trust: PackTrust; digest: string; provider?: PackProvider; tooling?: string;
+  /** F26: when the pack was built (its scope.observedAt), its validTo, and the clock reading to age it by. */
+  builtAt?: Instant; validTo?: Instant; now?: Instant;
+} | null | undefined;
 export type PackProvider = 'firebase-ai-logic' | 'developer-authored';
-export type PackLaneView = { label: string; detail: string; tone: LaneTone; fingerprint: string | null };
+/** age: null when builtAt/now are not supplied (never a guessed age). */
+export type PackAge = { text: string; stale: boolean; ageDays: number | null };
+export type PackLaneView = { label: string; detail: string; tone: LaneTone; fingerprint: string | null; age: PackAge | null };
 
 export const PACK_TRUST_TEXT: Readonly<Record<PackTrust, string>> = {
   'bundled-reviewed': 'Bundled and reviewed',
@@ -84,13 +94,37 @@ export function packOriginText(provider: PackProvider | undefined, trust: PackTr
   return 'Built from public policy text, not from your page';
 }
 
+const DAY_S = 86_400;
+const epochS = (i: Instant): number | null => { try { return Temporal.Instant.from(i).epochMilliseconds / 1000; } catch { return null; } };
+const ymd = (i: Instant): string => i.slice(0, 10);
+
+/**
+ * F26 cache age: whole days elapsed (floor) from builtAt to now, and validity against validTo
+ * (exclusive: at or after validTo the pack is stale). Missing inputs → no age, or "valid-until not
+ * stated"; a builtAt after now (clock skew) → age unknown, never a negative age. Stale whenever
+ * validTo has passed or the age is unknown, so an unmeasurable pack is never shown as current.
+ */
+export function packAge(builtAt: Instant | undefined, validTo: Instant | undefined, now: Instant | undefined): PackAge | null {
+  if (builtAt === undefined || now === undefined) return null;
+  const b = epochS(builtAt), n = epochS(now), v = validTo === undefined ? null : epochS(validTo);
+  if (b === null || n === null || (validTo !== undefined && v === null)) return { text: 'Pack age unknown (unreadable date).', stale: true, ageDays: null };
+  if (b > n) return { text: `Pack build date ${ymd(builtAt)} is after this device’s clock; its age is unknown.`, stale: true, ageDays: null };
+  const days = Math.floor((n - b) / DAY_S);
+  const built = days === 0 ? `Built less than a day ago (${ymd(builtAt)})` : `Built ${days} day${days === 1 ? '' : 's'} ago (${ymd(builtAt)})`;
+  if (v === null || validTo === undefined) return { text: `${built}; no valid-until date stated, so treat it as possibly out of date.`, stale: true, ageDays: days };
+  if (n >= v) return { text: `${built}; out of date since ${ymd(validTo)} — its tests should not be relied on.`, stale: true, ageDays: days };
+  return { text: `${built}; valid until ${ymd(validTo)}.`, stale: false, ageDays: days };
+}
+
 export function packLaneView(p: PackInput): PackLaneView {
-  if (!p) return { label: 'No public pack', detail: 'Only the page itself was used.', tone: 'neutral', fingerprint: null };
+  if (!p) return { label: 'No public pack', detail: 'Only the page itself was used.', tone: 'neutral', fingerprint: null, age: null };
+  const age = packAge(p.builtAt, p.validTo, p.now);
   return {
     label: `${p.packId} v${p.version}`,
-    detail: `${PACK_TRUST_TEXT[p.trust]}. ${packOriginText(p.provider, p.trust, p.tooling)}.`,
-    tone: p.trust === 'bundled-reviewed' ? 'neutral' : 'warning',
+    detail: `${PACK_TRUST_TEXT[p.trust]}. ${packOriginText(p.provider, p.trust, p.tooling)}.${age ? ` ${age.text}` : ''}`,
+    tone: p.trust === 'bundled-reviewed' && !age?.stale ? 'neutral' : 'warning',
     fingerprint: shortDigest(p.digest),
+    age,
   };
 }
 

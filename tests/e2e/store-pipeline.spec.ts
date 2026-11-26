@@ -327,3 +327,42 @@ test.describe('F12 intent matching on the real store (WP4)', () => {
     expect(fig(o, /^Minimum/)).toBe('$26.99');
   });
 });
+
+// ── F35 "Before you pay" on the real store (WP-B). Reads the rendered card only. ───────────────
+test.describe('F35 Before you pay on the real store', () => {
+  test('trial A: three plain statements (today $0.00, renews at $119.88, latest cancel request) plus the cost to the horizon', async () => {
+    const o = await get(A);
+    console.log(`[observation] F35 A: statements=${JSON.stringify(o.before.statements)} cost="${o.before.cost}" unknowns="${o.before.unknowns}" quotes=${o.before.quotes}`);
+    expect(o.before.present).toBe(true);
+    expect(o.before.notice).toBe(''); // fresh page: no stale/unavailable warning
+    expect(o.before.statements).toHaveLength(3);
+    const [s1, s2, s3] = o.before.statements.map((x) => x.replace(NBSP, ' '));
+    expect(s1).toBe('Today you pay $0.00.');
+    expect(s2).toMatch(/^Then it renews automatically at \$119\.88 (?:every|per) year, first .+, unless cancellation takes effect in time\.$/);
+    // The third statement is the exit plan window; its "up to" end is the latest request time (renewal − 72 h − 1 s), UTC.
+    const r = renewalAt(o);
+    expect(r).not.toBeNull();
+    const latest = parseShown(/up to (\d{1,2} \w{3} \d{4}, \d{2}:\d{2}(?::\d{2})?) UTC/.exec(s3 ?? '')?.[1] ?? '');
+    expect(latest, s3).toBe(r! - 72 * 3_600_000 - 1000);
+    // Cost: a projected figure up to the horizon (never "Unknown" when the price is on the page).
+    expect(o.before.cost).toMatch(/^Total: \$\d[\d,]*\.\d{2} if you don’t cancel, up to .+\.$/);
+    expect(o.before.cost).not.toMatch(/Unknown/);
+    // Evidence one click away; display only (no form, never intercepts Pay).
+    expect(o.before.quotes).toBeGreaterThan(0);
+    expect(o.before.hasForm).toBe(false);
+    expect(o.panelText).toContain('Square Deal doesn’t touch the merchant’s Pay button.');
+  });
+
+  test('trial D (renewal price missing): cost is "Unknown" with no numeric projection or maximum; unknowns name the price', async () => {
+    const o = await get('trial-annual-d');
+    console.log(`[observation] F35 D: statements=${JSON.stringify(o.before.statements)} cost="${o.before.cost}" unknowns="${o.before.unknowns}"`);
+    expect(o.before.present).toBe(true);
+    expect(o.before.statements).toHaveLength(3);
+    expect(o.before.cost).toMatch(/^Total: Unknown — some charges aren’t stated clearly\./);
+    // No maximum or projection: the only figure allowed is the stated "Known minimum".
+    expect(o.before.cost).not.toMatch(/if you don’t cancel| to \$|up to \$/);
+    expect(o.before.cost.replace(/Known minimum: \$\d[\d,]*\.\d{2}\./, '')).not.toMatch(/\$\d/);
+    expect(o.before.unknowns).toMatch(/^Unknown: .*the renewal price and schedule \(Annual\)/i);
+    expect(o.before.statements.join(' ')).not.toMatch(/renews automatically at \$0/i);
+  });
+});

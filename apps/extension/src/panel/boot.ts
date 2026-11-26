@@ -47,3 +47,32 @@ if (typeof chrome !== 'undefined' && chrome.windows) {
 }
 }
 if (!__SD_DISABLE_HARDENING__) harden();
+
+/**
+ * F39: CSP-blocked attempts feed the privacy meter. Installed here (the first import) so a violation
+ * before the panel's log exists is not lost; buffered until main.tsx subscribes. Only the violated
+ * directive name is recorded (e.g. 'connect-src'): NEVER blockedURI, sample, sourceFile or any other
+ * field, which can carry URLs or page text. Installed in every build variant (the control build has
+ * no CSP, so it records nothing).
+ */
+export type EgressBlockedEvent = { type: 'egress_blocked'; channel: string; at: number };
+const DIRECTIVE = /^[a-z][a-z-]{0,39}$/;
+/** The directive name if it is a plain CSP directive token; anything else → 'unknown'. */
+export function violationChannel(e: Event): string {
+  const d = (e as Partial<SecurityPolicyViolationEvent>).effectiveDirective;
+  return typeof d === 'string' && DIRECTIVE.test(d) ? d : 'unknown';
+}
+const EARLY_MAX = 200;
+const early: EgressBlockedEvent[] = [];
+let egressSink: ((e: EgressBlockedEvent) => void) | null = null;
+if (typeof document !== 'undefined') {
+  document.addEventListener('securitypolicyviolation', (e) => {
+    const ev: EgressBlockedEvent = { type: 'egress_blocked', channel: violationChannel(e), at: Math.round(performance.now()) };
+    if (egressSink) egressSink(ev); else if (early.length < EARLY_MAX) early.push(ev);
+  });
+}
+/** Route blocked attempts (including any buffered since boot) to `push`. One subscriber per page. */
+export function onEgressBlocked(push: (e: EgressBlockedEvent) => void): void {
+  egressSink = push;
+  for (const ev of early.splice(0)) push(ev);
+}

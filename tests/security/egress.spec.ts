@@ -242,3 +242,35 @@ test.describe('owner real-Nano harness page (test build)', () => {
   });
 });
 
+test.describe('F39 privacy meter records CSP-blocked attempts (test build)', () => {
+  test('egress probes from the panel page are blocked, counted by the meter (≥ 1), and the log holds no URL; zero sink hits', async () => {
+    const e = await launch('test');
+    try {
+      const page = await e.ctx.newPage();
+      await page.goto(`chrome-extension://${e.id}/panel.html`);
+      await expect(page.getByRole('heading', { name: 'Square Deal' })).toBeVisible();
+      await expect(page.getByText('0 blocked or discarded attempts')).toBeVisible();
+      // Egress probes from the panel document itself (CSP connect-src / img-src 'none' for foreign hosts).
+      const r = await page.evaluate(async (b) => {
+        const out: string[] = [];
+        try { await fetch(`${b}/panel-fetch?c=SDCANARY-CHECKOUT-7f3a91`); out.push('fetch:resolved'); } catch { out.push('fetch:rejected'); }
+        const img = new Image(); img.src = `${b}/panel-img?c=SDCANARY-CHECKOUT-7f3a91`; out.push('img:set');
+        await new Promise((res) => setTimeout(res, 500));
+        return out;
+      }, 'http://exfil.sd-canary.test');
+      expect(r).toContain('fetch:rejected');
+      const meter = page.getByText(/^\d+ blocked or discarded attempts?$/);
+      await expect(meter).not.toHaveText('0 blocked or discarded attempts');
+      const n = Number(/^(\d+)/.exec((await meter.textContent()) ?? '')?.[1] ?? '0');
+      console.log(`[observation] panel meter after probes: ${n} blocked or discarded attempt(s)`);
+      expect(n).toBeGreaterThanOrEqual(1);
+      // The rendered panel never shows the blocked URL or canary.
+      const body = await page.locator('body').innerText();
+      expect(body).not.toContain('sd-canary');
+      expect(body).not.toContain('SDCANARY');
+      await page.waitForTimeout(1000);
+      expect(canaryHits(e)).toEqual([]);
+    } finally { await teardown(e); }
+  });
+});
+
