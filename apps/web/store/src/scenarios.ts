@@ -83,7 +83,7 @@ export function fill(text: string, t: Readonly<Record<string, string>>): string 
 const STORE_NOTE = 'This is a fictional company on a demo page. No real products, payments or accounts exist.';
 const SERVICE_FEE = { label: 'Service fee (charged today)', cents: 199n };
 /** Shown in the fine print and the terms of every scenario; identical in every preset. */
-export const ZONE_SENTENCE = 'All dates and times on this page are in UTC.';
+export const ZONE_SENTENCE = 'All times and dates are in UTC.';
 const zoneClause: Clause = { id: 'zone', label: 'Time zone statement', text: ZONE_SENTENCE };
 
 // ---------------------------------------------------------------- Fictional Fitness Plus (trial)

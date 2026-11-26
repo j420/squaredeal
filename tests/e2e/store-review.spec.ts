@@ -15,7 +15,7 @@ test.beforeAll(async () => { ensureStoreBuilt(); srv = await startStoreServer();
 test.afterAll(async () => { await srv.close(); });
 test.use({ timezoneId: 'UTC', locale: 'en-US' });
 
-const ZONE = 'All dates and times on this page are in UTC.';
+const ZONE = 'All times and dates are in UTC.';
 const PRESETS = ['none', 'paraphrase', 'effective-time', 'access-clause', 'remove-price', 'change-total'];
 const finePrint = (page: Page) => page.getByTestId('fine-print');
 const hashT = (page: Page) => new URLSearchParams(new URL(page.url()).hash.slice(1)).get('t');
