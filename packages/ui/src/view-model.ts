@@ -4,13 +4,13 @@
  * (never $0); raw enum names, field ids and engine reason strings are never surfaced.
  */
 import {
-  isDeterminate, refsOf,
+  epochSec, instantFromEpochSec, isDeterminate, refsOf,
   type ConstraintId, type DecisionState, type EvidenceRef, type Fact, type Instant, type Intent, type Money, type Offer,
   type OfferOption, type Plan, type TimeRef,
 } from '@sd/domain';
 import {
   fieldDescriptors,
-  type Breakpoint, type EngineDecision, type EngineWorld, type PlanCandidate, type TrueTotal, type UncertaintyGroup,
+  type Breakpoint, type EngineDecision, type EngineWorld, type ExpectationCheck, type PlanCandidate, type TrueTotal, type UncertaintyGroup,
 } from '@sd/engine';
 import {
   CONSTRAINT_LABELS, DISCLAIMER, STATE_COPY, fieldLabel, readingPhrase,
@@ -100,8 +100,17 @@ export type ScenarioLine = {
   /** "If … and processing takes 24 h or longer: modeled total $119.88, including a renewal charge." */
   sentence: string;
   total: Money | null;
+  /** Some modeled case in this line violates a requirement. */
   adverse: boolean;
+  /**
+   * conflict: a definite violation (engine witness marked definite); may_conflict: a violation that
+   * rests on an unresolved reading or unknown; unknown: no violation but some verdict or total is
+   * unknown; ok: every requirement holds and the total is known in every case of this line.
+   */
+  status: LineStatus;
 };
+export type LineStatus = 'conflict' | 'may_conflict' | 'unknown' | 'ok';
+const STATUS_RANK: Record<LineStatus, number> = { conflict: 0, may_conflict: 1, unknown: 2, ok: 3 };
 
 export type OutcomeGroupView = {
   key: string;
@@ -116,7 +125,11 @@ export type OutcomeGroupView = {
 export type Chip = { key: string; text: string };
 
 export type LatestRequest = {
+  /** Earliest checked request time of the robust window that ends at `at`. */
+  from: Instant | null;
   at: Instant | null;
+  /** False when a size limit cut the plan search short: `at` is then only a lower bound. */
+  searchComplete: boolean;
   firstFailingAfter: Instant | null;
   worstTotal: Money | null;
   text: string;
@@ -181,7 +194,15 @@ function totalPhrase(total: Money | null, ws: EngineWorld[], offer?: Offer): str
 
 const isAdverse = (ws: EngineWorld[]): boolean => ws.some((w) => Object.values(w.constraints).some((c) => c.verdict === 'VIOL'));
 
+function lineStatus(ws: EngineWorld[], definite: ReadonlySet<string>): LineStatus {
+  if (isAdverse(ws)) return ws.some((w) => definite.has(w.worldId)) ? 'conflict' : 'may_conflict';
+  if (ws.length === 0 || ws.some((w) => w.total === null || Object.values(w.constraints).some((c) => c.verdict !== 'SAT'))) return 'unknown';
+  return 'ok';
+}
+const definiteWorlds = (d: EngineDecision): Set<string> => new Set(d.witnesses.filter((x) => x.definite).map((x) => x.worldId));
+
 function groupView(g: UncertaintyGroup, d: EngineDecision, offer?: Offer): OutcomeGroupView {
+  const definite = definiteWorlds(d);
   const cause = causeText(g.cause, offer);
   const prefix = cause ? `If ${cause}` : 'As the page reads';
   const worldsById = new Map(d.worlds.map((w) => [w.worldId, w]));
@@ -219,9 +240,9 @@ function groupView(g: UncertaintyGroup, d: EngineDecision, offer?: Offer): Outco
       phrase = totalPhrase(null, e.ws, offer);
     }
     const head = cause ? (cond ? `If ${cause} and ${cond}` : `If ${cause}`) : cond ? `If ${cond}` : prefix;
-    lines.push({ key: `${choicesKey(g.cause)}|${cond}`, sentence: `${head}: ${phrase}.`, total, adverse: isAdverse(e.ws) });
+    lines.push({ key: `${choicesKey(g.cause)}|${cond}`, sentence: `${head}: ${phrase}.`, total, adverse: isAdverse(e.ws), status: lineStatus(e.ws, definite) });
   }
-  lines.sort((a, b) => Number(b.adverse) - Number(a.adverse) || cmpMinor(a.total, b.total));
+  lines.sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || cmpMinor(a.total, b.total));
   return {
     key: `${g.planId}|${choicesKey(g.cause)}`,
     cause: capitalise(cause ? `if ${cause}` : 'as the page reads'),
@@ -260,6 +281,28 @@ function breakpointText(d: EngineDecision, planId: string | undefined): string |
   return `Turning point${cause ? ` (if ${cause})` : ''}: if processing takes ${above} (cancellation ${effective}), ${verdictPhrase(b.above, constraints)}; if it takes ${below}, ${verdictPhrase(b.below, constraints)}.${exact}`;
 }
 
+const CAP_FACTOR_COPY: Readonly<Record<string, string>> = {
+  candidate_plans: 'the number of plans compared',
+  worlds: 'the number of cases',
+  steps: 'the amount of work per check',
+  horizon: 'how far ahead dates are checked',
+  events: 'the number of charges per case',
+  toggleable_add_ons: 'the number of add-ons compared',
+};
+/** Never blames the page: a size limit is our own. */
+export function capText(factor: string): string {
+  return `Our check was limited in size (${CAP_FACTOR_COPY[factor] ?? 'a built-in limit'}), so not every case was checked.`;
+}
+
+const nextSecond = (i: Instant): Instant => instantFromEpochSec(epochSec(i) + 1n);
+
+/**
+ * The robust request window, claimed only where checked: `at` is the latest robust candidate; the
+ * window starts at the earliest robust candidate of the contiguous robust run ending at `at` (the
+ * engine's constraints are monotone in the request time, so checked ends bound the window). "Before Y"
+ * is said only when Y is exactly one second after `at`; otherwise the next checked failing time is
+ * named without claiming the untested interval. A limited search is reported as a lower bound.
+ */
 function latestRequestOf(plan: EngineDecision | null | undefined, ref: Plan | undefined): LatestRequest | null {
   const ps = plan?.planSearch;
   if (!ps || plan.state === 'STALE' || plan.state === 'UNAVAILABLE') return null;
@@ -267,18 +310,41 @@ function latestRequestOf(plan: EngineDecision | null | undefined, ref: Plan | un
   const addOns = (ref?.addOnIds ?? ps.baseline.addOnIds).join(',');
   const lr = ps.latestRobustRequestAt.find((x) => x.optionId === optionId && x.addOnIds.join(',') === addOns);
   if (!lr) return null;
+  const capGaps = plan.coverage.gaps.flatMap((g) => (g.kind === 'cap' ? [g.factor] : []));
+  const limited = !lr.searchComplete;
+  const capNote = limited ? ` ${capText(capGaps[0] ?? 'candidate_plans')}` : '';
   if (lr.at === null) {
-    const text = plan.state === 'NO_SUPPORTED_PLAN' ? 'No cancellation time we checked works in every modeled case.'
-      : 'No cancellation time can be shown to work in every modeled case, because some terms are unclear or the result conflicts.';
-    return { at: null, firstFailingAfter: null, worstTotal: null, text };
+    const text = limited ? `We found no cancellation time that works in every modeled case among the times we checked.${capNote}`
+      : plan.state === 'NO_SUPPORTED_PLAN' ? 'No cancellation time we checked works in every modeled case.'
+        : 'No cancellation time can be shown to work in every modeled case, because some terms are unclear or the result conflicts.';
+    return { from: null, at: null, firstFailingAfter: null, worstTotal: null, searchComplete: lr.searchComplete, text };
   }
-  const cand: PlanCandidate | undefined = ps.candidates.find((c) => c.plan.optionId === optionId && c.plan.addOnIds.join(',') === addOns && c.plan.cancelRequestAt === lr.at);
-  const worst = cand?.worstTotal ?? null;
-  const by = lr.firstFailingAfter ? `before ${fmtInstantUTC(lr.firstFailingAfter)}` : `by ${fmtInstantUTC(lr.at)}`;
-  const totalTxt = worst ? `the modeled total is at most ${fmtMoney(worst)}` : 'your requirements hold';
+  const same = (c: PlanCandidate): boolean => c.plan.optionId === optionId && c.plan.addOnIds.join(',') === addOns && c.plan.cancelRequestAt !== null;
+  const timed = ps.candidates.filter(same).sort((a, b) => ((a.plan.cancelRequestAt ?? '') < (b.plan.cancelRequestAt ?? '') ? -1 : 1));
+  const iAt = timed.findIndex((c) => c.plan.cancelRequestAt === lr.at);
+  let iFrom = iAt;
+  while (iFrom > 0 && timed[iFrom - 1]?.robust) iFrom--;
+  const fromCand = timed[iFrom];
+  const from = fromCand?.plan.cancelRequestAt ?? lr.at;
+  const earlierFails = iFrom > 0;
+  const worst = timed.slice(iFrom, iAt + 1).reduce<Money | null | 'none'>((acc, c) => {
+    if (acc === null || c.worstTotal === null) return null;
+    if (acc === 'none') return c.worstTotal;
+    return cmpMinor(acc, c.worstTotal) <= 0 ? acc : c.worstTotal;
+  }, 'none');
+  const worstTotal = worst === 'none' ? null : worst;
+  const window = from === lr.at ? `at ${fmtInstantUTC(lr.at)}`
+    : earlierFails ? `between ${fmtInstantUTC(from)} and ${fmtInstantUTC(lr.at)}`
+      : `any time from ${fmtInstantUTC(from)} up to ${fmtInstantUTC(lr.at)}`;
+  const totalTxt = worstTotal ? `the modeled total is at most ${fmtMoney(worstTotal)} in every modeled case` : 'your requirements hold in every modeled case';
+  let after = '';
+  if (limited) after = ` This works at least until ${fmtInstantUTC(lr.at)}; later times weren’t all checked.${capNote}`;
+  else if (lr.firstFailingAfter && lr.firstFailingAfter === nextSecond(lr.at)) after = ` From ${fmtInstantUTC(lr.firstFailingAfter)} it no longer works in every modeled case.`;
+  else if (lr.firstFailingAfter) after = ` The next time we checked, ${fmtInstantUTC(lr.firstFailingAfter)}, doesn’t work in every modeled case; times in between weren’t checked.`;
+  const before = earlierFails ? ` Earlier requests don’t work in every modeled case (for example ${fmtInstantUTC(timed[iFrom - 1]?.plan.cancelRequestAt ?? from)}).` : '';
   return {
-    at: lr.at, firstFailingAfter: lr.firstFailingAfter, worstTotal: worst,
-    text: `Request cancellation ${by} and ${totalTxt} in every modeled case.`,
+    from, at: lr.at, firstFailingAfter: lr.firstFailingAfter, worstTotal, searchComplete: lr.searchComplete,
+    text: `Request cancellation ${window} and ${totalTxt}.${before}${after}`,
   };
 }
 
@@ -326,11 +392,15 @@ function coverageChips(d: EngineDecision, offer?: Offer): Chip[] {
   }
   for (const g of d.coverage.gaps) {
     switch (g.kind) {
-      case 'missing_field': chips.push({ key: `missing:${g.field}`, text: `Not stated on the page: ${fieldLabel(g.field, offer)}.` }); break;
+      case 'missing_field':
+        chips.push({ key: `missing:${g.field}`, text: g.field.startsWith('calendar.')
+          ? `The page doesn’t settle ${fieldLabel(g.field, offer)}, so results that depend on it aren’t definite.`
+          : `Not stated on the page: ${fieldLabel(g.field, offer)}.` });
+        break;
       case 'conflict': chips.push({ key: `conflict:${g.field}`, text: `The page contradicts itself about ${fieldLabel(g.field, offer)}.` }); break;
       case 'non_exhaustive': if (!interp.includes(g.field)) chips.push({ key: `nonex:${g.field}`, text: `The page may allow other readings of ${fieldLabel(g.field, offer)}.` }); break;
       case 'options_incomplete': chips.push({ key: 'options', text: 'We may not have seen every option on the page.' }); break;
-      case 'cap': chips.push({ key: `cap:${g.factor}`, text: 'The check hit a size limit, so a match can’t be shown.' }); break;
+      case 'cap': chips.push({ key: `cap:${g.factor}`, text: `${capText(g.factor)} A match can’t be shown.` }); break;
       case 'unsupported': chips.push({ key: `unsupported:${g.id}`, text: 'The page has a term we can’t model yet.' }); break;
     }
   }
@@ -348,6 +418,36 @@ function unknownFields(d: EngineDecision): string[] {
   return [...fs].sort();
 }
 
+export const CAP_HEADLINE = 'Couldn’t check every case — our check was limited in size';
+/** UNRESOLVED only because a size limit was hit (nothing on the page is missing or ambiguous). */
+export function capOnly(d: EngineDecision): boolean {
+  return d.state === 'UNRESOLVED' && d.coverage.gaps.length > 0 && d.coverage.gaps.every((g) => g.kind === 'cap')
+    && unknownFields(d).length === 0 && d.worlds.every((w) => Object.keys(w.interpretation).length === 0);
+}
+
+/** Engine assumption strings mapped to fixed plain copy by prefix; unrecognised notes are counted, never shown raw. */
+const MODEL_NOTE_COPY: readonly [string, string][] = [
+  ['Horizon is half-open', 'Only charges from the purchase up to (not including) the end of the period you’re checking are counted; dates are checked at most 24 months ahead.'],
+  ['Calendar arithmetic uses', 'Dates are worked out in the merchant’s time zone when the page states it; otherwise results that depend on the time zone aren’t definite.'],
+  ['Month-end overflow', 'A monthly date that doesn’t exist in a month (like the 31st) is moved to that month’s last day; results that depend on this aren’t definite.'],
+  ['Time tick is 1 second', 'Times are checked to the second, across every processing time the page allows.'],
+  ['Extra mandatory fees', 'Extra mandatory fees are counted once, at purchase.'],
+  ['The cutoff fact applies', 'The cancellation deadline is applied to the first renewal; later deadlines are only assumed when the page ties them to the renewal time.'],
+  ['A remaining-fraction exit fee', 'An early-exit fee that depends on rounding the page doesn’t state is shown as a range, never the lower figure alone.'],
+  ['Unknown amounts are never zero', 'Unknown amounts are never counted as zero; known parts are a minimum only.'],
+  ['Modelled outcomes are not', 'These are modeled outcomes, not a promise by the merchant, a prediction of actual charges, or legal advice.'],
+];
+export function modelNotes(engineNotes: readonly string[]): string[] {
+  const out: string[] = [];
+  let unmapped = 0;
+  for (const n of engineNotes) {
+    const hit = MODEL_NOTE_COPY.find(([prefix]) => n.startsWith(prefix));
+    if (hit) out.push(hit[1]); else unmapped++;
+  }
+  if (unmapped > 0) out.push(`Plus ${unmapped} technical modeling note${unmapped === 1 ? '' : 's'} not shown here.`);
+  return uniq(out);
+}
+
 export function decisionView({ decision: d, offer, intent, exitPlan }: DecisionViewInput): DecisionView {
   const pill = pillFor(d.state);
   const checkedPlan = d.planSearch?.recommended ?? d.worlds[0]?.plan;
@@ -357,7 +457,7 @@ export function decisionView({ decision: d, offer, intent, exitPlan }: DecisionV
   const groups = d.state === 'STALE' || d.state === 'UNAVAILABLE' ? [] : groupsSrc.map((g) => groupView(g, d, offer));
   // Hero: the most consequential line of each reading, adverse readings first.
   const heads = groups.map((g) => g.lines[0]).filter((l): l is ScenarioLine => l !== undefined);
-  heads.sort((a, b) => Number(b.adverse) - Number(a.adverse) || cmpMinor(a.total, b.total));
+  heads.sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || cmpMinor(a.total, b.total));
   const conditionalLines = groups.length > 1 || (groups[0]?.lines.length ?? 0) > 1 ? heads : heads.slice(0, 1);
   const conditional = conditionalLines.map((l) => l.sentence);
 
@@ -388,23 +488,24 @@ export function decisionView({ decision: d, offer, intent, exitPlan }: DecisionV
   const witnessRefs: QuoteRef[] = d.witnesses.flatMap((x) => worldById.get(x.worldId)?.cashflows.flatMap((c) => c.refs.map((r) => ({ ...r, field: null, fieldLabel: c.label.toLowerCase() }))) ?? []);
   const quotes = dedupeQuotes([...(offer ? quotesForFields(offer, relevantFields) : []), ...witnessRefs]);
 
+  const inactive = d.state === 'STALE' || d.state === 'UNAVAILABLE';
   return {
     state: d.state,
     pill,
-    headline: pill.headline,
+    headline: capOnly(d) ? CAP_HEADLINE : pill.headline,
     conditional,
     conditionalLines,
     groups,
     overallRange: d.uncertainty?.overallRange ? `${fmtMoney(d.uncertainty.overallRange.min)} to ${fmtMoney(d.uncertainty.overallRange.max)}` : null,
     breakpoint: d.state === 'STALE' || d.state === 'UNAVAILABLE' ? null : breakpointText(d, planId),
     latestRequest: d.state === 'STALE' || d.state === 'UNAVAILABLE' ? null : latestRequestOf(exitPlan ?? (d.query === 'plan' ? d : null), checkedPlan),
-    conflicts: witnessSentences(true),
-    possibleConflicts: witnessSentences(false),
-    chips: d.state === 'STALE' || d.state === 'UNAVAILABLE' ? [] : coverageChips(d, offer),
-    unknowns,
+    conflicts: inactive ? [] : witnessSentences(true),
+    possibleConflicts: inactive ? [] : witnessSentences(false),
+    chips: inactive ? [] : coverageChips(d, offer),
+    unknowns: inactive ? [] : unknowns,
     coverageNote,
-    quotes,
-    modelNotes: d.assumptions,
+    quotes: inactive ? [] : quotes,
+    modelNotes: modelNotes(d.assumptions),
     disclaimer: DISCLAIMER,
   };
 }
@@ -484,17 +585,26 @@ export function exitPlanView(d: EngineDecision, offer?: Offer): ExitPlanView {
   const pill = pillFor(d.state);
   const ps = d.planSearch;
   const reasons: string[] = [];
-  if (ps && d.state === 'NO_SUPPORTED_PLAN') {
-    const v = uniq(ps.candidates.flatMap((c) => c.violated)).map((c) => CONSTRAINT_LABELS[c]);
-    if (v.length > 0) reasons.push(`Every plan we checked conflicts with ${joinAnd(v)}.`);
+  // Never a union across plans: each plan fails for its own reasons (see the table).
+  if (ps && d.state === 'NO_SUPPORTED_PLAN') reasons.push('Each plan we checked conflicts with at least one of your requirements in some modeled case. The table shows which.');
+  const limited = ps?.latestRobustRequestAt.some((x) => !x.searchComplete) ?? false;
+  if (limited) {
+    const factor = d.coverage.gaps.find((g) => g.kind === 'cap');
+    reasons.push(capText(factor?.kind === 'cap' ? factor.factor : 'candidate_plans'));
   }
   if (ps?.message === 'no matching option among inspected choices') reasons.push('No option we could see on the page fits, and the page may have options we didn’t see.');
   if (d.state === 'UNRESOLVED' && reasons.length === 0) reasons.push('Some plans may work, but it depends on terms the page doesn’t state clearly.');
-  const resultWord = (c: PlanCandidate): string => (c.robust ? 'Works in every modeled case' : c.violated.length > 0 ? `Conflicts with ${joinAnd(c.violated.map((x) => CONSTRAINT_LABELS[x]))}` : 'Depends on unclear terms');
+  const definite = definiteWorlds(d);
+  const resultWord = (c: PlanCandidate): string => {
+    if (c.robust) return 'Works in every modeled case';
+    const labels = joinAnd(c.violated.map((x) => CONSTRAINT_LABELS[x]));
+    if (c.violated.length > 0) return c.worldIds.some((w) => definite.has(w)) ? `Conflicts with ${labels}` : `May conflict with ${labels}`;
+    return 'Depends on unclear terms';
+  };
   return {
     state: d.state,
     pill,
-    headline: d.state === 'SUPPORTED_IN_MODEL' ? 'A plan that works in every modeled case' : pill.headline,
+    headline: d.state === 'SUPPORTED_IN_MODEL' ? 'A plan that works in every modeled case' : capOnly(d) ? CAP_HEADLINE : pill.headline,
     plan: ps?.recommended ? planLine(ps.recommended, offer) : null,
     ties: (ps?.ties ?? []).map((p) => planLine(p, offer)),
     latest: latestRequestOf(d, ps?.recommended ?? undefined),
@@ -608,14 +718,39 @@ export function plainLanguageView(offer: Offer, optionId?: string): PlainItem[] 
 
 export type BeforeYouPayView = {
   statements: string[];
-  cost: string;
+  /** Null when stale or unavailable: no totals from an outdated or missing check. */
+  cost: string | null;
   unknowns: string[];
   stale: boolean;
   staleText: string | null;
 };
 
-export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decision?: EngineDecision | null; exitPlan?: EngineDecision | null; stale?: boolean }): BeforeYouPayView {
+/**
+ * Statement 3 when no checked exit window exists. The page's deadline is when cancellation must
+ * take effect; it is never presented as the time to request by unless cancelling counts on request.
+ */
+function exitStatement(offer: Offer, mandatoryFollowOn: boolean, noRenewal: boolean): string {
+  if (mandatoryFollowOn) return 'The follow-on charges are mandatory; cancelling isn’t modeled as avoiding them.';
+  if (noRenewal) return 'Nothing renews, so there’s nothing to cancel, as the page shows it.';
+  const c = offer.cancellation;
+  const cut = isDeterminate(c.cutoff) ? fmtTimeRef(c.cutoff.value) : null;
+  const proc = isDeterminate(c.processing) ? fmtSeconds(c.processing.value.maxSec) : null;
+  if (!cut) return 'How and when to cancel isn’t stated clearly on the page.';
+  if (isDeterminate(c.effectiveOn) && c.effectiveOn.value === 'request') return `To get out: cancelling counts when you request it, and the page’s deadline is ${cut}.`;
+  if (isDeterminate(c.effectiveOn) && c.effectiveOn.value === 'completion') {
+    return `The page’s deadline (${cut}) is when cancellation must take effect; it only takes effect once processed${proc ? `, which can take up to ${proc}` : ', and the processing time isn’t stated'}. Request well before it.`;
+  }
+  return `The page’s deadline is ${cut}, but it isn’t clear whether cancelling counts when you request it or only once processed${proc ? ` (processing can take up to ${proc})` : ''}, so the time you must request by isn’t known.`;
+}
+
+export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decision?: EngineDecision | null; exitPlan?: EngineDecision | null; stale?: boolean; unavailable?: boolean }): BeforeYouPayView {
   const { total: t, offer, decision, exitPlan } = args;
+  if (args.unavailable === true || decision?.state === 'UNAVAILABLE') {
+    return { statements: [], cost: null, unknowns: [], stale: false, staleText: 'We couldn’t check this page right now, so no summary is shown.' };
+  }
+  if (args.stale === true || decision?.state === 'STALE') {
+    return { statements: [], cost: null, unknowns: [], stale: true, staleText: 'The page changed since this summary was made. Check the page again before paying.' };
+  }
   const opt = optionOf(offer, t.optionId);
   const s1 = t.dueNow ? `Today you pay ${fmtMoney(t.dueNow)}.` : 'Today’s charge is unknown: part of it isn’t stated on the page.';
   let s2: string;
@@ -625,18 +760,11 @@ export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decisio
   else if (fx && isDeterminate(fx)) s2 = `You also commit to ${fx.value.count} more charge${fx.value.count === 1 ? '' : 's'} of ${fmtMoney(fx.value.amount)}, ${fmtPeriod(fx.value.period)}.`;
   else if (rec?.kind === 'not_applicable') s2 = 'It doesn’t renew.';
   else s2 = 'Whether it renews isn’t stated clearly on the page.';
-  const stale = args.stale === true || decision?.state === 'STALE';
-  const latest = stale ? null : latestRequestOf(exitPlan, undefined);
+  const latest = latestRequestOf(exitPlan, undefined);
   let s3: string;
   if (latest) s3 = latest.text;
   else {
-    const c = offer.cancellation;
-    const eff = isDeterminate(c.effectiveOn) ? readingPhrase('effectiveOn', c.effectiveOn.value) : null;
-    const cut = isDeterminate(c.cutoff) ? fmtTimeRef(c.cutoff.value) : null;
-    const mandatoryFollowOn = fx !== undefined && isDeterminate(fx);
-    s3 = mandatoryFollowOn ? 'The follow-on charges are mandatory; cancelling isn’t modeled as avoiding them.'
-      : eff || cut ? `To get out: ${[eff ? capitalise(eff) : null, cut ? `the deadline is ${cut}` : null].filter(Boolean).join('; ')}.`
-        : rec?.kind === 'not_applicable' ? 'Nothing renews, so there’s nothing to cancel, as the page shows it.' : 'How cancelling works isn’t stated clearly on the page.';
+    s3 = exitStatement(offer, fx !== undefined && isDeterminate(fx), rec?.kind === 'not_applicable');
   }
   const fromDecision = decision ? unknownFields(decision) : [];
   return {
@@ -645,7 +773,28 @@ export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decisio
       : t.projectedRange ? `${fmtMoney(t.projectedRange.min)} to ${fmtMoney(t.projectedRange.max)} if you don’t cancel, up to ${fmtInstantUTC(t.horizon.to)}.`
         : `Unknown — some charges aren’t stated clearly. Known minimum: ${fmtMoney(t.minimumCommitted)}.`,
     unknowns: uniq([...t.unknowns, ...fromDecision]).sort().map((f) => fieldLabel(f, offer)),
-    stale,
-    staleText: stale ? 'The page changed since this summary was made. Check the page again before paying.' : null,
+    stale: false,
+    staleText: null,
   };
+}
+
+// ── Expectations vs terms (F15) ───────────────────────────────────────────────────────────────
+
+export type ExpectationRow = { key: ConstraintId; requirement: string; status: 'consistent' | 'mismatch' | 'uncertain'; word: string; text: string };
+
+/** Only requirements the user actually set; never attributes intent to the merchant or the user. */
+export function expectationsView(checks: readonly ExpectationCheck[], intent: Intent, state: DecisionState): ExpectationRow[] {
+  if (state === 'STALE' || state === 'UNAVAILABLE') return [];
+  const set: Record<ConstraintId, boolean> = {
+    currency: true, max_total: intent.maxTotal !== undefined, recurrence: true, quantity: intent.quantity !== undefined,
+    access: intent.accessUntil !== undefined, max_exit_fee: intent.maxExitFee !== undefined,
+  };
+  return checks.filter((c) => set[c.constraintId]).map((c) => {
+    const label = CONSTRAINT_LABELS[c.constraintId];
+    const word = c.status === 'consistent' ? 'Consistent' : c.status === 'mismatch' ? 'Mismatch' : 'Unclear';
+    const text = c.status === 'consistent' ? `The terms are consistent with ${label} in every modeled case.`
+      : c.status === 'mismatch' ? `The terms conflict with ${label}.`
+        : `Whether ${label} holds depends on terms that are unclear or unresolved.`;
+    return { key: c.constraintId, requirement: capitalise(label), status: c.status, word, text };
+  });
 }

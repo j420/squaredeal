@@ -4,7 +4,7 @@
  * the saved excerpt is shown with a "page changed" badge. A digest is never presented as proof.
  */
 import type { ReactNode } from 'react';
-import type { Evidence, EvidenceRef } from '@sd/domain';
+import { checkRef, type Evidence, type EvidenceRef } from '@sd/domain';
 import { SOURCE_KIND_COPY } from '../copy.js';
 import { TimeText } from './primitives.js';
 
@@ -22,8 +22,10 @@ export function EvidenceQuote({ quote, registry, currentRevision, onShowOnPage }
   const ev = registry?.get(quote.evidenceId);
   const stale = ev !== undefined && currentRevision !== undefined && currentRevision !== null && ev.revision !== currentRevision;
   const suspicious = ev?.visibility === 'suspicious';
-  const canShow = onShowOnPage !== undefined && ev !== undefined && !stale && !suspicious;
   const ref: EvidenceRef = { evidenceId: quote.evidenceId, quote: quote.quote, ...(quote.start !== undefined ? { start: quote.start } : {}), ...(quote.end !== undefined ? { end: quote.end } : {}) };
+  // Highlight only an exact, unambiguous quote in saved text of the page revision shown now.
+  const located = ev !== undefined && registry !== undefined && checkRef(ref, registry).ok;
+  const canShow = onShowOnPage !== undefined && ev !== undefined && typeof currentRevision === 'string' && ev.revision === currentRevision && !suspicious && located;
   return (
     <figure className="sd-quote">
       <blockquote className="sd-quote__text">{`“${quote.quote}”`}</blockquote>
@@ -32,6 +34,7 @@ export function EvidenceQuote({ quote, registry, currentRevision, onShowOnPage }
         {quote.fieldLabel ? <span> · about {quote.fieldLabel}</span> : null}
         {ev ? <span> · saved <TimeText at={ev.capturedAt} /></span> : null}
         {stale ? <span className="sd-badge sd-badge--stale"><span aria-hidden="true">↻ </span>Page changed — saved excerpt</span> : null}
+        {ev && !located ? <span className="sd-badge sd-badge--warning"><span aria-hidden="true">! </span>Not found exactly once in the saved page text</span> : null}
         {suspicious ? <span className="sd-badge sd-badge--warning"><span aria-hidden="true">! </span>Hidden on the page — not relied on</span> : null}
       </figcaption>
       {canShow ? (

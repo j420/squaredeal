@@ -77,7 +77,11 @@ function CaptureLine({ c }: { c: CaptureStatus }): ReactNode {
 
 export function DecisionFlow(p: DecisionFlowProps): ReactNode {
   const [editingIntent, setEditingIntent] = useState(false);
-  const stale = p.capture.kind === 'changed';
+  const stale = p.capture.kind === 'changed' || p.decision?.state === 'STALE';
+  const unavailable = !stale && p.decision?.state === 'UNAVAILABLE';
+  const inactive = stale || unavailable;
+  // Every consumer gets the same overridden decision: nothing renders from a stale page's worlds.
+  const decision = p.decision && stale ? { ...p.decision, state: 'STALE' as const } : p.decision;
   const offer = p.offer ?? undefined;
   const intent = p.intent ?? undefined;
   const shared = { registry: p.registry, currentRevision: p.currentRevision, onShowOnPage: p.onShowOnPage };
@@ -98,7 +102,7 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
                 <button type="button" className="sd-button sd-button--secondary" onClick={() => setEditingIntent(true)}>Change requirements</button>
               </section>
             ) : null}
-            {p.total ? <TrueTotal total={p.total} offer={offer} /> : null}
+            {p.total ? <TrueTotal total={p.total} offer={offer} stale={stale} unavailable={unavailable} /> : null}
             {offer ? (
               <details className="sd-details">
                 <summary>Plain-language view of the terms</summary>
@@ -107,23 +111,24 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
             ) : null}
           </Step>
           <Step n={2} title="Crash test">
-            {p.decision ? (
-              <CrashTestCard decision={stale ? { ...p.decision, state: 'STALE' } : p.decision} offer={offer} intent={intent} exitPlan={stale ? null : p.exitPlan} {...shared} />
+            {decision ? (
+              <CrashTestCard decision={decision} offer={offer} intent={intent} exitPlan={inactive ? null : p.exitPlan} {...shared} />
             ) : <p className="sd-muted">Check a page and confirm what you want to see the crash test.</p>}
-            {p.decision && p.onCancelAtChange && intent && p.decision.worlds[0] ? (
-              <FutureLab purchaseAt={p.decision.worlds[0].plan.purchaseAt} horizonEnd={intent.horizonEnd} value={p.cancelAt ?? null}
-                onChange={p.onCancelAtChange} result={p.decision} offer={offer} intent={intent} />
+            {decision && !inactive && p.onCancelAtChange && intent && decision.worlds[0] ? (
+              <FutureLab purchaseAt={decision.worlds[0].plan.purchaseAt} horizonEnd={intent.horizonEnd} value={p.cancelAt ?? null}
+                onChange={p.onCancelAtChange} result={decision} offer={offer} intent={intent} />
             ) : null}
           </Step>
           <Step n={3} title="Fill the gap">
-            {p.decision ? <Clarification decision={p.decision} offer={offer} intent={intent} onAnswer={p.onAnswer} /> : null}
-            {p.exitPlan && !stale ? <ExitPlan decision={p.exitPlan} offer={offer} /> : null}
-            {!p.decision && !p.exitPlan ? <p className="sd-muted">Nothing to fill in yet.</p> : null}
-            {p.decision && !p.decision.nextQuestion && !p.exitPlan ? <p className="sd-muted"><StatePill state={p.decision.state} /> No open questions for this check.</p> : null}
+            {decision && !inactive ? <Clarification decision={decision} offer={offer} intent={intent} onAnswer={p.onAnswer} /> : null}
+            {p.exitPlan && !inactive ? <ExitPlan decision={p.exitPlan} offer={offer} /> : null}
+            {inactive ? <p className="sd-muted"><StatePill state={stale ? 'STALE' : 'UNAVAILABLE'} /> {stale ? 'Check the page again to see open questions and exit plans.' : 'Nothing can be filled in until the check can run.'}</p> : null}
+            {!decision && !p.exitPlan ? <p className="sd-muted">Nothing to fill in yet.</p> : null}
+            {decision && !inactive && !decision.nextQuestion && !p.exitPlan ? <p className="sd-muted"><StatePill state={decision.state} /> No open questions for this check.</p> : null}
           </Step>
           <Step n={4} title="Keep a record">
-            {p.total && offer ? <BeforeYouPay total={p.total} offer={offer} decision={p.decision} exitPlan={p.exitPlan} stale={stale} {...shared} /> : null}
-            {p.onSaveRecord ? <button type="button" className="sd-button" onClick={p.onSaveRecord} disabled={!p.decision || stale}>Save a record on this device</button> : null}
+            {p.total && offer ? <BeforeYouPay total={p.total} offer={offer} decision={decision} exitPlan={inactive ? null : p.exitPlan} stale={stale} unavailable={unavailable} {...shared} /> : null}
+            {p.onSaveRecord ? <button type="button" className="sd-button" onClick={p.onSaveRecord} disabled={!decision || inactive}>Save a record on this device</button> : null}
             <PrivacyMeter events={p.privacyEvents} />
           </Step>
         </ol>

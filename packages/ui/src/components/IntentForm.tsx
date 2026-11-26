@@ -3,7 +3,7 @@
  * review + confirm step and only if it passes the domain IntentSchema (explicitlyConfirmed: true).
  * Any edit after review returns to editing, so a stale review can never be confirmed.
  */
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { IntentSchema, InstantSchema, parseAmountEnUS, type Instant, type Intent, type Money, type RecurrencePolicy } from '@sd/domain';
 import { RECURRENCE_POLICY_COPY } from '../copy.js';
 import { fmtInstantUTC, fmtMoney } from '../format.js';
@@ -61,7 +61,9 @@ function build(d: IntentDraft, id: string, now: Instant): Built {
   let accessUntil: Instant | undefined;
   if (d.accessUntil.trim() !== '') {
     const a = utcFromLocalInput(d.accessUntil);
-    if (a) accessUntil = a; else errors.accessUntil = 'Choose a date and time, or leave it empty.';
+    if (!a) errors.accessUntil = 'Choose a date and time, or leave it empty.';
+    else if (a <= now) errors.accessUntil = 'Choose a time in the future, or leave it empty.';
+    else accessUntil = a;
   }
   let quantity: Intent['quantity'];
   if (d.quantityOp !== 'none') {
@@ -88,6 +90,18 @@ export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initi
   const [errors, setErrors] = useState<Partial<Record<keyof IntentDraft, string>>>({});
   const [preview, setPreview] = useState<Omit<Intent, 'confirmedAt' | 'revision'> | null>(null);
   const [revision, setRevision] = useState(0);
+  const reviewHeadingRef = useRef<HTMLParagraphElement>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const reviewButtonRef = useRef<HTMLButtonElement>(null);
+  const prevStage = useRef(stage);
+  // Keep keyboard and screen-reader users in place: focus follows each step of the flow.
+  useEffect(() => {
+    if (prevStage.current === stage) return;
+    if (stage === 'review') reviewHeadingRef.current?.focus();
+    else if (stage === 'confirmed') statusRef.current?.focus();
+    else if (prevStage.current === 'review') reviewButtonRef.current?.focus();
+    prevStage.current = stage;
+  }, [stage]);
 
   const set = <K extends keyof IntentDraft>(k: K, v: IntentDraft[K]): void => {
     setD((x) => ({ ...x, [k]: v }));
@@ -103,8 +117,12 @@ export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initi
   };
   const confirm = (): void => {
     if (stage !== 'review' || !preview) return;
+    // Re-validate at the moment of confirmation: time has passed since Review.
+    const now = clock();
+    const b = build(d, intentId, now);
+    if (!b.ok) { setErrors(b.errors); setStage('edit'); return; }
     const next = revision + 1;
-    const parsed = IntentSchema.safeParse({ ...preview, revision: `r${next}`, confirmedAt: clock() });
+    const parsed = IntentSchema.safeParse({ ...b.intent, revision: `r${next}`, confirmedAt: now });
     if (!parsed.success) { setErrors({ horizonEnd: 'These requirements could not be confirmed. Please check them again.' }); setStage('edit'); return; }
     setRevision(next);
     setStage('confirmed');
@@ -164,11 +182,11 @@ export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initi
         {err('quantityN')}
       </fieldset>
       {stage === 'edit' ? (
-        <button type="button" className="sd-button" onClick={review}>Review requirements</button>
+        <button ref={reviewButtonRef} type="button" className="sd-button" onClick={review}>Review requirements</button>
       ) : null}
       {stage === 'review' && preview ? (
         <div className="sd-review" role="region" aria-label="Review your requirements">
-          <p><strong>Please check these before confirming:</strong></p>
+          <p ref={reviewHeadingRef} tabIndex={-1}><strong>Please check these before confirming:</strong></p>
           <ul className="sd-list">{intentSummary({ ...preview, revision: 'preview', confirmedAt: clock() }).map((s) => <li key={s}>{s}</li>)}</ul>
           <div className="sd-row">
             <button type="button" className="sd-button sd-button--primary" onClick={confirm}>Confirm requirements</button>
@@ -176,7 +194,7 @@ export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initi
           </div>
         </div>
       ) : null}
-      {stage === 'confirmed' ? <p role="status" className="sd-muted">Requirements confirmed. Change any field to review them again.</p> : null}
+      {stage === 'confirmed' ? <p ref={statusRef} tabIndex={-1} role="status" className="sd-muted">Requirements confirmed. Change any field to review them again.</p> : null}
     </section>
   );
 }

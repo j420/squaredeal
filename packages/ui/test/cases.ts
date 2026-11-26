@@ -68,7 +68,8 @@ export const ALL_CASES: (() => Case)[] = [
 export const BANNED_PHRASES = ['safe', 'guaranteed', 'good to go', 'verified by square deal', 'we recommend'];
 export const RAW_STATES = ['SUPPORTED_IN_MODEL', 'VIOLATION_FOUND', 'NO_SUPPORTED_PLAN', 'UNRESOLVED', 'STALE', 'UNAVAILABLE'];
 /** Raw engine identifiers that must not leak into user-facing text. */
-export const RAW_ID_PATTERNS = [/\boption:[a-z]/, /\bcancellation\.[a-z]/, /\baddon:[a-z]/, /~unlisted/, /\b(SAT|VIOL|UNK)\b/, /\bmax_total\b/, /\bno_renewal_charge\b/];
+export const RAW_ID_PATTERNS = [/\boption:[a-z]/, /\bcancellation\.[a-z]/, /\baddon:[a-z]/, /~unlisted/, /\b(SAT|VIOL|UNK)\b/, /\bmax_total\b/, /\bno_renewal_charge\b/,
+  /\bintent\.[a-z]/i, /\boffer\.[a-z]/i, /\bscope\.zone\b/, /\bcalendar\.[a-z]/, /coverage gap/i, /\bhalf-open\b/i, /\[purchase/];
 
 /** Returns the offending phrases/patterns found in `text` (empty = clean). */
 export function bannedIn(text: string): string[] {

@@ -74,6 +74,11 @@
 .sd-scenario__tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 0 6px; margin-right: 2px; border-radius: 4px; border: 1px solid var(--sd-match); color: var(--sd-match); }
 .sd-scenario--conflict { border-left: 3px solid var(--sd-conflict); }
 .sd-scenario--conflict .sd-scenario__tag { border-color: var(--sd-conflict); color: var(--sd-conflict); border-style: double; border-width: 3px; }
+.sd-scenario--may_conflict { border-left: 3px dashed var(--sd-conflict); }
+.sd-scenario--may_conflict .sd-scenario__tag, .sd-expectation--mismatch .sd-scenario__tag { border-color: var(--sd-conflict); color: var(--sd-conflict); border-style: dashed; }
+.sd-scenario--unknown { border-left: 3px dotted var(--sd-depends); }
+.sd-scenario--unknown .sd-scenario__tag, .sd-expectation--uncertain .sd-scenario__tag { border-color: var(--sd-depends); color: var(--sd-depends); border-style: dotted; }
+.sd-expectations { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
 .sd-latest { padding: 8px; border: 1px dashed var(--sd-accent); border-radius: 6px; }
 .sd-latest__label { font-weight: 600; }
 .sd-breakpoint { font-size: 13px; padding-left: 8px; border-left: 3px double var(--sd-line); }

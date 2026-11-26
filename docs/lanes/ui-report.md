@@ -118,3 +118,36 @@ $ npx vitest run --project unit packages/ui/test
 - Answers to clarifications are offered only for enumerable fields.
 - Plain-language restatement is deliberately conservative: dates and number words ("three boxes") fall back to the quote.
 - Not run on a real Chrome side panel; this lane has no extension wiring.
+
+## Review round 1 (four-eyes UI review, 26 Nov) — fixes
+
+Merged the lead branch at `1700dbb` (clean merge). Each item has a regression test in `packages/ui/test/review-regressions.test.tsx`, built from real engine inputs.
+
+| # | Defect | Fix |
+|---|---|---|
+| 1 | Unknown outcomes were tagged "✓ No conflict" | Four tags with icon, word and border style: **Conflicts** (definite witness), **May conflict** (violation that rests on a reading or unknown), **Unknown** (an unknown verdict or a null total), **No conflict** (every requirement SAT and the total known). |
+| 2 | "Request before Y" implied every earlier time works. With access ending on request and access needed until 3 Dec, the copy said "before 5 Dec", but a request on 1 Dec fails. | The window is now built from the contiguous robust run of checked candidates: "between E and L", plus "Earlier requests don't work (for example …)". "From Y it no longer works" appears only when Y = L + 1 s. Otherwise the copy names the next checked failing time and says the times in between weren't checked. |
+| 3 | `searchComplete` was ignored | A limited search reads "This works at least until L; later times weren't all checked", plus a limit reason worded as our own limit. When the size limit is the only gap, the headline is "Couldn't check every case — our check was limited in size". When the wording is also ambiguous, "depends on the page" stays, because it is true. |
+| 4 | A changed or unavailable page still showed stale content | DecisionFlow passes one overridden decision to every child. Conflicts, unknowns and quotes are emptied. FutureLab, Clarification and ExitPlan are hidden. TrueTotal shows a notice instead of figures. BeforeYouPay has no statements and no total; under UNAVAILABLE it has no totals at all. Save is disabled. |
+| 5 | The deadline was quoted as the exit time | The deadline is described as when cancellation must take effect. When it is unclear whether cancelling counts on request, the copy says the time you must request by isn't known, and mentions processing of up to 72 h. |
+| 6 | Non-definite violations were not shown as such | A separate "May conflict — depends on the cases above" list. |
+| 7 | Pseudo-fields fell back to "a term on the page" | Added labels for `scope.zone`, `calendar.*`, `*.first`, `*.appliesTo`, `cap:*` ("our check was limited in size") and `unsupported:*`. Calendar gaps are not phrased as "Not stated on the page". |
+| 8 | Raw engine assumption strings were shown | Mapped by prefix to fixed copy; notes we don't recognise are counted, never shown. `RAW_ID_PATTERNS` now also covers `intent.`, `offer.`, `scope.zone`, `calendar.`, "coverage gap", "half-open" and `[purchase`. |
+| 9 | F15 was not rendered | "What you asked for vs what the terms say" in CrashTestCard, from engine `reconcileExpectations`. Only requirements the user set are listed (Consistent / Mismatch / Unclear), in neutral wording. |
+| 10 | "Show on page" was offered too loosely | Offered only when `currentRevision` is a string equal to `ev.revision` and domain `checkRef` locates the quote exactly once. Otherwise a "Not found exactly once" badge is shown. |
+| 11 | The ExitPlan reason took a union of constraints across plans | The reason no longer combines constraints from different plans. A table row says "Conflicts with" only for definite witnesses, otherwise "May conflict with". |
+| a11y | Focus was lost in IntentForm | Focus moves to the review summary, then to the confirmation status; Edit returns focus to Review. `horizonEnd` and `accessUntil` are re-validated at Confirm with a fresh clock, and a past access date is rejected. |
+
+**Checks after these fixes:**
+- `pnpm install --frozen-lockfile`: ok.
+- `tsc -p tsconfig.json`: rc=0.
+- `eslint .`: rc=0.
+- depcruise: 0 violations (147 modules).
+- `pnpm test:unit`: **474/474** across 28 files. Of these, 110 are UI tests, including 27 regression tests.
+
+**Chromium preview with every `<details>` opened** (`proof/shoot.mjs`):
+- axe: 0 violations at all impact levels.
+- 0 CSP violations; no horizontal overflow from 320 px to 480 px.
+- Screenshots in `packages/ui/proof/` refreshed.
+
+**Still NOT RUN:** axe inside the real extension side panel, and a screen-reader pass.

@@ -187,7 +187,7 @@ describe('ExitPlan (F07/F09)', () => {
     render(<ExitPlan decision={c.exitPlan} offer={c.offer} />);
     const r = screen.getByRole('region', { name: 'Exit plan' });
     expect(r.textContent).toContain('No plan we checked works');
-    expect(r.textContent).toContain('Every plan we checked conflicts with');
+    expect(r.textContent).toContain('Each plan we checked conflicts with at least one of your requirements');
     expect(r.textContent).not.toMatch(/raise|increase|higher budget|spend more/i);
   });
 });
@@ -322,14 +322,20 @@ describe('IntentForm (F11/F12)', () => {
 });
 
 describe('BeforeYouPay (F35) / PlainLanguageView (F30)', () => {
-  it('three statements, cost, unknowns, stale warning; no handlers on anything but its own controls', () => {
+  it('three statements, cost and unknowns; no form element', () => {
     const c = missingPriceB();
-    const { container } = render(<BeforeYouPay total={c.total} offer={c.offer} decision={c.decision} exitPlan={c.exitPlan} stale />);
+    const { container } = render(<BeforeYouPay total={c.total} offer={c.offer} decision={c.decision} exitPlan={c.exitPlan} />);
     expect(container.querySelectorAll('.sd-statements > li')).toHaveLength(3);
     expect(container.textContent).toContain('Unknown — some charges aren’t stated clearly.');
     expect(container.textContent).toContain('Unknown: the renewal price and schedule.');
-    expect(screen.getByRole('status').textContent).toContain('Check the page again before paying');
     expect(container.querySelector('form')).toBeNull();
+  });
+  it('stale: warning only — no statements or totals from the old page', () => {
+    const c = missingPriceB();
+    const { container } = render(<BeforeYouPay total={c.total} offer={c.offer} decision={c.decision} exitPlan={c.exitPlan} stale />);
+    expect(screen.getByRole('status').textContent).toContain('Check the page again before paying');
+    expect(container.querySelectorAll('.sd-statements > li')).toHaveLength(0);
+    expect(container.querySelector('.sd-cost')).toBeNull();
   });
   it('plain-language view shows the original quote unchanged before the restatement', () => {
     const c = ambiguousB();

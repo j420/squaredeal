@@ -6,7 +6,8 @@
 import { useId, type ReactNode } from 'react';
 import type { Evidence, EvidenceRef, Intent, Offer } from '@sd/domain';
 import type { EngineDecision } from '@sd/engine';
-import { decisionView } from '../view-model.js';
+import { reconcileExpectations } from '@sd/engine';
+import { decisionView, expectationsView, type LineStatus } from '../view-model.js';
 import { QuoteList } from './EvidenceQuote.js';
 import { Notice, StatePill, TimeText } from './primitives.js';
 
@@ -21,9 +22,17 @@ export type CrashTestCardProps = {
   onShowOnPage?: ((ref: EvidenceRef) => void) | undefined;
 };
 
+const LINE_TAG: Readonly<Record<LineStatus, { icon: string; word: string }>> = {
+  conflict: { icon: '✕', word: 'Conflicts' },
+  may_conflict: { icon: '!', word: 'May conflict' },
+  unknown: { icon: '?', word: 'Unknown' },
+  ok: { icon: '✓', word: 'No conflict' },
+};
+
 export function CrashTestCard(p: CrashTestCardProps): ReactNode {
   const v = decisionView({ decision: p.decision, ...(p.offer ? { offer: p.offer } : {}), ...(p.intent ? { intent: p.intent } : {}), exitPlan: p.exitPlan ?? null });
   const id = useId();
+  const expectations = p.intent ? expectationsView(reconcileExpectations(p.decision), p.intent, p.decision.state) : [];
   return (
     <section className={`sd-card sd-crash sd-crash--${v.pill.tone}`} aria-labelledby={`${id}-t`}>
       <header className="sd-card__head">
@@ -35,9 +44,9 @@ export function CrashTestCard(p: CrashTestCardProps): ReactNode {
         {v.conditional.length > 0 ? (
           <ul className="sd-scenarios" aria-label="What happens in each case">
             {v.conditionalLines.map((l) => (
-              <li key={l.key} className={`sd-scenario${l.adverse ? ' sd-scenario--conflict' : ''}`}>
+              <li key={l.key} className={`sd-scenario sd-scenario--${l.status}`}>
                 <span className="sd-scenario__tag">
-                  <span aria-hidden="true">{l.adverse ? '✕ ' : '✓ '}</span>{l.adverse ? 'Conflicts' : 'No conflict'}
+                  <span aria-hidden="true">{LINE_TAG[l.status].icon} </span>{LINE_TAG[l.status].word}
                 </span>{' '}
                 {l.sentence}
               </li>
@@ -46,9 +55,10 @@ export function CrashTestCard(p: CrashTestCardProps): ReactNode {
         ) : null}
       </div>
       {v.state === 'STALE' ? <div role="status"><Notice tone="stale">{v.coverageNote}</Notice></div> : null}
+      {v.state === 'UNAVAILABLE' ? <div role="status"><Notice tone="warning">{v.coverageNote}</Notice></div> : null}
       {v.latestRequest ? (
         <p className="sd-latest">
-          <span className="sd-latest__label">Latest request that works in every modeled case: </span>
+          <span className="sd-latest__label">{v.latestRequest.searchComplete ? 'Latest request that works in every modeled case: ' : 'Latest request we found that works in every modeled case: '}</span>
           {v.latestRequest.at ? <TimeText at={v.latestRequest.at} /> : <span>none found</span>}
           <span className="sd-latest__text"> {v.latestRequest.text}</span>
         </p>
@@ -63,6 +73,25 @@ export function CrashTestCard(p: CrashTestCardProps): ReactNode {
         <>
           <h4 className="sd-subhead">What conflicts</h4>
           <ul className="sd-list">{v.conflicts.map((c) => <li key={c}>{c}</li>)}</ul>
+        </>
+      ) : null}
+      {v.possibleConflicts.length > 0 ? (
+        <>
+          <h4 className="sd-subhead">May conflict — depends on the cases above</h4>
+          <ul className="sd-list">{v.possibleConflicts.map((c) => <li key={c}>{c}</li>)}</ul>
+        </>
+      ) : null}
+      {expectations.length > 0 ? (
+        <>
+          <h4 className="sd-subhead">What you asked for vs what the terms say</h4>
+          <ul className="sd-expectations">
+            {expectations.map((e) => (
+              <li key={e.key} className={`sd-expectation sd-expectation--${e.status}`}>
+                <span className="sd-scenario__tag"><span aria-hidden="true">{e.status === 'consistent' ? '✓ ' : e.status === 'mismatch' ? '✕ ' : '? '}</span>{e.word}</span>{' '}
+                <strong>{e.requirement}:</strong> {e.text}
+              </li>
+            ))}
+          </ul>
         </>
       ) : null}
       {v.groups.length > 0 ? (
