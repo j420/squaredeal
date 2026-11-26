@@ -73,7 +73,9 @@ export default tseslint.config(
         { group: ['@sd/testkit', '@sd/testkit/*'], message: 'Test kit is never shipped.' },
       ] }],
       'no-restricted-syntax': ['error',
-        { selector: "MemberExpression[object.object.name='chrome'][object.property.name=/^(tabs|windows|downloads|identity|webRequest|declarativeNetRequest)$/]", message: 'chrome.* API that can cause egress outside CSP (ADR-0004).' },
+        // Navigation/egress-capable chrome APIs. chrome.tabs.sendMessage/query stay allowed (ADR-0005 messaging).
+        { selector: "MemberExpression[object.object.name='chrome'][object.property.name='tabs'][property.name=/^(create|update|duplicate|reload|goBack|goForward|captureVisibleTab)$/]", message: 'chrome.tabs navigation/capture API is egress outside CSP (ADR-0004).' },
+        { selector: "MemberExpression[object.object.name='chrome'][object.property.name=/^(windows|downloads|identity|webRequest|declarativeNetRequest|tabCapture|desktopCapture)$/]", message: 'chrome.* API that can cause egress outside CSP (ADR-0004).' },
         { selector: "AssignmentExpression > MemberExpression.left[property.name=/^(href|src|action|formAction|srcdoc)$/]", message: 'URL-bearing DOM property assignment is an egress/navigation channel.' },
         { selector: "CallExpression[callee.property.name='setAttribute'][arguments.0.value=/^(href|src|action|formaction|srcdoc|ping)$/]", message: 'URL-bearing attribute is an egress/navigation channel.' },
       ],

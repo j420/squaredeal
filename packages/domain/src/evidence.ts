@@ -8,18 +8,6 @@ import { InstantSchema } from './time.js';
 export const SourceKindSchema = z.enum(['checkout', 'advertisement', 'policy', 'help', 'confirmation', 'invoice', 'cancel', 'user_report']);
 export type SourceKind = z.infer<typeof SourceKindSchema>;
 
-export const SourceScopeSchema = z.strictObject({
-  merchantKey: z.string().min(1).max(120),
-  planId: z.string().max(120).optional(),
-  region: z.string().max(16).optional(),
-  version: z.string().max(64).optional(),
-  observedAt: InstantSchema,
-  validFrom: InstantSchema.optional(),
-  validTo: InstantSchema.optional(),
-  language: z.string().min(2).max(16),
-});
-export type SourceScope = z.infer<typeof SourceScopeSchema>;
-
 export const EvidenceIdSchema = z.string().regex(/^ev_[a-z0-9_-]{1,64}$/);
 export type EvidenceId = z.infer<typeof EvidenceIdSchema>;
 
@@ -30,6 +18,39 @@ export const EvidenceRefSchema = z.strictObject({
   end: z.number().int().min(0).optional(),
 });
 export type EvidenceRef = z.infer<typeof EvidenceRefSchema>;
+
+/**
+ * Evidenced merchant time zone (IANA id) as a Fact<string>. Additive, optional (G1 review FR-2/MT-1):
+ * calendar-unit arithmetic that is not backed by a determinate zone fact cannot yield definite
+ * assurance in the engine. Defined here (not via fact.ts factSchema) to avoid an import cycle;
+ * its inferred type is structurally the domain Fact<string>.
+ */
+const zoneValue = z.string().min(1).max(64);
+const refs = (min: number) => z.array(EvidenceRefSchema).min(min).max(8);
+export const ZoneFactSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('observed'), value: zoneValue, refs: refs(1) }),
+  z.strictObject({ kind: z.literal('derived'), value: zoneValue, refs: refs(1), formulaId: z.string().max(64) }),
+  z.strictObject({ kind: z.literal('not_applicable'), refs: refs(1) }),
+  z.strictObject({ kind: z.literal('alternatives'), exhaustive: z.boolean(), candidates: z.array(z.strictObject({
+    altId: z.string().regex(/^[a-z0-9_]{1,32}$/), value: zoneValue, refs: z.array(EvidenceRefSchema).max(8), source: z.enum(['wording', 'hypothesis']),
+  })).min(2).max(4) }),
+  z.strictObject({ kind: z.literal('unknown'), missing: z.string().max(64), reason: z.string().max(200) }),
+  z.strictObject({ kind: z.literal('conflict'), refs: refs(2), reason: z.string().max(200) }),
+]);
+
+export const SourceScopeSchema = z.strictObject({
+  merchantKey: z.string().min(1).max(120),
+  planId: z.string().max(120).optional(),
+  region: z.string().max(16).optional(),
+  version: z.string().max(64).optional(),
+  observedAt: InstantSchema,
+  validFrom: InstantSchema.optional(),
+  validTo: InstantSchema.optional(),
+  language: z.string().min(2).max(16),
+  /** Evidenced merchant time zone for calendar arithmetic (optional; absent = not evidenced). */
+  zone: ZoneFactSchema.optional(),
+});
+export type SourceScope = z.infer<typeof SourceScopeSchema>;
 
 export const EvidenceSchema = z.strictObject({
   id: EvidenceIdSchema,

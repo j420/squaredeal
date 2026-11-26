@@ -59,10 +59,12 @@ export function enumerateWorlds(ctx: SimCtx, budget: Budget): Enumeration {
  */
 export function definiteViolation(n: WorldNode, c: ConstraintId): boolean {
   switch (n.kind) {
-    case 'leaf': return n.world.constraints[c].verdict === 'VIOL';
+    // A VIOL that still names unknowns (e.g. an unevidenced calendar interpretation) is not definite.
+    case 'leaf': { const r = n.world.constraints[c]; return r.verdict === 'VIOL' && r.dependsOnUnknown.length === 0; }
     case 'env': return n.atoms.some((a) => definiteViolation(a.node, c));
-    // Non-exhaustive branches carry an extra UNLISTED child (field treated as unknown), so every
-    // reading — listed or not — must violate.
+    // Non-exhaustive branches (including every set with a model hypothesis, SEM-2) carry an extra
+    // UNLISTED child (field treated as unknown), so every reading — listed or not — must violate:
+    // a definite violation never rests on a hypothesis.
     case 'interp': return n.children.length > 0 && n.children.every((ch) => definiteViolation(ch.node, c));
     case 'truncated': return false;
   }

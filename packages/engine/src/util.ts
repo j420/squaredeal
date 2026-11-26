@@ -8,10 +8,14 @@ export const uniqSorted = (xs: Iterable<string>): string[] => [...new Set(xs)].s
 export const bigMin = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 export const bigMax = (a: bigint, b: bigint): bigint => (a > b ? a : b);
 export const bigAbs = (a: bigint): bigint => (a < 0n ? -a : a);
-export const at = (s: bigint): string => instantFromEpochSec(s);
+/** Instant string for epoch seconds; the out-of-range sentinel (see caltime.ts) is only ever traced. */
+export const at = (s: bigint): string => (s >= 1n << 52n ? 'beyond-representable-range' : instantFromEpochSec(s));
 
 export function canonicalRefs(refs: readonly EvidenceRef[]): EvidenceRef[] {
-  const key = (r: EvidenceRef): string => `${r.evidenceId}\u0000${String(r.start ?? -1).padStart(8, '0')}\u0000${r.quote}`;
+  // Key over every EvidenceRef field (G1 review SEM-7): refs differing only in `end` are both kept,
+  // exact duplicates collapse, and the order does not depend on input order.
+  const off = (n: number | undefined): string => (n === undefined ? '-' : String(n).padStart(12, '0'));
+  const key = (r: EvidenceRef): string => `${r.evidenceId}\u0000${off(r.start)}\u0000${off(r.end)}\u0000${r.quote}`;
   const seen = new Map<string, EvidenceRef>();
   for (const r of refs) seen.set(key(r), r);
   return [...seen.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, r]) => r);
