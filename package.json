@@ -16,7 +16,7 @@
     "test:e2e": "pnpm build && playwright test --project e2e",
     "check:boundaries": "depcruise packages apps --config .dependency-cruiser.cjs",
     "check:secrets": "secretlint \"**/*\"",
-    "build": "node apps/extension/build.mjs all",
+    "build": "node apps/extension/build.mjs all && pnpm --filter @sd/web build",
     "build:release": "node apps/extension/build.mjs release",
     "verify:release": "node scripts/verify-release.mjs",
     "eval:real": "node scripts/eval-real-instructions.mjs"

@@ -19,7 +19,8 @@ function rangeOf(totals: (Money | null)[]): { min: Money; max: Money } | null {
 
 export function uncertaintyOf(pe: PlanEval): Uncertainty {
   const nonExhaustive = new Set(pe.coverage.gaps.flatMap((g) => (g.kind === 'non_exhaustive' ? [g.field] : [])));
-  const capped = pe.coverage.gaps.some((g) => g.kind === 'cap');
+  // Caps and unsupported constructs mean the declared space is not exhausted: no ranges (SEM-3).
+  const capped = pe.coverage.gaps.some((g) => g.kind === 'cap' || g.kind === 'unsupported');
   const byCause = new Map<string, typeof pe.worlds>();
   for (const w of pe.worlds) {
     const k = choicesKey(w.interpretation);

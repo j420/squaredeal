@@ -23,6 +23,25 @@ export const DEFAULT_LIMITS: Limits = {
   maxToggleableAddOns: 2,
 };
 
+/**
+ * Hard maxima (G1 review SEM-10): caller-supplied limits are clamped to these. The horizon and
+ * world caps are the H caps of IMPLEMENTATION_PLAN §6.3 and cannot be raised.
+ */
+export const HARD_LIMITS: Limits = {
+  maxWorldsPerPlan: 128,
+  maxSteps: 1_000_000,
+  maxHorizonMonths: 24,
+  maxEventsPerWorld: 1024,
+  maxCandidatePlans: 256,
+  maxToggleableAddOns: 4,
+};
+
+/** H input caps (IMPLEMENTATION_PLAN §6.3): more options/add-ons are rejected as input errors. */
+export const MAX_OPTIONS = 6;
+export const MAX_ADD_ONS = 8;
+/** Money cap (domain MINOR_RE): sums above it are reported as a `cap:money` gap, never thrown. */
+export const MAX_MINOR = 10n ** 16n - 1n;
+
 /** Time tick for boundary ± tick candidates (seconds), versioned with the engine. */
 export const TICK_SEC = 1n;
 
@@ -32,7 +51,11 @@ export type EngineInput = {
   now: Instant;
   /** 0 plans → verify the as-selected baseline; 1 → verify that plan; ≥2 → plan query over them. */
   plans?: Plan[];
-  /** IANA zone for calendar arithmetic. The domain SourceScope carries no zone yet; default 'UTC'. */
+  /**
+   * IANA zone used to *compute* calendar arithmetic when `offer.scope.zone` is not a determinate
+   * fact (default 'UTC'). It is not evidence: calendar arithmetic in an unevidenced zone adds a
+   * `missing_field scope.zone` gap. Must equal `offer.scope.zone` when that is determinate.
+   */
   zone?: string;
   packVersions?: string[];
   limits?: Partial<Limits>;
@@ -51,6 +74,8 @@ export type UncertainCharge = { id: string; at: Instant; amount: Money | null; l
 export type ExitFeeState =
   | { kind: 'none' }
   | { kind: 'known'; amount: Money; at: Instant | 'unknown'; inHorizon: boolean | 'unknown' }
+  /** Fee known only up to the merchant's (unevidenced) rounding: floor..ceil (G1 review MT-2). */
+  | { kind: 'range'; lo: Money; hi: Money; at: Instant | 'unknown'; inHorizon: boolean | 'unknown'; dependsOn: string[] }
   | { kind: 'unknown'; dependsOn: string[] };
 
 export type EngineWorld = WorldResult & {
@@ -116,7 +141,12 @@ export type PlanSearch = {
   recommended: Plan | null;
   /** Other robust plans tied with the recommendation on (edits, worst total) — F09. */
   ties: Plan[];
-  latestRobustRequestAt: { optionId: string; addOnIds: string[]; at: Instant | null; firstFailingAfter: Instant | null }[];
+  /**
+   * Latest robust request per (option, add-ons) among the evaluated candidates. `searchComplete`
+   * is false when a candidate cap truncated the search (the value is then only a lower bound).
+   * When `at` is the last second before the horizon end, the robust region reaches the horizon end.
+   */
+  latestRobustRequestAt: { optionId: string; addOnIds: string[]; at: Instant | null; firstFailingAfter: Instant | null; searchComplete: boolean }[];
   message: string | null;
 };
 
