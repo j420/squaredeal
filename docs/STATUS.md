@@ -12,9 +12,9 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 | G0b Real Nano (owner device) | BLOCKED | Owner hardware run pending — `docs/owner-runbook-g0b.md`. Container Chromium reports `availability()=unavailable`. |
 | G0c Real cloud + App Check | BLOCKED | Owner decision ADR-0005 (billing/App Check) + Firebase project pending. |
 | G1 Domain + solver | IN_PROGRESS | Engine built (65c883f) and adversarially reviewed: 4 lenses, independent brute-force reference fuzzing ~45k cases, 0 core verify/plan disagreements; 31 edge-case findings (1 critical false-SUPPORTED) fixed in f859bc9 with 65 regression tests (55 fail on pre-fix engine). unit 157/157, property 10/10 (seed 20261126), security 10/10. Re-verification of fixes running; PASS pending it. |
-| G2 Private extension | NOT_STARTED | — |
-| G3 Public hybrid collaboration | NOT_STARTED | — |
-| G4 Lifecycle + redress | NOT_STARTED | — |
+| G2 Private extension | IN_PROGRESS | All lanes merged; end-to-end panel 8e37aa0 (capture → rules/guarded Nano → engine → UI) verified in a clean checkout: unit 500/500, Playwright 168/168 incl. panel-flow (real Chromium, rules-only, zero egress, axe 0 serious). Open: review fixes in flight (capture hiding/PII, extract false facts + control scoping, UI honesty), evidenced-absence wording, real Nano (G0b). |
+| G3 Public hybrid collaboration | IN_PROGRESS | Studio, C1/C2 prompts, pack validator/importer merged; review H-1/M-1..M-5 fixed. BLOCKED for PASS: no real cloud run (owner Firebase project). |
+| G4 Lifecycle + redress | IN_PROGRESS | Records package merged (event store, reconciliation, AES-GCM store, ICS, request draft; real-Chromium restart/tamper spec PASS). Review fixes in flight (zone-unknown reminder, correction chains, drafts). Panel saves in-memory only; owner Chrome restart NOT RUN. |
 | G5 Hackathon evaluation + release | NOT_STARTED | — |
 | G6 Extension complete | NOT_STARTED | — |
 | G7 Production integrations | NOT_STARTED | — |
@@ -39,33 +39,33 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 | F14 | Consent Replay | NOT_STARTED | — |
 | F15 | Consent Reconciliation | IN_PROGRESS | Engine side CI: reconcileExpectations uses relevant worlds and complete coverage only. UI pending. |
 | F16 | Promise Differential | NOT_STARTED | — |
-| F17 | Living Receipt | NOT_STARTED | — |
-| F18 | Expected-vs-Actual Reconciliation | NOT_STARTED | — |
+| F17 | Living Receipt | IN_PROGRESS | Event-sourced status merged; correction-chain fix in flight. |
+| F18 | Expected-vs-Actual Reconciliation | IN_PROGRESS | Reconciliation pair (model vs intent) merged; zone-fallback fix in flight. |
 | F19 | Continuous Commitment Verification | IN_PROGRESS | Panel controller CI (7b77886): revision change → STALE / interrupted; out-of-order results discarded. Capture lane (C) merge pending. |
 | F20 | Evidence Review Engine | NOT_STARTED | — |
-| F21 | Private Policy Engine | IN_PROGRESS | Local half: guarded adapter + fail-closed proven (CI). Real local call (RR G0b) and cloud half (G0c/G3) not done. |
-| F22 | Adversarial Test Generator | NOT_STARTED | — |
-| F23 | Reusable Intelligence Packs | NOT_STARTED | — |
+| F21 | Private Policy Engine | IN_PROGRESS | Local: rules + guarded N1 wired in panel (rules-only proven in real Chromium; real Nano NOT RUN). Cloud: studio + C1 prompt (real cloud NOT RUN). |
+| F22 | Adversarial Test Generator | IN_PROGRESS | C2 prompt + validator (review false-acceptances fixed). Real cloud generation NOT RUN. |
+| F23 | Reusable Intelligence Packs | IN_PROGRESS | Pack build/JCS digest/import with trust from provenance; validTo required ≤366d. Not yet wired into the panel. |
 | F24 | Personal Commitment Solver | PARTIAL | CI (pure, synthetic): oracle A, A′, B, C, F10, F31 exact; properties I1–I8 + Z1; caps/conflict/unsupported/zone never SUPPORTED. Pending: fix re-verification; case D lives in records (G4). |
-| F25 | Evidence Graph | NOT_STARTED | — |
+| F25 | Evidence Graph | IN_PROGRESS | Exact-quote refs, evidence registry in panel, quotes rendered; 'Show on page' not implemented. |
 | F26 | Offline Intelligence | NOT_STARTED | — |
 | F27 | Privacy Firewall | PARTIAL | CI PASS for extension pages + SW: missing API, unavailable, raw-SDK fallthrough blocked by CSP, 9 CSP-governed channels, navigation + WebRTC disabled by runtime hardening, control build leaks all 12 TCP channels + UDP STUN (`tests/security/egress.spec.ts`). Not yet: content-script capture canaries (G2), failed-init/offline/timeout on real Nano (G0b RR). |
-| F28 | Checkout Mutation Lab | NOT_STARTED | — |
-| F29 | Scan | NOT_STARTED | — |
-| F30 | Honest View | NOT_STARTED | — |
+| F28 | Checkout Mutation Lab | PARTIAL | Store mutation lab (presets + free edit) with fact-preserving paraphrase tests; panel STALE on page change proven e2e. Outcome change per mutation awaits evidenced-absence + control scoping fixes. |
+| F29 | Scan | NOT_STARTED | Rules for renewal/add-on patterns not yet surfaced in UI. |
+| F30 | Honest View | IN_PROGRESS | PlainLanguageView (quote-first, conservative). |
 | F31 | True Total | IN_PROGRESS | Engine side CI: 999+2×2999=6997, unknown tax → unknown, currency mismatch rejected, minimum includes exit exposure. UI pending (lane E merge). |
 | F32 | Disarm | NOT_STARTED | — |
-| F33 | Promise Receipt | NOT_STARTED | — |
+| F33 | Promise Receipt | PARTIAL | AES-GCM store with AAD + hash chain; real-Chromium restart/tamper spec PASS (CI). Owner desktop Chrome NOT RUN; panel uses in-memory store only. |
 | F34 | Drift Watch | NOT_STARTED | — |
-| F35 | Before You Pay | NOT_STARTED | — |
+| F35 | Before You Pay | IN_PROGRESS | BeforeYouPay rendered in panel e2e; stale/unavailable honesty fixes pending lane E push. |
 | F36 | Escape Hatch | NOT_STARTED | — |
-| F37 | Case File | NOT_STARTED | — |
+| F37 | Case File | IN_PROGRESS | Local request draft merged; label-grounding fix in flight. Synthetic cloud C3 NOT STARTED. |
 | F38 | My Subscriptions | NOT_STARTED | — |
-| F39 | Live Privacy Meter | IN_PROGRESS | Content-free event log + panel counts (CI: no canary in events). No real-run figures yet. |
-| F40 | Inference Source Badge | IN_PROGRESS | Source read from SDK `inferenceSource`; non-`on_device` results discarded (CI, fake model). Badge UI + real metadata (RR) pending. |
+| F39 | Live Privacy Meter | IN_PROGRESS | Panel privacy log counts (on-device runs, guard refusals, blocked attempts) from content-free events. |
+| F40 | Inference Source Badge | IN_PROGRESS | Provenance strip from actual extraction outcome (rules vs on_device) in panel; real on_device metadata NOT RUN. |
 | F41 | Disclosure Score | NOT_STARTED | — |
-| F42 | Renewal Reminders | NOT_STARTED | — |
-| F43 | Interactive Test Store | NOT_STARTED | — |
+| F42 | Renewal Reminders | IN_PROGRESS | ICS builder (RFC 5545, injection tests); not wired to a download in the panel. |
+| F43 | Interactive Test Store | PARTIAL | 12 fictional scenarios, demo clock (defaults to real time), order date, UTC clause, axe 0, zero egress (e2e). Hosted deploy NOT RUN. |
 | F44 | Collective Pattern Intelligence | NOT_STARTED | — |
 | F45 | Cross-Merchant Commitment Optimizer | NOT_STARTED | — |
 | F46 | Commitment Portfolio | NOT_STARTED | — |
