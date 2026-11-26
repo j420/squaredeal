@@ -7,9 +7,19 @@ import { useId, type ReactNode } from 'react';
 import type { Evidence, EvidenceRef, Intent, Offer } from '@sd/domain';
 import type { EngineDecision } from '@sd/engine';
 import { reconcileExpectations } from '@sd/engine';
-import { decisionView, expectationsView, type LineStatus } from '../view-model.js';
+import { decisionView, expectationsView, type LineStatus, type Pill } from '../view-model.js';
 import { QuoteList } from './EvidenceQuote.js';
-import { Notice, StatePill, TimeText } from './primitives.js';
+import { Notice, TimeText } from './primitives.js';
+
+/** Same markup as StatePill, but from the view's pill (whose word may be neutralised, e.g. for a user's own note). */
+export function ViewPill({ pill }: { pill: Pill }): ReactNode {
+  return (
+    <span className={`sd-pill sd-pill--${pill.tone}`}>
+      <span className={`sd-pill__icon sd-shape--${pill.shape}`} aria-hidden="true">{pill.icon}</span>
+      <span className="sd-pill__word">{pill.word}</span>
+    </span>
+  );
+}
 
 export type CrashTestCardProps = {
   decision: EngineDecision;
@@ -30,14 +40,14 @@ const LINE_TAG: Readonly<Record<LineStatus, { icon: string; word: string }>> = {
 };
 
 export function CrashTestCard(p: CrashTestCardProps): ReactNode {
-  const v = decisionView({ decision: p.decision, ...(p.offer ? { offer: p.offer } : {}), ...(p.intent ? { intent: p.intent } : {}), exitPlan: p.exitPlan ?? null });
+  const v = decisionView({ decision: p.decision, ...(p.offer ? { offer: p.offer } : {}), ...(p.intent ? { intent: p.intent } : {}), exitPlan: p.exitPlan ?? null, registry: p.registry });
   const id = useId();
   const expectations = p.intent ? expectationsView(reconcileExpectations(p.decision), p.intent, p.decision.state) : [];
   return (
     <section className={`sd-card sd-crash sd-crash--${v.pill.tone}`} aria-labelledby={`${id}-t`}>
       <header className="sd-card__head">
         <h3 className="sd-card__title" id={`${id}-t`}>Crash test result</h3>
-        <StatePill state={v.state} />
+        <ViewPill pill={v.pill} />
       </header>
       <div className="sd-live" aria-live="polite" aria-atomic="true">
         <p className="sd-headline">{v.headline}</p>
