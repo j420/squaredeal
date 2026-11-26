@@ -75,4 +75,9 @@ export default tseslint.config(
         { property: 'href', message: 'Resource/navigation egress from merchant origin.' }],
     },
   },
+  {
+    // Tests may assert presence with non-null assertions; production code may not.
+    files: ['**/test/**/*.ts', 'tests/**/*.ts'],
+    rules: { '@typescript-eslint/no-non-null-assertion': 'off' },
+  },
 );

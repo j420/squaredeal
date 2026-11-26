@@ -48,7 +48,7 @@ export type Evidence = z.infer<typeof EvidenceSchema>;
 
 /** Canonical text normalization: NFC, collapse whitespace. Never removes words (negations survive). */
 export function normalizeText(s: string): string {
-  return s.normalize('NFC').replace(/[  -​  　]/g, ' ').replace(/\s+/g, ' ').trim();
+  return s.normalize('NFC').replace(/[\u00A0\u2000-\u200B\u202F\u205F\u3000]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 export type RefCheck = { ok: true; start: number; end: number } | { ok: false; reason: string };

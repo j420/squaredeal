@@ -1,0 +1,23 @@
+# CI (ADR-0002/0004). Fake model adapters only — CI never runs or claims real inference.
+name: ci
+on: [push, pull_request]
+permissions: { contents: read }
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.28.0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22.23.5, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm check:boundaries
+      - run: pnpm check:secrets
+      - run: pnpm test:unit
+      - run: pnpm test:property
+      - run: pnpm build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --project security

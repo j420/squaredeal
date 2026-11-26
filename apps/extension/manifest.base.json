@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Square Deal",
+  "description": "Checks what a checkout commits you to, using on-device AI and exact calculations.",
+  "minimum_chrome_version": "138",
+  "action": { "default_title": "Square Deal" },
+  "side_panel": { "default_path": "panel.html" },
+  "background": { "service_worker": "sw.js", "type": "module" },
+  "permissions": ["sidePanel", "scripting", "activeTab"],
+  "externally_connectable": { "ids": [] }
+}

@@ -10,3 +10,4 @@ playwright-report/
 .firebase/
 evidence/**/raw/
 .DS_Store
+firebase.web-config.local.json

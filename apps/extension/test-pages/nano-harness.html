@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Square Deal — real Nano harness (TEST BUILD ONLY)</title>
+<link rel="stylesheet" href="../src/panel/panel.css"></head>
+<body><main>
+  <h1>Real on-device harness (G0b)</h1>
+  <p class="muted">Test build only. Uses fictional synthetic text. Produces a JSON evidence report you can save and commit to <code>evidence/</code>. Nothing is sent anywhere: this page cannot make network requests.</p>
+  <section class="card" id="env" aria-label="Environment"></section>
+  <section class="card"><div class="row"><span>1. Set up the on-device model (needs a click)</span><button id="arm">Arm</button></div><div id="armOut" class="muted" aria-live="polite"></div></section>
+  <section class="card"><div class="row"><span>2. Run the G0b suite (≈ a few minutes)</span><button id="run">Run</button></div><div id="runOut" class="muted" aria-live="polite"></div></section>
+  <section class="card"><div class="row"><span>3. Save report</span><button id="save" disabled>Save JSON</button></div></section>
+</main>
+<script type="module" src="./nano-harness.ts"></script></body></html>

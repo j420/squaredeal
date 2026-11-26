@@ -30,7 +30,7 @@ describe('evidence refs', () => {
     expect(scopeApplies({ ...scope, planId: 'monthly' }, scope)).toBe('does_not_apply');
     expect(scopeApplies({ ...scope, merchantKey: 'other' }, scope)).toBe('does_not_apply');
     expect(scopeApplies({ ...scope, validTo: '2026-01-01T00:00:00Z' }, scope)).toBe('does_not_apply');
-    const { planId: _p, ...noPlan } = scope;
+    const noPlan: SourceScope = { merchantKey: scope.merchantKey, observedAt: scope.observedAt, language: scope.language };
     expect(scopeApplies(scope, noPlan)).toBe('unknown');
   });
 });
