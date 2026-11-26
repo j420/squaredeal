@@ -5,3 +5,14 @@ main { padding: 12px 0 0; }
 h1 { font-size: 16px; margin: 0 16px 8px; }
 .sd-panel { display: grid; gap: 12px; }
 .sd-panel > .sd-panel__head, .sd-panel > .sd-panel__settings, .sd-panel > .sd-panel__picker, .sd-panel > .sd-panel__note, .sd-panel > .sd-panel__records { margin: 0 16px; }
+.sd-panel > .sd-receipt { margin: 0 16px 16px; }
+.sd-receipt__h { font-size: 14px; margin: 8px 0 0; }
+.sd-receipt__facts { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; }
+.sd-receipt__facts dt { color: var(--sd-muted); font-size: 13px; }
+.sd-receipt__facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.sd-receipt__pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+.sd-receipt__pills .sd-pill { white-space: normal; }
+.sd-receipt__entry p { margin: 2px 0; }
+.sd-receipt__draft { display: grid; gap: 8px; }
+.sd-receipt textarea { font: inherit; width: 100%; box-sizing: border-box; color: var(--sd-fg); background: var(--sd-surface); border: 1px solid var(--sd-line); border-radius: 6px; padding: 6px; }
+.sd-receipt fieldset .sd-button { justify-self: start; }

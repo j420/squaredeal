@@ -3,7 +3,8 @@
  *
  * All data shown comes from the controller (capture → validated extraction → pure engine) or from
  * the guarded local adapter's content-free event log. Nothing here sends data anywhere: the only
- * outputs are controller calls, the local (in-memory) record store and chrome.tabs.query for the
+ * outputs are controller calls, the local (in-memory) record store (incl. user-reported events),
+ * a same-origin blob: download of the calendar reminder, and chrome.tabs.query for the
  * full-tab fallback's tab picker (titles and origins only).
  */
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
@@ -11,6 +12,7 @@ import type { Instant, Intent, LocalCapability } from '@sd/domain';
 import { DecisionFlow, clarificationView, localLaneView, type CaptureStatus, type LocalLaneInput, type PrivacyEvent } from '@sd/ui';
 import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
 import type { PanelController, PanelState } from './controller.js';
+import { ReceiptPanel } from './ReceiptPanel.js';
 
 export type LocalAi = {
   readonly capability: LocalCapability;
@@ -138,6 +140,8 @@ export function App({ controller, local, privacy, target, records, clock }: AppP
   const events = useSyncExternalStore(privacy.subscribe, privacy.snapshot);
   const [intent, setIntent] = useState<Intent | null>(null);
   const [save, setSave] = useState<SaveState>({ kind: 'idle' });
+  /** The last receipt saved in this session; kept across page changes (a receipt is its own locked snapshot). */
+  const [receiptId, setReceiptId] = useState<string | null>(null);
   const [, setPickTick] = useState(0);
   const result = s.phase === 'ready' || s.phase === 'stale' ? s : null;
   const registry = useMemo(() => new Map((result?.evidence ?? []).map((e) => [e.id, e])), [result?.evidence]);
@@ -162,6 +166,7 @@ export function App({ controller, local, privacy, target, records, clock }: AppP
           planLabel: label.slice(0, 120), offer: result.offer, intent: confirmed, decision,
         });
         await records.saveReceipt(receipt, result.evidence);
+        setReceiptId(receipt.receiptId);
         setSave({ kind: 'saved', count: (await records.listReceiptIds()).length });
       } catch (e) {
         setSave({ kind: 'failed', reason: e instanceof Error && e.name === 'ReceiptInputError' ? 'this result can’t back a record (for example it has no modeled charges)' : 'the record could not be saved' });
@@ -211,6 +216,7 @@ export function App({ controller, local, privacy, target, records, clock }: AppP
         {save.kind === 'saved' ? <p role="status">Record saved ({save.count} in this session).</p> : null}
         {save.kind === 'failed' ? <p role="status">Not saved: {save.reason}.</p> : null}
       </section>
+      {receiptId ? <ReceiptPanel key={receiptId} records={records} receiptId={receiptId} clock={clock} /> : null}
     </div>
   );
 }

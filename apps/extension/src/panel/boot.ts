@@ -24,10 +24,16 @@ for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel
 if (typeof window !== 'undefined') {
   Object.defineProperty(window, 'open', { value: () => refuse('window.open'), configurable: false, writable: false });
   // Any click/auxclick/keyboard activation on a link to a non-extension URL is cancelled.
+  // Single exception: a local file download — an anchor with a non-empty `download` attribute
+  // whose href is a blob: URL minted by THIS origin (e.g. the calendar reminder). Such a blob is
+  // in-memory data of this page; no foreign-origin blob, no navigation, nothing else.
   const own = typeof chrome !== 'undefined' && chrome.runtime?.getURL ? chrome.runtime.getURL('') : 'chrome-extension://';
+  const ownBlob = location.origin && location.origin !== 'null' ? `blob:${location.origin}/` : null;
+  const isOwnBlobDownload = (a: HTMLAnchorElement | HTMLAreaElement): boolean =>
+    ownBlob !== null && (a.getAttribute('download') ?? '').trim() !== '' && a.href.startsWith(ownBlob);
   const guard = (e: Event): void => {
     const a = (e.target as Element | null)?.closest?.('a[href], area[href]') as HTMLAnchorElement | HTMLAreaElement | null;
-    if (a && !a.href.startsWith(own)) { e.preventDefault(); e.stopImmediatePropagation(); }
+    if (a && !a.href.startsWith(own) && !isOwnBlobDownload(a)) { e.preventDefault(); e.stopImmediatePropagation(); }
   };
   for (const t of ['click', 'auxclick']) document.addEventListener(t, guard, true);
 }
