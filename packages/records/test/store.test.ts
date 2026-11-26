@@ -369,6 +369,26 @@ describe('F33 encrypted IndexedDB store', () => {
     a.close(); b.close();
   });
 
+  it('stress (lead flake report): 50 iterations of concurrent appends across 2 instances — never a torn read, never a forked chain', async () => {
+    for (let it = 0; it < 50; it++) {
+      globalThis.indexedDB = new IDBFactory();
+      const a = await openEncryptedStore({ db: 'sd-private' });
+      const b = await openEncryptedStore({ db: 'sd-private' });
+      await a.saveReceipt(receipt());
+      const mk = () => ev({ eventType: 'OFFER_OBSERVED' });
+      const writes = [mk(), mk(), mk()].map((e) => a.appendEvent(e)).concat([mk(), mk(), mk()].map((e) => b.appendEvent(e)));
+      // concurrent verified reads from both instances while the writes race
+      const reads = [a, b, a, b].map((st) => st.loadReceipt(RID).then((l) => l.events.length));
+      const [w, r] = await Promise.all([Promise.all(writes), Promise.all(reads)]);
+      expect(w).toEqual(Array(6).fill('appended'));
+      for (const n of r) expect(n).toBeGreaterThanOrEqual(0);
+      const final = await a.loadReceipt(RID);
+      expect(final.events).toHaveLength(6);
+      expect(new Set(final.events.map((e) => e.id)).size).toBe(6);
+      a.close(); b.close();
+    }
+  }, 60_000);
+
   it('resetDemo wipes sd-demo only', async () => {
     const p = await openEncryptedStore({ db: 'sd-private' });
     await p.saveReceipt(receipt());
