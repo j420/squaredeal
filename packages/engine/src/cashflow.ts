@@ -18,6 +18,10 @@ import { at, canonicalRefs, choicesKey, cmpBig, cmpStr, gapKey, sortGaps, sorted
 export const ZONE_FIELD = 'scope.zone';
 export const MONTH_END_FIELD = 'calendar.month_end';
 export const DST_FIELD = 'calendar.dst';
+/** Unsupported construct: a mandatory charge dated before the purchase (whether it is billed at purchase is not evidenced). */
+export const CHARGE_BEFORE_PURCHASE = 'charge_before_purchase';
+/** Pseudo-field: a recurring occurrence on the same instant as a mandatory fixed charge may be the same charge (F3). */
+export const recurringOverlapField = (optionId: string): string => `${optionField(optionId, 'recurring')}.overlap`;
 /**
  * Calendar-derived instants this far past every instant a verdict consults (horizon end,
  * accessUntil, and the latest possible cancellation effective instant) cannot affect any verdict in
@@ -267,16 +271,34 @@ export function simulate(ctx: SimCtx, choices: Readonly<Record<string, string>>,
 
   // A determinate non-zero due-now and a series occurrence at the purchase instant may describe the
   // same charge (MT-7, IMPLEMENTATION_PLAN §6.1/§6.2): overlapping-charge ambiguity, never two definite charges.
-  const overlap = (series: 'fixedCharges' | 'recurring', id: string, c: bigint, amount: Money, label: string, taint: boolean): string => {
-    const field = `${f(series)}.first`;
+  // The same holds for a recurring occurrence on the instant of a mandatory fixed charge (F3:
+  // "3 intro months at $10, then $30/month" read with both series starting on the same date).
+  const overlap = (series: 'fixedCharges' | 'recurring', id: string, c: bigint, amount: Money, label: string, taint: boolean, withFixed = false): string => {
+    const field = withFixed ? recurringOverlapField(option.id) : `${f(series)}.first`;
     s.unknowns.add(field);
     s.open.set(field, 'unknown');
     s.gap({ kind: 'missing_field', field });
     s.uncertain.push({ id, at: at(c), amount, label, dependsOn: [field] });
-    s.step('overlap', `${label} at the purchase instant may be the same charge as the due-now amount; not counted as a separate definite charge`);
+    s.step('overlap', withFixed
+      ? `${label} falls on the same instant as a mandatory fixed charge and may be the same charge; not counted as a separate definite charge`
+      : `${label} at the purchase instant may be the same charge as the due-now amount; not counted as a separate definite charge`);
     events.push({ id, at: c, occurs: 'unk', deps: [field], taint });
     return field;
   };
+  // F4: a mandatory charge dated before the purchase may still be billed (at purchase); whether it is
+  // is not evidenced. Never dropped as zero: an unsupported gap and an uncertain charge (total null;
+  // the lower bound excludes it, so definite violations stay sound).
+  const preField = `unsupported:${CHARGE_BEFORE_PURCHASE}`;
+  const beforePurchase = (id: string, c: bigint, amount: Money, label: string): string => {
+    s.gap({ kind: 'unsupported', id: CHARGE_BEFORE_PURCHASE });
+    s.unknowns.add(preField);
+    s.uncertain.push({ id, at: at(P), amount, label: `${label} (dated ${at(c)}, before purchase)`, dependsOn: [preField] });
+    s.step('before_purchase', `${label} is dated ${at(c)}, before the purchase; whether it is billed is not evidenced (not counted as definite, never as zero)`);
+    events.push({ id, at: P, occurs: 'unk', deps: [preField] });
+    return preField;
+  };
+  /** In-horizon instants of mandatory fixed charges (for the recurring overlap check, F3). */
+  const fixedInstants = new Set<bigint>();
 
   // 2. Mandatory fixed charges.
   const fx = s.read(f('fixedCharges'), option.fixedCharges);
@@ -286,9 +308,10 @@ export function simulate(ctx: SimCtx, choices: Readonly<Record<string, string>>,
       if (!s.event()) break;
       const ck = s.cal(calNth(fst.t, fx.value.period, k, zone), `mandatory charge #${k}`);
       const c = ck.t, taint = fst.taint || ck.taint;
-      if (c < P) { s.step('fixed', `fixed charge #${k} at ${at(c)} precedes purchase; ignored`); continue; }
-      if (!inH(c)) { s.step('fixed', `fixed charge #${k} at ${at(c)} is outside the horizon`); continue; }
       const label = `Mandatory charge ${k + 1} of ${fx.value.count}`;
+      if (c < P) { beforePurchase(`fixed#${k}`, c, s.money(fx.value.amount), label); continue; }
+      if (!inH(c)) { s.step('fixed', `fixed charge #${k} at ${at(c)} is outside the horizon`); continue; }
+      fixedInstants.add(c);
       if (k === 0 && c === P && dueNowPositive) { overlap('fixedCharges', `fixed#${k}`, c, s.money(fx.value.amount), label, taint); continue; }
       s.flow({ id: `fixed#${k}`, at: c, amount: s.money(fx.value.amount), kind: 'charge', label, refs: fx.refs, taint });
       events.push({ id: `fixed#${k}`, at: c, occurs: 'yes', deps: [], taint });
@@ -463,15 +486,45 @@ export function simulate(ctx: SimCtx, choices: Readonly<Record<string, string>>,
   const recurringScanGaps: string[] = [];
   if (ctx.horizonClipped) recurringScanGaps.push('cap:horizon');
   if (rec.k === 'val') {
+    // The latest occurrence dated before purchase (the period in progress at purchase) may be billed (F4).
+    let lastPre: { k: number; c: bigint } | null = null;
+    const flushPre = (): void => {
+      if (lastPre === null) return;
+      recurringUnknownDeps.push(beforePurchase(`recurring#${lastPre.k}`, lastPre.c, rec.value.amount, `Recurring charge ${lastPre.k + 1}`));
+      lastPre = null;
+    };
     for (let k = 0; ; k++) {
       const c = occ(k);
-      if (c === null) { recurringScanGaps.push('cap:events'); break; }
+      if (c === null) { flushPre(); recurringScanGaps.push('cap:events'); break; }
+      if (c < P) { s.step('recurring', `renewal #${k} at ${at(c)} precedes purchase`); lastPre = { k, c }; continue; }
+      flushPre();
       if (c >= H) break;
-      if (c < P) { s.step('recurring', `renewal #${k} at ${at(c)} precedes purchase; ignored`); continue; }
       const st = statusOf(k);
       if (st === 'charged') {
         if (k === 0 && c === P && dueNowPositive) {
           recurringUnknownDeps.push(overlap('recurring', `recurring#${k}`, c, rec.value.amount, `Recurring charge ${k + 1}`, occTaint(k) || statusTaint(k)));
+          continue;
+        }
+        const fixedHere = fixedInstants.has(c) ? s.flows.find((x) => x.at === c && x.id.startsWith('fixed#')) : undefined;
+        if (fixedHere !== undefined) {
+          // F3: one payment or two. A recurring-series payment occurs at c under either reading (the
+          // renewal counts), and at least max(fixed, recurring) is paid there: each evidenced
+          // obligation bounds the payment from below. The other min(·) is an uncertain charge.
+          const taint = occTaint(k) || statusTaint(k) || fixedHere.taint === true;
+          const ra = rec.value.amount;
+          const label = `Recurring charge ${k + 1}`;
+          if (ra.currency === fixedHere.amount.currency) {
+            const fa = fixedHere.amount;
+            const hi = minorOf(ra) > minorOf(fa) ? ra : fa, lo = hi === ra ? fa : ra;
+            const fixedLabel = fixedHere.label;
+            fixedHere.amount = hi;
+            fixedHere.label = `${fixedHere.label} / ${label} (may be one charge)`;
+            fixedHere.refs = [...fixedHere.refs, ...rec.refs];
+            fixedHere.taint = taint;
+            overlap('recurring', `recurring#${k}`, c, lo, `${label} (possibly the same charge as ${fixedLabel.toLowerCase()})`, taint, true);
+          } else overlap('recurring', `recurring#${k}`, c, ra, label, taint, true);
+          recurringCharged++;
+          if (!taint) recurringChargedRobust++;
           continue;
         }
         const taint = occTaint(k) || statusTaint(k);

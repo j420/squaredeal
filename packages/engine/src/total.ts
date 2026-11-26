@@ -8,10 +8,11 @@ import {
 } from '@sd/domain';
 import { effectivePlan, evalPlan, missingOf } from './aggregate.js';
 import { calNth, calRef } from './caltime.js';
-import { addOnZeroChargeField, boundedReadings, effectiveDelayUpper } from './cashflow.js';
+import { CHARGE_BEFORE_PURCHASE, addOnZeroChargeField, boundedReadings, effectiveDelayUpper, recurringOverlapField } from './cashflow.js';
 import { coreVerify, guarded, prepare } from './core.js';
 import { addOnField, optionField } from './fields.js';
 import { baselinePlan, cancelCandidates, worstTotal } from './plan.js';
+import { summaryDependence } from './uncertainty.js';
 import { HARD_LIMITS, MAX_MINOR, type EngineInput, type TrueTotal, type TrueTotalComponent } from './types.js';
 import { at, cmpStr, normalizePlan, uniqSorted } from './util.js';
 
@@ -72,6 +73,8 @@ function trueTotalImpl(input: EngineInput): TrueTotal {
 
   // A series occurrence at the purchase instant next to a non-zero due-now may be the same charge (MT-7).
   const overlapField = (series: 'fixedCharges' | 'recurring'): string => `${optionField(option.id, series)}.first`;
+  // F4: a mandatory charge dated before purchase may be billed at purchase (not evidenced either way).
+  const preField = `unsupported:${CHARGE_BEFORE_PURCHASE}`;
 
   const fxField = optionField(option.id, 'fixedCharges');
   let fixedCount: number | null = 0;
@@ -80,10 +83,16 @@ function trueTotalImpl(input: EngineInput): TrueTotal {
   if (isDeterminate(fx)) {
     fixedCount = fx.value.count;
     const first = calRef(fx.value.first, P, zone).t;
-    for (let k = 0; k < fx.value.count; k++) if (calNth(first, fx.value.period, k, zone).t === P) fixedAtPurchase++;
+    let fixedBefore = 0;
+    for (let k = 0; k < fx.value.count; k++) {
+      const t = calNth(first, fx.value.period, k, zone).t;
+      if (t === P) fixedAtPurchase++;
+      else if (t < P) fixedBefore++;
+    }
     let dueCount: number | null = fixedAtPurchase;
     if (fixedAtPurchase > 0 && dueNowPositive) { dueCount = null; unknowns.add(overlapField('fixedCharges')); }
-    comps.push({ field: fxField, label: 'Mandatory follow-on charges', amount: fx.value.amount, occurrences: fx.value.count, mandatory: true, inDueNow: fixedAtPurchase > 0, inMinimum: true, dueNowCount: dueCount });
+    if (fixedBefore > 0) { dueCount = null; unknowns.add(preField); }
+    comps.push({ field: fxField, label: 'Mandatory follow-on charges', amount: fx.value.amount, occurrences: fx.value.count, mandatory: true, inDueNow: fixedAtPurchase > 0 || fixedBefore > 0, inMinimum: true, dueNowCount: dueCount });
   } else if (fx.kind !== 'not_applicable') {
     // MT-4: an unknown series may start at purchase: due now is unknown, never a definite 0.
     fixedCount = null;
@@ -95,10 +104,15 @@ function trueTotalImpl(input: EngineInput): TrueTotal {
   const rec = option.recurring;
   let recAtPurchase: number | null = 0;
   if (isDeterminate(rec)) {
-    recAtPurchase = calRef(rec.value.first, P, zone).t === P ? 1 : 0;
+    const recFirst = calRef(rec.value.first, P, zone).t;
+    recAtPurchase = recFirst === P ? 1 : 0;
     let dueCount: number | null = recAtPurchase;
     if (recAtPurchase > 0 && dueNowPositive) { dueCount = null; unknowns.add(overlapField('recurring')); }
-    comps.push({ field: recField, label: 'Recurring charge (avoidable only by timely cancellation)', amount: rec.value.amount, occurrences: recAtPurchase, mandatory: recAtPurchase > 0, inDueNow: recAtPurchase > 0, inMinimum: recAtPurchase > 0, dueNowCount: dueCount });
+    // F3: a renewal on the instant of a mandatory fixed charge may be the same charge.
+    else if (recAtPurchase > 0 && fixedAtPurchase > 0) { dueCount = null; unknowns.add(recurringOverlapField(option.id)); }
+    // F4: the period in progress at purchase may be billed at purchase.
+    if (recFirst < P) { dueCount = null; unknowns.add(preField); }
+    comps.push({ field: recField, label: 'Recurring charge (avoidable only by timely cancellation)', amount: rec.value.amount, occurrences: recAtPurchase, mandatory: recAtPurchase > 0, inDueNow: recAtPurchase > 0 || recFirst < P, inMinimum: recAtPurchase > 0, dueNowCount: dueCount });
   } else if (rec.kind !== 'not_applicable') {
     // MT-4: unknown recurrence — its first charge could be due at purchase.
     unknowns.add(recField);
@@ -111,7 +125,7 @@ function trueTotalImpl(input: EngineInput): TrueTotal {
     const am = amountOf(f, a.amount, (v) => v);
     if (am === 'absent') continue;
     const mandatory: boolean | 'unknown' = isDeterminate(a.optional) ? !a.optional.value : 'unknown';
-    if (mandatory === 'unknown') { assumptions.push(`Add-on ${a.id}: optionality unknown; counted in the minimum as possibly mandatory.`); unknowns.add(addOnField(a.id, 'optional')); }
+    if (mandatory === 'unknown') { assumptions.push(`Add-on ${a.id}: optionality unknown; it may be mandatory or removable, so the minimum committed is unknown.`); unknowns.add(addOnField(a.id, 'optional')); }
     let dueNowCount: number | null;
     let occurrences: number;
     if (a.appliesTo === 'due_now') { dueNowCount = 1; occurrences = 1; }
@@ -124,6 +138,20 @@ function trueTotalImpl(input: EngineInput): TrueTotal {
       occurrences = (dn !== 'absent' ? 1 : 0) + (fixedCount ?? 0) + (recAtPurchase ?? 0);
     }
     comps.push({ field: f, label: `Selected add-on ${a.id}`, amount: am, occurrences, mandatory, inDueNow: dueNowCount !== 0, inMinimum: mandatory !== false, dueNowCount });
+  }
+
+  // F2: an unselected add-on whose optionality is not determinate may be mandatory: whatever it would
+  // add is unknown, never 0 (its due-now share, the projection and the minimum are not exact).
+  for (const a of offer.addOns.filter((x) => !plan.addOnIds.includes(x.id) && !isDeterminate(x.optional)).sort((x, y) => cmpStr(x.id, y.id))) {
+    if (a.amount.kind === 'not_applicable' || (isDeterminate(a.amount) && minorOf(a.amount.value) === 0n)) continue;
+    unknowns.add(addOnField(a.id, 'optional'));
+    const am = isDeterminate(a.amount) ? a.amount.value : null;
+    if (am === null) unknowns.add(addOnField(a.id, 'amount'));
+    // Billed due now: a due-now add-on always; a per-charge one unless no charge can fall at purchase.
+    const noChargeAtPurchase = dn === 'absent' && fixedAtPurchase === 0 && fixedCount !== null && recAtPurchase === 0;
+    const dueNowShare = a.appliesTo === 'due_now' || !noChargeAtPurchase;
+    assumptions.push(`Add-on ${a.id}: not selected and its optionality is unknown; it may be mandatory, so totals that would include it are unknown.`);
+    comps.push({ field: addOnField(a.id, 'amount'), label: `Unselected add-on ${a.id} (optionality unknown)`, amount: am, occurrences: 0, mandatory: 'unknown', inDueNow: dueNowShare, inMinimum: true, dueNowCount: dueNowShare ? null : 0 });
   }
 
   const currencies = new Set<Currency>(comps.flatMap((c) => (c.amount ? [c.amount.currency] : [])));
@@ -153,7 +181,11 @@ function trueTotalImpl(input: EngineInput): TrueTotal {
   for (const g of core.coverageGaps) if (g.kind === 'unsupported') unknowns.add(`unsupported:${g.id}`);
   const projCaps = core.coverageGaps.filter((g) => g.kind === 'cap');
   for (const g of projCaps) if (g.factor === 'steps' || g.factor === 'worlds_per_option') unknowns.add('cap:projection');
-  if (projCaps.length === 0 && totals.length > 0 && totals.every((t) => t !== null)) {
+  // F1/F2/F5: totals resting on an unevidenced zone, DST or month-end reading, or on unknown add-on
+  // optionality, are one reading among several: no point value and no range.
+  const projDeps = summaryDependence(offer, core.worlds, core.coverageGaps);
+  for (const d of projDeps) unknowns.add(d);
+  if (projCaps.length === 0 && projDeps.length === 0 && totals.length > 0 && totals.every((t) => t !== null)) {
     const keys = new Set(totals.map((t) => `${t?.currency}:${t?.minor}`));
     if (keys.size === 1) projectedToHorizon = totals[0] ?? null;
     else projectedRange = core.uncertainty?.overallRange ?? null;
@@ -176,17 +208,23 @@ function trueTotalImpl(input: EngineInput): TrueTotal {
   const allRs = cancelCandidates(minEnv, option.id, P, H);
   const rs = du !== null && feeMonotone(option) ? allRs.filter((r) => r === P || r + du >= H) : allRs;
   let minimumCommitted: Money | null = null;
+  // A kept add-on of unknown optionality may be removable: the minimum without it is not evidenced.
+  const unknownOptional = offer.addOns.filter((a) => minAddOns.includes(a.id) && !isDeterminate(a.optional)
+    && !(a.amount.kind === 'not_applicable' || (isDeterminate(a.amount) && minorOf(a.amount.value) === 0n)));
+  for (const a of unknownOptional) unknowns.add(addOnField(a.id, 'optional'));
   if (rs.length + 1 > MIN_CANDIDATES) unknowns.add('cap:candidate_plans');
-  else {
+  else if (unknownOptional.length === 0) {
     let min: Money | null = null;
     let ok = true;
     for (const r of [null, ...rs]) {
       const pe = evalPlan(minEnv, { ...minBase, cancelRequestAt: r === null ? null : at(r) }, minBase);
       const capped = pe.truncated || pe.coverage.gaps.some((g) => g.kind === 'cap');
-      const w = capped ? null : worstTotal(pe);
+      const deps = summaryDependence(offer, pe.worlds, pe.coverage.gaps);
+      const w = capped || deps.length > 0 ? null : worstTotal(pe);
       if (w === null) {
         ok = false;
         for (const x of pe.worlds) for (const u of x.totalUnknowns) unknowns.add(u);
+        for (const d of deps) unknowns.add(d);
         if (capped) unknowns.add('cap:minimum');
         break;
       }

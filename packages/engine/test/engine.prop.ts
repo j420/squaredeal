@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import { addDuration, calendarDays, calendarMonths, epochSec, instantFromEpochSec, minorOf, type Cancellation, type Fact, type Intent, type Offer, type OfferAddOn, type OfferOption, type Plan } from '@sd/domain';
-import { evaluate, planExits, type EngineDecision } from '../src/index.js';
+import { evaluate, planExits, trueTotal, type EngineDecision } from '../src/index.js';
 import { obs, unk, usd } from './fixtures.js';
 
 const NOW = '2026-11-26T00:00:00Z';
@@ -215,6 +215,37 @@ describe('engine properties', () => {
         }
       }
     }), runs(300));
+  }, 600_000);
+
+  it('S1 (final hunt): a numeric minimum, projection or overall range never rests on a calendar, zone, optionality or overlap reading', () => {
+    const determinate = (f: Fact<unknown>): boolean => f.kind === 'observed' || f.kind === 'derived';
+    // Fields whose reading a world total can rest on while the total stays a number.
+    const dependence = (o: Offer, field: string): boolean => {
+      if (field === 'scope.zone' || field.startsWith('calendar.')) return true;
+      if (/^option:[^.]+\.(fixedCharges|recurring)\.(first|overlap)$/.test(field) || /^addon:[^.]+\.appliesTo$/.test(field)) return true;
+      const m = /^addon:([^.]+)\.optional$/.exec(field);
+      if (!m) return false;
+      const a = o.addOns.find((x) => x.id === m[1]);
+      return a === undefined || !determinate(a.optional);
+    };
+    fc.assert(fc.property(caseArb, ({ offer, intent }) => {
+      const t = trueTotal({ offer, intent, now: NOW });
+      const d = evaluate({ offer, intent, now: NOW, clarify: false });
+      const fields = [...d.worlds.flatMap((w) => w.openFields.map((x) => x.field)), ...d.coverage.gaps.flatMap((g) => ('field' in g ? [g.field] : []))];
+      const deps = [...new Set(fields.filter((f) => dependence(offer, f)))];
+      if (t.minimumCommitted !== null) {
+        expect(deps).toEqual([]);
+        // Every add-on the minimum keeps (selected, not evidenced optional) has evidenced optionality.
+        for (const a of offer.addOns) {
+          const optionalTrue = (a.optional.kind === 'observed' || a.optional.kind === 'derived') && a.optional.value;
+          const kept = a.initiallySelected && !optionalTrue;
+          const charged = !(a.amount.kind === 'not_applicable' || ((a.amount.kind === 'observed' || a.amount.kind === 'derived') && minorOf(a.amount.value) === 0n));
+          if (kept && charged) expect(determinate(a.optional)).toBe(true);
+        }
+      }
+      if (t.projectedToHorizon !== null || t.projectedRange !== null) expect(deps).toEqual([]);
+      if (d.uncertainty?.overallRange) expect(deps).toEqual([]);
+    }), runs(600));
   }, 600_000);
 
   it('Z1: an offer using calendar durations without an evidenced zone is never SUPPORTED (verify and plan query)', () => {

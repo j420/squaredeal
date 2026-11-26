@@ -778,3 +778,158 @@ describe('reverify ND-5 minimumCommitted for ordinary weekly subscriptions', () 
     }
   });
 });
+
+describe('final hunt F1..F5 money summaries never rest on an unevidenced reading', () => {
+  it('F1: no evidenced zone → no projection, minimum or overall range (the true values differ by zone)', () => {
+    const now = '2027-03-01T02:00:00Z';
+    const noZone = { merchantKey: 'fictional-store', observedAt: now, language: 'en' };
+    const mk = (sc: Offer['scope']): Offer => offer({ scope: sc, options: [option('m', {
+      dueNow: obs(usd(1000)),
+      fixedCharges: obs({ amount: usd(1000), count: 1, period: calendarMonths(1), first: { kind: 'after_purchase', offset: calendarMonths(1) } }),
+    })] });
+    const i = intent({ horizonEnd: '2027-03-31T00:00:00Z', confirmedAt: now, maxTotal: usd(1500) });
+    const d = evaluate({ offer: mk(noZone), intent: i, now });
+    expect(d.state).toBe('UNRESOLVED');
+    expect(d.uncertainty?.overallRange).toBeNull();
+    expect(d.uncertainty?.groups.every((g) => g.range === null && !g.note.includes('bounded, complete'))).toBe(true);
+    const t = trueTotal({ offer: mk(noZone), intent: i, now });
+    expect(t.projectedToHorizon).toBeNull();
+    expect(t.projectedRange).toBeNull();
+    expect(t.minimumCommitted).toBeNull();
+    expect(t.unknowns).toContain('scope.zone');
+    expect(t.dueNow).toEqual(usd(1000)); // due now does not rest on calendar arithmetic
+    // Evidenced New York zone: the fixed charge falls on 29 Mar 01:00Z, inside the horizon.
+    const ny = { ...noZone, zone: obs('America/New_York') };
+    expect(evaluate({ offer: mk(ny), intent: i, now }).state).toBe('VIOLATION_FOUND');
+    const tz = trueTotal({ offer: mk(ny), intent: i, now });
+    expect(tz.projectedToHorizon).toEqual(usd(2000));
+    expect(tz.minimumCommitted).toEqual(usd(2000));
+  });
+
+  it('F2: an unselected add-on of unknown optionality makes due now, projection and minimum unknown', () => {
+    const mk = (optional: Fact<boolean>): Offer => offer({ options: [option('x', { dueNow: obs(usd(1000)) })], addOns: [addOn('svc', { amount: obs(usd(500)), optional, initiallySelected: false })] });
+    const i = intent({ maxTotal: usd(1200) });
+    const d = evaluate({ offer: mk(unk('optional?')), intent: i, now: NOW });
+    expect(d.state).toBe('UNRESOLVED');
+    expect(d.uncertainty?.overallRange).toBeNull();
+    const t = trueTotal({ offer: mk(unk('optional?')), intent: i, now: NOW });
+    expect(t.dueNow).toBeNull();
+    expect(t.projectedToHorizon).toBeNull();
+    expect(t.projectedRange).toBeNull();
+    expect(t.minimumCommitted).toBeNull();
+    expect(t.unknowns).toContain('addon:svc.optional');
+    // Mandatory (determinate): 1500 everywhere, VIOLATION_FOUND.
+    expect(evaluate({ offer: mk(obs(false)), intent: i, now: NOW }).state).toBe('VIOLATION_FOUND');
+    const m = trueTotal({ offer: mk(obs(false)), intent: i, now: NOW });
+    expect([m.dueNow, m.projectedToHorizon, m.minimumCommitted]).toEqual([usd(1500), usd(1500), usd(1500)]);
+    // Evidenced optional and not selected: 1000 everywhere.
+    const o = trueTotal({ offer: mk(obs(true)), intent: i, now: NOW });
+    expect([o.dueNow, o.projectedToHorizon, o.minimumCommitted]).toEqual([usd(1000), usd(1000), usd(1000)]);
+  });
+
+  it('F2 (selected): a kept add-on of unknown optionality leaves the minimum unknown, the as-selected values exact', () => {
+    const o = offer({ options: [option('x', { dueNow: obs(usd(1000)) })], addOns: [addOn('svc', { amount: obs(usd(500)), optional: unk('optional?'), initiallySelected: true })] });
+    const t = trueTotal({ offer: o, intent: intent({ maxTotal: usd(2000) }), now: NOW });
+    expect(t.dueNow).toEqual(usd(1500));
+    expect(t.projectedToHorizon).toEqual(usd(1500));
+    expect(t.minimumCommitted).toBeNull();
+    expect(t.unknowns).toContain('addon:svc.optional');
+  });
+
+  describe('F3: a fixed and a recurring occurrence on the same instant are an overlap ambiguity', () => {
+    const o = offer({ options: [option('m', {
+      dueNow: obs(usd(0), '$0 today'),
+      fixedCharges: obs({ amount: usd(1000), count: 3, period: calendarMonths(1), first: { kind: 'after_purchase', offset: calendarMonths(1) } }, '3 intro months at $10'),
+      recurring: obs({ amount: usd(3000), period: calendarMonths(1), first: { kind: 'after_purchase', offset: calendarMonths(3) } }, 'then $30/month'),
+    })] });
+    const i = (max: number) => intent({ recurrencePolicy: 'recurring_ok', horizonEnd: '2027-03-01T00:00:00Z', maxTotal: usd(max) });
+    it('budget 5500: UNRESOLVED (never a definite double-count violation), overlap gap, uncertain renewal', () => {
+      const d = evaluate({ offer: o, intent: i(5500), now: NOW });
+      expect(d.state).toBe('UNRESOLVED');
+      expect(d.witnesses.some((w) => w.definite)).toBe(false);
+      expect(d.coverage.gaps).toContainEqual({ kind: 'missing_field', field: 'option:m.recurring.overlap' });
+      const w = d.worlds[0];
+      expect(w?.total).toBeNull();
+      // One payment or two on 26 Feb: at least max(1000, 3000) is paid there; 1000 more is uncertain.
+      expect(w?.lowerBound).toEqual(usd(5000));
+      expect(w?.cashflows.filter((c) => c.at === '2027-02-26T00:00:00Z').map((c) => c.amount)).toEqual([usd(3000)]);
+      expect(w?.uncertainCharges.find((c) => c.id === 'recurring#0')?.amount).toEqual(usd(1000));
+      // A recurring-series payment occurs there under either reading.
+      expect(w?.constraints.recurrence.verdict).toBe('SAT');
+      const t = trueTotal({ offer: o, intent: i(5500), now: NOW });
+      expect(t.projectedToHorizon).toBeNull();
+      expect(t.minimumCommitted).toBeNull();
+      expect(t.unknowns).toContain('option:m.recurring.overlap');
+    });
+    it('budget 4500: exceeded under either reading (≥ 5000) → VIOLATION_FOUND stays', () => {
+      expect(evaluate({ offer: o, intent: i(4500), now: NOW }).state).toBe('VIOLATION_FOUND');
+    });
+    it('no_renewal_charge: the renewal occurs under either reading → VIOLATION_FOUND', () => {
+      const d = evaluate({ offer: o, intent: intent({ recurrencePolicy: 'no_renewal_charge', horizonEnd: '2027-03-01T00:00:00Z' }), now: NOW });
+      expect(d.state).toBe('VIOLATION_FOUND');
+      expect(d.worlds[0]?.constraints.recurrence.verdict).toBe('VIOL');
+    });
+    it('both series at the purchase instant with a $0 due now: due now unknown', () => {
+      const p = offer({ options: [option('m', {
+        dueNow: obs(usd(0)),
+        fixedCharges: obs({ amount: usd(1000), count: 1, period: calendarMonths(1), first: { kind: 'after_purchase', offset: seconds(0) } }),
+        recurring: obs({ amount: usd(3000), period: calendarMonths(1), first: { kind: 'after_purchase', offset: seconds(0) } }),
+      })] });
+      // Horizon before the second renewal: 1000 (one charge) or 4000 (two); budget 3000.
+      const j = intent({ recurrencePolicy: 'recurring_ok', horizonEnd: '2026-12-20T00:00:00Z', maxTotal: usd(3000) });
+      const t = trueTotal({ offer: p, intent: j, now: NOW });
+      expect(t.dueNow).toBeNull();
+      expect(t.unknowns).toContain('option:m.recurring.overlap');
+      expect(evaluate({ offer: p, intent: j, now: NOW }).state).toBe('UNRESOLVED');
+    });
+  });
+
+  describe('F4: mandatory charges dated before purchase are never silently dropped', () => {
+    const fixedOffer = (due: number) => offer({ options: [option('m', {
+      dueNow: obs(usd(due)),
+      fixedCharges: obs({ amount: usd(5000), count: 1, period: calendarMonths(1), first: { kind: 'absolute', at: '2026-11-25T00:00:00Z' } }, 'one payment of $50 on Nov 25'),
+    })] });
+    it('fixed charge dated yesterday: not SUPPORTED, unsupported gap, minimum null, uncertain charge', () => {
+      const i = intent({ maxTotal: usd(1000) });
+      const d = evaluate({ offer: fixedOffer(0), intent: i, now: NOW });
+      expect(d.state).toBe('UNRESOLVED');
+      expect(d.coverage.complete).toBe(false);
+      expect(d.coverage.gaps).toContainEqual({ kind: 'unsupported', id: 'charge_before_purchase' });
+      expect(d.worlds[0]?.total).toBeNull();
+      expect(d.worlds[0]?.uncertainCharges.map((c) => c.id)).toContain('fixed#0');
+      const t = trueTotal({ offer: fixedOffer(0), intent: i, now: NOW });
+      expect(t.minimumCommitted).toBeNull();
+      expect(t.dueNow).toBeNull();
+      expect(t.unknowns).toContain('unsupported:charge_before_purchase');
+    });
+    it('a definite violation from charges that are certain still stands', () => {
+      expect(evaluate({ offer: fixedOffer(2000), intent: intent({ maxTotal: usd(1000) }), now: NOW }).state).toBe('VIOLATION_FOUND');
+    });
+    it('yearly renewal dated yesterday: no_renewal_charge is not SUPPORTED', () => {
+      const o = offer({ options: [option('y', {
+        recurring: obs({ amount: usd(9900), period: { unit: 'calendar_year', n: 1 }, first: { kind: 'absolute', at: '2026-11-25T00:00:00Z' } }),
+      })] });
+      const d = evaluate({ offer: o, intent: intent({ recurrencePolicy: 'no_renewal_charge' }), now: NOW });
+      expect(d.state).toBe('UNRESOLVED');
+      expect(d.coverage.gaps).toContainEqual({ kind: 'unsupported', id: 'charge_before_purchase' });
+      expect(d.worlds[0]?.constraints.recurrence.verdict).toBe('UNK');
+    });
+  });
+
+  it('F5: a projection resting on the month-end constrain policy is not exact (verdict unchanged)', () => {
+    const now = '2027-01-31T01:30:00Z';
+    const o = offer({ scope: { merchantKey: 'f', observedAt: now, language: 'en', zone: obs('UTC') }, options: [option('m', {
+      dueNow: obs(usd(1000)),
+      recurring: obs({ amount: usd(1000), period: calendarMonths(1), first: { kind: 'after_purchase', offset: calendarMonths(1) } }),
+    })] });
+    const i = intent({ recurrencePolicy: 'recurring_ok', horizonEnd: '2027-03-01T00:00:00Z', confirmedAt: now, maxTotal: usd(5000) });
+    const d = evaluate({ offer: o, intent: i, now });
+    expect(d.state).toBe('SUPPORTED_IN_MODEL');
+    expect(d.uncertainty?.overallRange).toBeNull();
+    const t = trueTotal({ offer: o, intent: i, now });
+    expect(t.projectedToHorizon).toBeNull();
+    expect(t.projectedRange).toBeNull();
+    expect(t.minimumCommitted).toBeNull();
+    expect(t.unknowns).toContain('calendar.month_end');
+  });
+});

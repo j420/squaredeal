@@ -71,7 +71,7 @@ export function coreVerify(env: Env, plan: Plan): Core {
   const bp = delayBreakpoints(pe);
   return {
     state: verifyState(pe), worlds: pe.worlds, witnesses: pe.witnesses, coverageGaps: pe.coverage.gaps,
-    breakpoints: bp.breakpoints, nonMonotone: bp.nonMonotone, uncertainty: uncertaintyOf(pe), planSearch: null, steps: env.budget.steps,
+    breakpoints: bp.breakpoints, nonMonotone: bp.nonMonotone, uncertainty: uncertaintyOf(pe, env.offer), planSearch: null, steps: env.budget.steps,
   };
 }
 
@@ -83,6 +83,6 @@ export function corePlan(env: Env, plans: Plan[], base: Plan, extraGaps: Coverag
   breakpoints.push(...run.requestBreakpoints);
   return {
     state: run.state, worlds: run.evals.flatMap((e) => e.worlds), witnesses: run.witnesses, coverageGaps: run.coverageGaps,
-    breakpoints, nonMonotone, uncertainty: run.recommended ? uncertaintyOf(run.recommended) : null, planSearch: run.search, steps: env.budget.steps,
+    breakpoints, nonMonotone, uncertainty: run.recommended ? uncertaintyOf(run.recommended, env.offer) : null, planSearch: run.search, steps: env.budget.steps,
   };
 }

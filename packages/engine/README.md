@@ -66,8 +66,17 @@ evidenced: that add-on charge is unknown (`addon:<id>.appliesTo` gap), never def
 **Overlap (MT-7):** a non-zero determinate due-now and a fixed/recurring occurrence #0 exactly at the
 purchase instant may describe the same charge; occurrence #0 is then an uncertain charge (total `null`,
 lower bound keeps the due-now) with gap `option:<id>.recurring.first` / `.fixedCharges.first`, never two
-definite charges. Charges dated before the purchase are ignored with a trace step. Only recurring
-charges can be avoided by cancellation.
+definite charges. Likewise a recurring occurrence on the same instant as a mandatory fixed charge (e.g. "3
+intro months at $10, then $30/month" with both series dated alike) is an uncertain charge with gap
+`missing_field option:<id>.recurring.overlap`, never two definite charges (final hunt F3): one payment or two,
+so the lower bound keeps max(fixed, recurring) at that instant (each evidenced obligation bounds the payment
+from below) and the other amount is the uncertain charge; a recurring-series payment occurs there under
+either reading, so the renewal counts for `recurrence`. **Before purchase (F4):** a mandatory fixed occurrence dated before the purchase,
+and the latest recurring occurrence before it (the period in progress), may still be billed; that is not
+evidenced, so each is an uncertain charge (at the purchase instant) with unknown
+`unsupported:charge_before_purchase` and coverage gap `{kind:'unsupported', id:'charge_before_purchase'}`
+(never SUPPORTED; the lower bound excludes it, so certain charges still give definite violations; it can only
+add charges, so it is not mitigating). Only recurring charges can be avoided by cancellation.
 
 **Add-ons (SEM-1/FR-1/FR-4).** An add-on whose `optional` is determinately `false` is mandatory: it is
 charged in every evaluated plan (the baseline and generated plans include it; a caller plan omitting
@@ -238,8 +247,12 @@ missing but have no question template.
 
 **Uncertainty grouping** (F05): worlds grouped by interpretation choices; a numeric range is
 given only if every total in the group is known in one currency and the group is not truncated,
-not capped, not under an unsupported construct and not from a non-exhaustive field; the overall
-range additionally requires every group ranged.
+not capped, not under an unsupported construct, not from a non-exhaustive field, and no world rests
+on a *summary dependence* (final hunt F1/F2/F5): an open `scope.zone`, `calendar.dst` or
+`calendar.month_end` reading, an `addon:<id>.optional` of non-determinate optionality, or an
+overlap / $0-line pseudo-field (`….first`, `….overlap`, `addon:<id>.appliesTo`). Each world total is
+computed under one reading of those, so the enumerated worlds are not every possible world. The
+overall range additionally requires every group ranged.
 Ranges are min/max over worlds, never sums of maxima.
 
 **True Total** (F31): `dueNow` (due-now + extra fees + selected add-ons on it + series occurrences at
@@ -260,7 +273,13 @@ the fee by at most `a` under any rounding, so the worst-case total is ≥ cancel
 every world. A fixed exit fee (which vanishes once the term completes) gets no reduction. Projection to
 horizon from the as-selected no-cancellation worlds, computed first on the call's step budget; a
 truncated or capped enumeration gives no projection (`projectedToHorizon` and `projectedRange` null,
-`cap:projection` in `unknowns`; ND-3); unknown components, coverage-gap fields and unsupported
+`cap:projection` in `unknowns`; ND-3); so does any summary dependence (above) in the projection worlds,
+and the minimum is `null` when any candidate's worlds have one or when a kept add-on's optionality is not
+determinate (it may be removable), each named in `unknowns` (final hunt F1/F2/F5). `dueNow` is `null`
+(named unknown) when an unselected add-on of unknown optionality may bill at purchase
+(`addon:<id>.optional`), when a fixed and a recurring series both fall at the purchase instant
+(`option:<id>.recurring.overlap`) or when a mandatory charge is dated before purchase
+(`unsupported:charge_before_purchase`). Decision states are not changed by these summary rules; unknown components, coverage-gap fields and unsupported
 constructs listed; horizon labelled in UTC. Currency mismatch with the intent is flagged; no conversion.
 
 **Expectation reconciliation** (F15): only the relevant worlds count — all of them for verify, the
