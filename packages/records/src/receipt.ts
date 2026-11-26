@@ -1,0 +1,180 @@
+/**
+ * Receipt record (F17/F18/F33): an immutable snapshot of what the user saved at purchase time —
+ * the selected option's price terms, the cancellation facts, the confirmed intent and the engine's
+ * decision worlds (cashflows + uncertain charges) — so later observations can be reconciled against
+ * the *saved* model without re-running extraction. Observed events live in a separate append-only
+ * log (status.ts / store.ts). Everything here is validated with Zod on save and on every read:
+ * stored data is treated as untrusted input.
+ */
+import { z } from 'zod';
+import {
+  CONSTRAINT_IDS, CurrencySchema, DurationSchema, EvidenceRefSchema, InstantSchema, IntentSchema, MoneySchema,
+  factSchema, type Intent, type Offer,
+} from '@sd/domain';
+import type { EngineDecision } from '@sd/engine';
+
+export const RECEIPT_DATA_VERSION = 1 as const;
+
+const RECEIPT_ID = /^rcpt_[a-z0-9]{8,40}$/;
+export const ReceiptIdSchema = z.string().regex(RECEIPT_ID);
+const SecStr = z.string().regex(/^(0|[1-9]\d{0,12})$/);
+
+export const TimeRefSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('absolute'), at: InstantSchema }),
+  z.strictObject({ kind: z.literal('after_purchase'), offset: DurationSchema }),
+]);
+export const ChargeSeriesSchema = z.strictObject({ amount: MoneySchema, count: z.number().int().min(0).max(1200), period: DurationSchema, first: TimeRefSchema });
+export const RecurrenceSchema = z.strictObject({ amount: MoneySchema, period: DurationSchema, first: TimeRefSchema });
+
+const VerdictSchema = z.enum(['SAT', 'VIOL', 'UNK']);
+const CashFlowSchema = z.strictObject({
+  id: z.string().max(200), at: InstantSchema, amount: MoneySchema, kind: z.enum(['charge', 'fee', 'refund']),
+  label: z.string().max(200), refs: z.array(EvidenceRefSchema).max(16), certainty: z.literal('modeled'),
+});
+const UncertainChargeSchema = z.strictObject({
+  id: z.string().max(200), at: InstantSchema, amount: MoneySchema.nullable(), label: z.string().max(200), dependsOn: z.array(z.string().max(120)).max(32),
+});
+const PlanSchema = z.strictObject({ optionId: z.string().max(120), addOnIds: z.array(z.string().max(120)).max(8), purchaseAt: InstantSchema, cancelRequestAt: InstantSchema.nullable() });
+
+export const SnapshotWorldSchema = z.strictObject({
+  worldId: z.string().max(200),
+  planId: z.string().max(200),
+  plan: PlanSchema,
+  interpretation: z.record(z.string().max(120), z.string().max(120)),
+  interpretationEvidenced: z.boolean(),
+  processingSec: SecStr.nullable(),
+  cashflows: z.array(CashFlowSchema).max(512),
+  uncertainCharges: z.array(UncertainChargeSchema).max(512),
+  total: MoneySchema.nullable(),
+  totalUnknowns: z.array(z.string().max(120)).max(64),
+  lowerBound: MoneySchema.nullable(),
+  verdicts: z.strictObject(Object.fromEntries(CONSTRAINT_IDS.map((c) => [c, VerdictSchema])) as Record<(typeof CONSTRAINT_IDS)[number], typeof VerdictSchema>),
+});
+export type SnapshotWorld = z.infer<typeof SnapshotWorldSchema>;
+
+export const DecisionSnapshotSchema = z.strictObject({
+  state: z.enum(['SUPPORTED_IN_MODEL', 'VIOLATION_FOUND', 'NO_SUPPORTED_PLAN', 'UNRESOLVED', 'STALE', 'UNAVAILABLE']),
+  engineVersion: z.string().max(32),
+  offerRevision: z.string().max(128),
+  intentRevision: z.string().max(64),
+  packVersions: z.array(z.string().max(64)).max(16),
+  computedAt: InstantSchema,
+  /** IANA zone the engine used for calendar arithmetic (also used for "same day" matching). */
+  zone: z.string().min(1).max(64),
+  coverageComplete: z.boolean(),
+  worlds: z.array(SnapshotWorldSchema).max(256),
+});
+export type DecisionSnapshot = z.infer<typeof DecisionSnapshotSchema>;
+
+/**
+ * How long after the modeled charge instant a charge may *post* (appear on a statement), as
+ * evidenced on the merchant's pages. `unknown` (the default) means only same-day matches are
+ * definite; a later matching charge is UNRESOLVED, never a discrepancy.
+ */
+export const PostingDelaySchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('evidenced'), maxSec: SecStr, refs: z.array(EvidenceRefSchema).min(1).max(8) }),
+  z.strictObject({ kind: z.literal('unknown') }),
+]);
+export type PostingDelay = z.infer<typeof PostingDelaySchema>;
+
+const MoneyFact = factSchema(MoneySchema);
+export const ReceiptRecordSchema = z.strictObject({
+  dataVersion: z.literal(RECEIPT_DATA_VERSION),
+  receiptId: ReceiptIdSchema,
+  createdAt: InstantSchema,
+  /** Display label chosen/confirmed by the user (e.g. "Fictional Fitness"); untrusted text. */
+  merchantLabel: z.string().min(1).max(120),
+  planLabel: z.string().min(1).max(120),
+  scope: z.strictObject({ merchantKey: z.string().min(1).max(120), planId: z.string().min(1).max(120) }),
+  currency: CurrencySchema,
+  purchaseAt: InstantSchema,
+  terms: z.strictObject({
+    optionId: z.string().max(120),
+    dueNow: MoneyFact,
+    fixedCharges: factSchema(ChargeSeriesSchema),
+    recurring: factSchema(RecurrenceSchema),
+  }),
+  cancellation: z.strictObject({
+    effectiveOn: factSchema(z.enum(['request', 'completion'])),
+    processing: factSchema(z.strictObject({ maxSec: SecStr, maxClosed: z.boolean() })),
+    cutoff: factSchema(TimeRefSchema),
+    inclusivity: factSchema(z.enum(['before', 'at_or_before'])),
+  }),
+  postingDelay: PostingDelaySchema,
+  intent: IntentSchema,
+  decision: DecisionSnapshotSchema,
+});
+export type ReceiptRecord = z.infer<typeof ReceiptRecordSchema>;
+
+/** Narrow an engine decision to the snapshot kept with the receipt (no derived UI data). */
+export function snapshotDecision(d: EngineDecision, zone: string): DecisionSnapshot {
+  return DecisionSnapshotSchema.parse({
+    state: d.state, engineVersion: d.engineVersion, offerRevision: d.offerRevision, intentRevision: d.intentRevision,
+    packVersions: d.packVersions, computedAt: d.computedAt, zone, coverageComplete: d.coverage.complete,
+    worlds: d.worlds.map((w) => ({
+      worldId: w.worldId, planId: w.planId, plan: w.plan, interpretation: { ...w.interpretation },
+      interpretationEvidenced: w.interpretationEvidenced, processingSec: w.processingSec,
+      cashflows: w.cashflows, uncertainCharges: w.uncertainCharges, total: w.total, totalUnknowns: w.totalUnknowns,
+      lowerBound: w.lowerBound,
+      verdicts: Object.fromEntries(CONSTRAINT_IDS.map((c) => [c, w.constraints[c].verdict])),
+    })),
+  });
+}
+
+export type CreateReceiptInput = {
+  receiptId: string;
+  createdAt: string;
+  merchantLabel: string;
+  planLabel: string;
+  offer: Offer;
+  intent: Intent;
+  /** A 'verify' decision for the plan the user actually followed (one plan → one purchase time). */
+  decision: EngineDecision;
+  /** Zone passed to the engine (default 'UTC'). */
+  zone?: string;
+  postingDelay?: PostingDelay;
+};
+
+export class ReceiptInputError extends Error {
+  constructor(readonly issues: string[]) { super(`invalid receipt input: ${issues.join('; ')}`); this.name = 'ReceiptInputError'; }
+}
+
+/**
+ * Build the immutable receipt snapshot. Refuses plan queries (several candidate plans → ambiguous
+ * purchase), mismatched offer/intent revisions and decisions whose worlds disagree on the plan.
+ */
+export function createReceiptRecord(input: CreateReceiptInput): ReceiptRecord {
+  const { offer, intent, decision } = input;
+  const issues: string[] = [];
+  if (decision.query !== 'verify') issues.push('decision must be a verify query for the followed plan');
+  if (decision.offerRevision !== offer.revision) issues.push('decision offerRevision does not match the offer');
+  if (decision.intentRevision !== intent.revision) issues.push('decision intentRevision does not match the intent');
+  const plans = new Set(decision.worlds.map((w) => JSON.stringify(w.plan)));
+  if (plans.size > 1) issues.push('decision worlds disagree on the plan');
+  const first = decision.worlds[0];
+  if (!first) issues.push('decision has no worlds (stale/unavailable decisions cannot back a receipt)');
+  const opt = first ? offer.options.find((o) => o.id === first.plan.optionId) : undefined;
+  if (first && !opt) issues.push('plan option not in offer');
+  if (issues.length > 0 || !first || !opt) throw new ReceiptInputError(issues);
+  const zone = input.zone ?? 'UTC';
+  const parsed = ReceiptRecordSchema.safeParse({
+    dataVersion: RECEIPT_DATA_VERSION,
+    receiptId: input.receiptId,
+    createdAt: input.createdAt,
+    merchantLabel: input.merchantLabel,
+    planLabel: input.planLabel,
+    scope: { merchantKey: offer.scope.merchantKey, planId: offer.scope.planId ?? opt.id },
+    currency: intent.currency,
+    purchaseAt: first.plan.purchaseAt,
+    terms: { optionId: opt.id, dueNow: opt.dueNow, fixedCharges: opt.fixedCharges, recurring: opt.recurring },
+    cancellation: {
+      effectiveOn: offer.cancellation.effectiveOn, processing: offer.cancellation.processing,
+      cutoff: offer.cancellation.cutoff, inclusivity: offer.cancellation.inclusivity,
+    },
+    postingDelay: input.postingDelay ?? { kind: 'unknown' },
+    intent,
+    decision: snapshotDecision(decision, zone),
+  });
+  if (!parsed.success) throw new ReceiptInputError(parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`));
+  return parsed.data;
+}
