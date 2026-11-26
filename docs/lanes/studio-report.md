@@ -141,7 +141,7 @@ Both are asserted in tests. The studio shows the count, including 0.
 
 - **Supported JSON Schema keywords:** the pinned model's support for the keywords we emit is **unverified**: `anyOf`, `const`, `pattern`, `additionalProperties:false`, `maxItems`, and nullable expressed as `anyOf` with `{type:'null'}`. We convert `oneOf`→`anyOf` and drop `$schema`. If the backend rejects the schema, the studio shows `sdk_error`; nothing is substituted.
 - **Model id:** `gemini-3.5-flash-lite` is pinned in `packages/ai-cloud/src/prompts/model.ts` and flagged `CLOUD_MODEL_VERIFIED = false`. The UI labels it "requested, pinned". The adapter does not expose the resolved model version.
-- **Keyword re-derivation:** English-only and deliberately strict. It rejects some true paraphrases ("cancel effective at end of processing" is not in the table). This is false rejection, never false acceptance; the tables are reviewed code.
+- **Keyword re-derivation:** English-only and deliberately strict. It rejects some true paraphrases ("cancel effective at end of processing" is not in the table). **Correction:** an earlier version of this report claimed the rules caused "false rejection, never false acceptance". That was wrong. The four-eyes review found 10 accepted contradictions (negations, conditions, decimal and grouped numbers, lower bounds, refund-processing quotes). They are fixed and pinned by regression tests (see "Review fixes" below). The goal stays: false rejection is acceptable, false acceptance is not. No keyword method can prove the absence of false acceptance, so treat it as a tested property over the probes, not a guarantee.
 - **Templates:** only `cancel_timing` and `access_retention` exist in the frozen contract. Meal-box-style commitments get no candidates, and its comparison will honestly show 0.
 - **`access_retention`:** applied only when the user's intent has `accessUntil`. `needAccessDays` is carried but not used to modify the confirmed intent, because intents are never modified.
 - **Synthetic demo checkouts** (`apps/web/studio/src/demo.ts`) are inputs to the engine, not expected answers. They exist so the studio can show baseline-vs-cloud counts.
@@ -215,3 +215,21 @@ Both are asserted in tests. The studio shows the count, including 0.
 - The studio imports firebase `app`, `app-check` and `ai` only, and runs only on the hosted web, never in the extension.
 - The cloud receives only allowlisted synthetic text plus enum tokens.
 - No secrets in the repo, build or logs. Debug-token mode is dev-only and compiled out of production builds.
+
+## Review fixes (four-eyes review of the merged lane, 26 Nov)
+
+All fixes are inside lane F paths. Each one has a regression test in `packages/extract/test/pack-review-regressions.test.ts`, except M-4, whose tests are in `apps/web/studio/test/{logic,app}.test.ts*`.
+
+| ID | Finding | Fix |
+|---|---|---|
+| H-1 | Re-derivation accepted values the quote contradicts (10 probes) | Each supporting keyword phrase is masked; any remaining negation, condition or exception token rejects the fact (`negation_or_condition_in_quote`). Exact benign phrases are exempt: "unless cancelled" for renewal, and "no more than"/"no later than" for bounds. Decimal or digit-grouped numbers are rejected (`number_format_unsupported`), and a number is never read from inside a larger one. Lower-bound wording ("at least", "more than", "or more", "after", …) is rejected. The processing topic requires a "cancel…" word. C2 processing probes use the same derivation. Each probe is asserted to fail with its intended reason, and the corpus facts are still accepted. |
+| M-1 | `importPack` threw on a lone surrogate or `-0`; `buildPack` threw on explicit `undefined` | Digest and verification are wrapped: `non_canonical_value`. `buildPack` drops `undefined` keys and never throws. |
+| M-2 | A pack without `validTo` never went stale | `scope.validTo` is required, and `validTo − observedAt ≤ 366 days` (`MAX_PACK_VALIDITY_DAYS`). The studio emits observedAt + 365 days. |
+| M-3 | A region fact was bypassed when scope or offer region was absent | Verify requires `scope.region === region fact` (`scope:region_missing` / `scope:region_mismatch`). Hints give `unknown` applicability when the offer region is unknown, so reviewed facts are not merged. |
+| M-4 | Switching documents during an in-flight call mixed runs | Each run is stamped with `docId`. Stale results are dropped (checked against a ref after each await). Radios are disabled while busy. `assemblePack` refuses mismatched runs, and `runC2` refuses facts from another document. |
+| L-1 | Imported `scope.zone` refs were not verified | Packs may not carry `scope.zone` (`scope:zone_not_supported`). Zones are evidenced on the private offer only. |
+| L-2 | Dedupe could be bypassed with leading zeros | The validator canonicalises digit strings with `BigInt(x).toString()`. Verify rejects non-canonical numbers in packs. |
+| L-3 | Prose filter lacked ADR-007 assurance words and did not cover every pack text field | Added safe/guaranteed/verified/approved/certified/risk-free. The filter now applies to rationale, assumptions, unsupported, doc titles and rightsNotes. |
+| L-4 | Candidate ids used FNV-1a (32-bit) | Ids are now the first 64 bits of SHA-256 of the canonical key. A synchronous FIPS 180-4 implementation is cross-checked against WebCrypto and the "abc" test vector. |
+
+M-5, M-6 and M-7 are the lead's (cloud-adapter `extra` override, CI wiring of the studio tests, kill switch and rate limit before deploy). They are not touched here.

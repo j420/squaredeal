@@ -8,6 +8,8 @@ import { ensureStoreBuilt, startStoreServer, type StaticServer } from './store-s
 let srv: StaticServer;
 test.beforeAll(async () => { ensureStoreBuilt(); srv = await startStoreServer(); });
 test.afterAll(async () => { await srv.close(); });
+// Pin the browser's clock: the demo clock defaults to the current time rounded down to the minute.
+test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(new Date('2026-12-01T00:00:30Z')); });
 
 const HONEST = 'Cancellation requests are processed within 72 hours. Cancellation takes effect when processing is complete. You keep access until the end of your trial or billing period.';
 const finePrint = (page: Page) => page.getByTestId('fine-print');
@@ -21,9 +23,9 @@ async function open(page: Page, hash = ''): Promise<void> {
 test.describe('demo clock (viewer in Asia/Kolkata)', () => {
   test.use({ timezoneId: 'Asia/Kolkata', locale: 'en-US' });
 
-  test('defaults to 2026-12-01T00:00Z, shown in UTC with local time in brackets', async ({ page }) => {
+  test('defaults to the (pinned) current time rounded down to the minute, in UTC with local time in brackets', async ({ page }) => {
     await open(page);
-    await expect(page.getByText('Demo clock — not real time')).toBeVisible();
+    await expect(page.getByText('Demo clock (UTC)', { exact: true })).toBeVisible();
     await expect(page.getByTestId('clock-utc')).toHaveText('Tue 1 Dec 2026, 00:00 UTC');
     const local = await page.getByTestId('clock-local').textContent();
     expect(local).toMatch(/^\(your local time: .*Dec 1, 2026.*05:30.*GMT\+5:30\)$/);
@@ -36,7 +38,7 @@ test.describe('demo clock (viewer in Asia/Kolkata)', () => {
     await page.locator('#clock-input').fill('2028-02-25T23:30');
     await expect(page.getByTestId('clock-utc')).toHaveText('Fri 25 Feb 2028, 23:30 UTC');
     // 25 Feb 2028 + 7 calendar days crosses 29 Feb (leap year) → 3 Mar 2028.
-    await expect(finePrint(page)).toContainText('Your free trial ends on Fri 3 Mar 2028, 23:30 UTC.');
+    await expect(finePrint(page)).toContainText('Your free 7-day trial ends on Fri 3 Mar 2028, 23:30 UTC.');
     await expect(finePrint(page)).toContainText('(next: Sat 3 Mar 2029, 23:30 UTC)');
     await page.locator('#plan-monthly').check();
     await expect(finePrint(page)).toContainText('(next: Mon 3 Apr 2028, 23:30 UTC)');
@@ -48,7 +50,7 @@ test.describe('demo clock (viewer in Asia/Kolkata)', () => {
     await open(page, '#s=trial-annual-a&t=2026-12-31T23:30Z');
     await page.getByRole('button', { name: '+ 1 hour' }).click();
     await expect(page.getByTestId('clock-utc')).toHaveText('Fri 1 Jan 2027, 00:30 UTC');
-    await expect(finePrint(page)).toContainText('Your free trial ends on Fri 8 Jan 2027, 00:30 UTC.');
+    await expect(finePrint(page)).toContainText('Your free 7-day trial ends on Fri 8 Jan 2027, 00:30 UTC.');
     await page.getByRole('button', { name: '− 1 day' }).click();
     await expect(page.getByTestId('clock-utc')).toHaveText('Thu 31 Dec 2026, 00:30 UTC');
     await page.getByRole('button', { name: '+ 1 day' }).click();
@@ -76,7 +78,7 @@ test.describe('demo clock (viewer in America/Los_Angeles)', () => {
     await expect(page.getByTestId('clock-utc')).toHaveText('Tue 1 Dec 2026, 00:00 UTC');
     const local = await page.getByTestId('clock-local').textContent();
     expect(local).toMatch(/Nov 30, 2026.*04:00.*PM.*PST/);
-    await expect(finePrint(page)).toContainText('Your free trial ends on Tue 8 Dec 2026, 00:00 UTC.');
+    await expect(finePrint(page)).toContainText('Your free 7-day trial ends on Tue 8 Dec 2026, 00:00 UTC.');
   });
 });
 
@@ -132,14 +134,14 @@ test.describe('F28 mutation lab', () => {
   test('effective-time preset swaps completion for request wording', async ({ page }) => {
     await open(page, '#s=trial-annual-a');
     await page.locator('#mut-effective-time').check();
-    await expect(finePrint(page)).toContainText('Cancellation takes effect on the date you submit your request.');
+    await expect(finePrint(page)).toContainText('Cancellation takes effect at the time we receive your request.');
     await expect(finePrint(page)).not.toContainText('when processing is complete');
   });
 
   test('access preset swaps the access clause', async ({ page }) => {
     await open(page, '#s=trial-annual-a');
     await page.locator('#mut-access-clause').check();
-    await expect(finePrint(page)).toContainText('Access ends immediately when you cancel, including during a free trial.');
+    await expect(finePrint(page)).toContainText('Access ends as soon as you submit a cancellation request.');
     await expect(finePrint(page)).not.toContainText('You keep access');
   });
 
@@ -227,7 +229,7 @@ test.describe('reset and URL hash', () => {
     await expect(page.locator('#scenario')).toHaveValue('stream-monthly-a');
     await expect(page.getByTestId('clock-utc')).toHaveText('Fri 15 Jan 2027, 09:45 UTC');
     await expect(page.locator('#mut-paraphrase')).toBeChecked();
-    await expect(finePrint(page)).toContainText('You pay the $9.99 introductory monthly price for the first 3 payments');
+    await expect(finePrint(page)).toContainText('you pay the $9.99 introductory monthly price for the first 3 monthly payments');
   });
 
   test('changing the hash in place (pasted link) updates the page', async ({ page }) => {
@@ -235,7 +237,7 @@ test.describe('reset and URL hash', () => {
     await page.evaluate(() => { window.location.hash = '#s=trial-annual-f&t=2027-03-01T12:00Z&m=none'; });
     await expect(page.locator('#scenario')).toHaveValue('trial-annual-f');
     await expect(page.getByTestId('clock-utc')).toHaveText('Mon 1 Mar 2027, 12:00 UTC');
-    await expect(finePrint(page)).toContainText('Access ends immediately when you cancel');
+    await expect(finePrint(page)).toContainText('Access ends as soon as you submit a cancellation request.');
   });
 
   test('unknown scenario id falls back to the default scenario with a notice', async ({ page }) => {

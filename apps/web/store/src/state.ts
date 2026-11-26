@@ -2,7 +2,7 @@
  * Page state and its URL-hash form: #s=<scenario>&t=<YYYY-MM-DDTHH:MMZ>&m=<mutation>.
  * The fragment never leaves the browser. Free-text edits are deliberately NOT put in the URL.
  */
-import { DEFAULT_CLOCK_MS, parseClock, toUrlValue } from './clock';
+import { currentClockMs, parseClock, toUrlValue } from './clock';
 import { DEFAULT_SCENARIO_ID, isMutationId, scenarioById, type MutationId, type ScenarioDef } from './scenarios';
 
 export interface FreeEdit { clauseId: string; text: string }
@@ -29,16 +29,16 @@ export function initialState(scenarioId: string, clockMs: number, mutationId: Mu
   const s = def(scenarioId);
   const m = s.mutations.includes(mutationId) ? mutationId : 'none';
   const page = s.build(m, s.defaultPlanId);
-  return { scenarioId: s.id, clockMs, mutationId: m, planId: s.defaultPlanId, addOnChecked: page.addOn.preselected, freeEdit: null, orderAttempted: false };
+  return { scenarioId: s.id, clockMs, mutationId: m, planId: s.defaultPlanId, addOnChecked: page.addOn.defaultOn, freeEdit: null, orderAttempted: false };
 }
-export const defaultState = (): StoreState => initialState(DEFAULT_SCENARIO_ID, DEFAULT_CLOCK_MS, 'none');
 
 export interface HashParse { scenarioId: string; clockMs: number; mutationId: MutationId; problems: string[] }
 
-export function parseHash(hash: string): HashParse {
+/** A link without a clock value starts at the current time (nowMs, rounded down to the minute). */
+export function parseHash(hash: string, nowMs: number): HashParse {
   const params = new URLSearchParams(hash.replace(/^#/, ''));
   const problems: string[] = [];
-  let scenarioId = DEFAULT_SCENARIO_ID, clockMs = DEFAULT_CLOCK_MS, mutationId: MutationId = 'none';
+  let scenarioId = DEFAULT_SCENARIO_ID, clockMs = currentClockMs(nowMs), mutationId: MutationId = 'none';
   const s = params.get('s'), t = params.get('t'), m = params.get('m');
   if (s !== null) { if (scenarioById(s)) scenarioId = s; else problems.push('scenario'); }
   if (t !== null) { const ms = parseClock(t); if (ms !== null) clockMs = ms; else problems.push('clock'); }
@@ -61,7 +61,7 @@ export type Action =
   | { type: 'addOn'; checked: boolean }
   | { type: 'freeEdit'; edit: FreeEdit | null }
   | { type: 'order' }
-  | { type: 'reset' }
+  | { type: 'reset'; nowMs: number }
   | { type: 'hash'; parsed: HashParse };
 
 export function reducer(st: StoreState, a: Action): StoreState {
@@ -76,7 +76,7 @@ export function reducer(st: StoreState, a: Action): StoreState {
       return { ...st, freeEdit: a.edit, orderAttempted: false };
     }
     case 'order': return { ...st, orderAttempted: true };
-    case 'reset': return initialState(st.scenarioId, DEFAULT_CLOCK_MS, 'none');
+    case 'reset': return initialState(st.scenarioId, currentClockMs(a.nowMs), 'none');
     case 'hash': {
       const p = a.parsed;
       if (p.scenarioId !== st.scenarioId) return initialState(p.scenarioId, p.clockMs, p.mutationId);

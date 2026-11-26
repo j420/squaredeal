@@ -1,0 +1,269 @@
+/**
+ * Reconciliation (F18, F16/F34 narrow; REVIEW §3.12, IMPLEMENTATION_PLAN §6.7 case D).
+ *
+ * An observed charge is *consistent* with the saved model iff some modeled cashflow (in some saved
+ * engine world) has the same currency AND the exact amount AND the plan scope matches AND the time
+ * windows overlap. The modeled window is the modeled instant's calendar day (receipt zone), widened
+ * only by an *evidenced* posting delay. Result is the pair (modelConsistency, intentConsistency),
+ * never merged into one score.
+ *
+ * Fail-closed choices: currency is never converted (mismatch → unresolved); unknown plan, unknown
+ * date, unknown posting delay, model unknowns or out-of-horizon observations → unresolved. A
+ * discrepancy is only a *candidate*: the saved model does not explain the charge. It is never proof
+ * of wrongdoing, and model-derived results are not merchant guarantees or legal advice.
+ */
+import {
+  Temporal, addDuration, epochSec, nthOccurrence, timePointInterval,
+  type Duration, type EvidenceRef, type Fact, type Instant, type Money, type ReceiptEvent, type TimePoint, type Verdict,
+} from '@sd/domain';
+import type { ReceiptRecord, SnapshotWorld } from './receipt.js';
+
+export type ObservedCharge = {
+  amount: Money | null;
+  /** When the charge happened/posted per the evidence; null = unknown (never invented). */
+  at: TimePoint | null;
+  merchantKey: string | null;
+  planId: string | null;
+};
+
+export type ChargeKind = 'due_now' | 'fixed' | 'recurring' | 'extra_fees' | 'addon' | 'exit_fee' | 'other';
+export type Match = { worldId: string; cashflowId: string; kind: ChargeKind; at: Instant; certain: boolean; refs: EvidenceRef[] };
+
+export type ReconReason =
+  | 'matched_modeled_charge' | 'matched_possible_charge'
+  | 'amount_unknown' | 'date_unknown' | 'date_zone_unknown' | 'merchant_unknown' | 'different_merchant' | 'plan_unknown' | 'different_plan'
+  | 'currency_mismatch_not_converted' | 'possible_late_posting_delay_not_evidenced' | 'possible_charge_amount_unknown'
+  | 'no_saved_worlds' | 'model_coverage_incomplete' | 'model_has_unknowns' | 'outside_saved_horizon'
+  | 'no_modeled_charge_matches';
+
+export type Reconciliation = {
+  modelConsistency: 'consistent' | 'discrepancy' | 'unresolved';
+  intentConsistency: Verdict;
+  reasons: ReconReason[];
+  /** For 'consistent': the modeled cashflows that explain the charge (one per explaining world). */
+  matched: Match[];
+};
+
+const DAY_ZONE_FALLBACK = 'UTC';
+type Interval = { lo: bigint; hi: bigint };
+
+function dayInterval(at: Instant, zone: string): Interval {
+  const z = Temporal.Instant.from(at).toZonedDateTimeISO(zone);
+  const d = z.toPlainDate();
+  const start = d.toZonedDateTime({ timeZone: zone });
+  const end = d.add({ days: 1 }).toZonedDateTime({ timeZone: zone });
+  return { lo: start.epochNanoseconds / 1_000_000_000n, hi: end.epochNanoseconds / 1_000_000_000n };
+}
+
+/** Modeled window: [start of modeled day, end of the day of (modeled + evidenced max delay)). */
+function modeledWindow(at: Instant, r: ReceiptRecord): Interval {
+  const zone = r.decision.zone || DAY_ZONE_FALLBACK;
+  const day = dayInterval(at, zone);
+  if (r.postingDelay.kind !== 'evidenced') return day;
+  const late = addDuration(at, { unit: 'seconds', n: r.postingDelay.maxSec }, zone);
+  return { lo: day.lo, hi: dayInterval(late, zone).hi };
+}
+const overlaps = (a: Interval, b: Interval): boolean => a.lo < b.hi && b.lo < a.hi;
+
+function kindOf(localId: string): ChargeKind {
+  if (localId === 'due_now') return 'due_now';
+  if (localId.startsWith('fixed#')) return 'fixed';
+  if (localId.startsWith('recurring#')) return 'recurring';
+  if (localId === 'extra_fees') return 'extra_fees';
+  if (localId.startsWith('addon:')) return 'addon';
+  if (localId === 'exit_fee') return 'exit_fee';
+  return 'other';
+}
+const localIdOf = (w: SnapshotWorld, cashflowId: string): string => (cashflowId.startsWith(`${w.worldId}/`) ? cashflowId.slice(w.worldId.length + 1) : cashflowId);
+export const consumeKey = (worldId: string, localId: string): string => `${worldId}|${localId}`;
+
+function worldVerdict(w: SnapshotWorld): Verdict {
+  const vs = Object.values(w.verdicts);
+  if (vs.includes('VIOL')) return 'VIOL';
+  if (vs.includes('UNK')) return 'UNK';
+  return 'SAT';
+}
+
+function outsideHorizon(obs: Interval, w: SnapshotWorld, r: ReceiptRecord): boolean {
+  return obs.lo < epochSec(w.plan.purchaseAt) || obs.hi > epochSec(r.intent.horizonEnd);
+}
+
+/** Intent check for a charge the model does not explain: definite VIOL only via the budget lower bound. */
+function unexplainedIntent(obs: ObservedCharge, iv: Interval | null, r: ReceiptRecord): Verdict {
+  const max = r.intent.maxTotal;
+  if (!max || !obs.amount || !iv || obs.amount.currency !== max.currency || r.decision.worlds.length === 0) return 'UNK';
+  for (const w of r.decision.worlds) {
+    if (outsideHorizon(iv, w, r) || !w.lowerBound || w.lowerBound.currency !== max.currency) return 'UNK';
+    if (BigInt(w.lowerBound.minor) + BigInt(obs.amount.minor) <= BigInt(max.minor)) return 'UNK';
+  }
+  return 'VIOL';
+}
+
+const unresolved = (reasons: ReconReason[], intent: Verdict = 'UNK'): Reconciliation => ({ modelConsistency: 'unresolved', intentConsistency: intent, reasons, matched: [] });
+
+/**
+ * Reconcile one observed charge against a saved receipt. `consumed` holds modeled charges already
+ * used to explain earlier observations (see reconcileAll) so one modeled charge cannot explain two.
+ */
+export function reconcile(obs: ObservedCharge, receipt: ReceiptRecord, consumed: ReadonlySet<string> = new Set()): Reconciliation {
+  if (obs.amount === null) return unresolved(['amount_unknown']);
+  if (obs.merchantKey === null) return unresolved(['merchant_unknown']);
+  if (obs.merchantKey !== receipt.scope.merchantKey) return unresolved(['different_merchant']);
+  if (obs.planId === null) return unresolved(['plan_unknown']);
+  if (obs.planId !== receipt.scope.planId) return unresolved(['different_plan']);
+  if (obs.amount.currency !== receipt.currency) return unresolved(['currency_mismatch_not_converted']);
+  if (obs.at === null) return unresolved(['date_unknown']);
+  const iv = timePointInterval(obs.at);
+  if (iv === null) return unresolved(['date_zone_unknown']);
+  const worlds = receipt.decision.worlds;
+  if (worlds.length === 0) return unresolved(['no_saved_worlds']);
+
+  const amount = obs.amount;
+  const sameMoney = (m: Money | null): boolean => m !== null && m.currency === amount.currency && m.minor === amount.minor;
+  const matched: Match[] = [];
+  const reasons = new Set<ReconReason>();
+  let lateCandidate = false, unknownAmountCandidate = false;
+  for (const w of worlds) {
+    let best: Match | null = null;
+    for (const cf of w.cashflows) {
+      if (cf.kind === 'refund' || !sameMoney(cf.amount)) continue;
+      const lid = localIdOf(w, cf.id);
+      if (consumed.has(consumeKey(w.worldId, lid))) continue;
+      const win = modeledWindow(cf.at, receipt);
+      if (overlaps(win, iv)) { if (!best || cf.at < best.at) best = { worldId: w.worldId, cashflowId: lid, kind: kindOf(lid), at: cf.at, certain: true, refs: cf.refs }; }
+      else if (receipt.postingDelay.kind === 'unknown' && iv.lo >= win.hi) lateCandidate = true;
+    }
+    if (!best) {
+      for (const u of w.uncertainCharges) {
+        if (consumed.has(consumeKey(w.worldId, u.id))) continue;
+        const win = modeledWindow(u.at, receipt);
+        if (u.amount === null) { if (overlaps(win, iv) || (receipt.postingDelay.kind === 'unknown' && iv.lo >= win.hi)) unknownAmountCandidate = true; continue; }
+        if (!sameMoney(u.amount)) continue;
+        if (overlaps(win, iv)) { if (!best || u.at < best.at) best = { worldId: w.worldId, cashflowId: u.id, kind: kindOf(u.id), at: u.at, certain: false, refs: [] }; }
+        else if (receipt.postingDelay.kind === 'unknown' && iv.lo >= win.hi) lateCandidate = true;
+      }
+    }
+    if (best) matched.push(best);
+  }
+  if (matched.length > 0) {
+    reasons.add(matched.some((m) => m.certain) ? 'matched_modeled_charge' : 'matched_possible_charge');
+    const explaining = worlds.filter((w) => matched.some((m) => m.worldId === w.worldId)).map(worldVerdict);
+    const intent: Verdict = explaining.every((v) => v === 'SAT') ? 'SAT' : explaining.every((v) => v === 'VIOL') ? 'VIOL' : 'UNK';
+    return { modelConsistency: 'consistent', intentConsistency: intent, reasons: [...reasons].sort(), matched };
+  }
+  const intent = unexplainedIntent(obs, iv, receipt);
+  if (lateCandidate) reasons.add('possible_late_posting_delay_not_evidenced');
+  if (unknownAmountCandidate) reasons.add('possible_charge_amount_unknown');
+  if (!receipt.decision.coverageComplete) reasons.add('model_coverage_incomplete');
+  if (worlds.some((w) => w.totalUnknowns.length > 0)) reasons.add('model_has_unknowns');
+  if (worlds.some((w) => outsideHorizon(iv, w, receipt))) reasons.add('outside_saved_horizon');
+  if (receipt.decision.state === 'STALE' || receipt.decision.state === 'UNAVAILABLE') reasons.add('no_saved_worlds');
+  if (reasons.size > 0) return unresolved([...reasons].sort(), intent);
+  return { modelConsistency: 'discrepancy', intentConsistency: intent, reasons: ['no_modeled_charge_matches'], matched: [] };
+}
+
+/** Observed charge from a receipt event. The event is attached to this receipt by the user, so the merchant is the receipt's. */
+export function observedChargeFromEvent(e: ReceiptEvent, r: ReceiptRecord): ObservedCharge {
+  const plan = e.planLabel === null ? null : e.planLabel === r.planLabel || e.planLabel === r.scope.planId ? r.scope.planId : `other:${e.planLabel}`;
+  return {
+    amount: e.amount,
+    at: e.occurredAt === null ? null : { precision: 'instant', at: e.occurredAt, zone: r.decision.zone },
+    merchantKey: r.scope.merchantKey,
+    planId: plan,
+  };
+}
+
+/**
+ * Reconcile several observed charges (deterministic order: occurrence time, then recording time,
+ * then id; unknown times last). Each world's modeled charge explains at most one observation
+ * (greedy earliest match per world).
+ */
+export function reconcileAll(events: readonly ReceiptEvent[], r: ReceiptRecord): Map<string, Reconciliation> {
+  const sorted = [...events].sort((a, b) => {
+    if (a.occurredAt !== b.occurredAt) {
+      if (a.occurredAt === null) return 1;
+      if (b.occurredAt === null) return -1;
+      return a.occurredAt < b.occurredAt ? -1 : 1;
+    }
+    if (a.observedAt !== b.observedAt) return a.observedAt < b.observedAt ? -1 : 1;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  const consumed = new Set<string>();
+  const out = new Map<string, Reconciliation>();
+  for (const e of sorted) {
+    const res = reconcile(observedChargeFromEvent(e, r), r, consumed);
+    for (const m of res.matched) consumed.add(consumeKey(m.worldId, m.cashflowId));
+    out.set(e.id, res);
+  }
+  return out;
+}
+
+// ── Drift Watch (F34 narrow) ─────────────────────────────────────────────────────────────────
+
+/** A later, user-captured statement of the plan's current per-period price. */
+export type PlanPriceSnapshot = {
+  merchantKey: string | null;
+  planId: string | null;
+  observedAt: Instant;
+  price: Fact<Money>;
+  /** Billing period stated with the price, if any. */
+  period: Duration | null;
+};
+
+export type DriftCheck = {
+  verdict: 'unchanged' | 'disclosed_scheduled_change' | 'price_change_detected' | 'unresolved';
+  reasons: string[];
+  /** Price the saved terms put in effect at the snapshot time, with its evidence. */
+  saved: { amount: Money; refs: EvidenceRef[] } | null;
+  observed: Money | null;
+};
+
+type InEffect = { amount: Money; refs: EvidenceRef[]; period: Duration | null } | { unknown: string };
+
+function resolveRef(t: { kind: 'absolute'; at: Instant } | { kind: 'after_purchase'; offset: Duration }, r: ReceiptRecord): Instant {
+  return t.kind === 'absolute' ? t.at : addDuration(r.purchaseAt, t.offset, r.decision.zone);
+}
+
+/** Price in effect at `t` under the saved terms (intro → fixed → recurring), or why it is unknown. */
+export function savedPriceInEffect(r: ReceiptRecord, t: Instant): InEffect {
+  if (t < r.purchaseAt) return { unknown: 'before_purchase' };
+  const { dueNow, fixedCharges, recurring } = r.terms;
+  const det = <T>(f: Fact<T>): f is Extract<Fact<T>, { kind: 'observed' | 'derived' }> => f.kind === 'observed' || f.kind === 'derived';
+  let recStart: Instant | null = null;
+  if (det(recurring)) {
+    recStart = resolveRef(recurring.value.first, r);
+    if (t >= recStart) return { amount: recurring.value.amount, refs: recurring.refs, period: recurring.value.period };
+  } else if (recurring.kind !== 'not_applicable') return { unknown: 'saved_recurring_terms_not_determinate' };
+  if (det(fixedCharges) && fixedCharges.value.count > 0) {
+    const f0 = resolveRef(fixedCharges.value.first, r);
+    const zone = r.decision.zone;
+    const end = nthOccurrence(f0, fixedCharges.value.period, fixedCharges.value.count, zone);
+    if (t >= f0 && (t < end || (recStart !== null && t < recStart))) return { amount: fixedCharges.value.amount, refs: fixedCharges.refs, period: fixedCharges.value.period };
+    if (t >= end && recStart === null) return { unknown: 'no_price_in_effect_after_saved_charges' };
+  } else if (!det(fixedCharges) && fixedCharges.kind !== 'not_applicable') return { unknown: 'saved_fixed_terms_not_determinate' };
+  if (det(dueNow)) return { amount: dueNow.value, refs: dueNow.refs, period: null };
+  return { unknown: 'saved_due_now_not_determinate' };
+}
+
+const samePeriod = (a: Duration, b: Duration): boolean => a.unit === b.unit && String(a.n) === String(b.n);
+
+export function driftCheck(snap: PlanPriceSnapshot, r: ReceiptRecord): DriftCheck {
+  const observed = snap.price.kind === 'observed' || snap.price.kind === 'derived' ? snap.price.value : null;
+  const un = (reason: string, saved: DriftCheck['saved'] = null): DriftCheck => ({ verdict: 'unresolved', reasons: [reason], saved, observed });
+  if (snap.merchantKey === null) return un('merchant_unknown');
+  if (snap.merchantKey !== r.scope.merchantKey) return un('different_merchant');
+  if (snap.planId === null) return un('plan_unknown');
+  if (snap.planId !== r.scope.planId) return un('different_plan');
+  if (observed === null) return un('observed_price_not_determinate');
+  if (observed.currency !== r.currency) return un('currency_mismatch_not_converted');
+  const now = savedPriceInEffect(r, snap.observedAt);
+  if ('unknown' in now) return un(now.unknown);
+  const saved = { amount: now.amount, refs: now.refs };
+  if (snap.period !== null && now.period !== null && !samePeriod(snap.period, now.period)) return un('different_billing_period', saved);
+  if (snap.period !== null && now.period === null) return un('saved_period_unknown', saved);
+  if (now.amount.currency !== observed.currency) return un('currency_mismatch_not_converted', saved);
+  if (now.amount.minor !== observed.minor) return { verdict: 'price_change_detected', reasons: ['observed_price_differs_from_saved_terms'], saved, observed };
+  const initial = savedPriceInEffect(r, r.purchaseAt);
+  const changedBySchedule = !('unknown' in initial) && initial.amount.minor !== now.amount.minor;
+  return { verdict: changedBySchedule ? 'disclosed_scheduled_change' : 'unchanged', reasons: [changedBySchedule ? 'matches_disclosed_schedule' : 'matches_saved_price'], saved, observed };
+}

@@ -29,6 +29,7 @@ const FORBIDDEN_MARKERS = [
   ['test-not-a-real-key', 'synthetic test config in release'],
   ['sd-ci-synthetic', 'synthetic test config in release'],
   ['nano-harness', 'owner harness page'],
+  ['records-harness', 'records harness page'],
   ['N1_harness', 'owner harness prompt'],
 ];
 const ALLOWED_MANIFEST_KEYS = new Set(['manifest_version', 'name', 'description', 'version', 'minimum_chrome_version', 'action', 'side_panel', 'background', 'permissions', 'externally_connectable', 'content_security_policy', 'icons', 'optional_permissions', 'host_permissions', 'key']);
@@ -63,11 +64,11 @@ function audit(variant) {
     if (variant === 'release' && rel.startsWith('test-pages')) problems.push(`test page shipped: ${rel}`);
     if (!/\.(js|html|css|json)$/.test(f)) continue;
     const text = readFileSync(f, 'utf8');
-    const testOnlyAsset = rel.startsWith('test-pages') || rel.includes('sdk-probe') || rel.includes('nano-harness');
+    const testOnlyAsset = rel.startsWith('test-pages') || rel.includes('sdk-probe') || rel.includes('nano-harness') || rel.includes('records-harness');
     for (const [marker, why] of FORBIDDEN_MARKERS) {
       // The test build legitimately carries the synthetic config and its probe/harness pages.
       if (variant !== 'release' && (marker === 'test-not-a-real-key' || marker === 'sd-ci-synthetic')) continue;
-      if (variant !== 'release' && ['sdk-probe', 'SDCANARY-', 'nano-harness', 'N1_harness'].includes(marker) && testOnlyAsset) continue;
+      if (variant !== 'release' && ['sdk-probe', 'SDCANARY-', 'nano-harness', 'N1_harness', 'records-harness'].includes(marker) && testOnlyAsset) continue;
       if (text.includes(marker)) problems.push(`${rel}: ${why} (${marker})`);
     }
     if (/\beval\(|new Function\(/.test(text)) problems.push(`${rel}: eval/new Function`);

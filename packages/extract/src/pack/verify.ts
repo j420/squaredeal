@@ -5,9 +5,12 @@
  */
 import { normalizeText, type ClauseFact, type Instant, type PolicyPack } from '@sd/domain';
 import { CloudClauseFactSchema, CloudScenarioCandidateSchema, MAX_CLAUSE_FACTS, MAX_SCENARIO_CANDIDATES } from './cloud-output.js';
-import { locateQuote } from './derive.js';
+import { FORBIDDEN_PROSE, locateQuote } from './derive.js';
 import { sha256Hex } from './jcs.js';
-import { candidateId, candidateKey, deriveClauseFact, deriveScenarioCandidate, publicEvidenceId } from './validate.js';
+import { canonicalVariables, candidateId, candidateKey, deriveClauseFact, deriveScenarioCandidate, publicEvidenceId } from './validate.js';
+
+/** Packs must state an expiry, at most this long after observation (forces periodic re-review). */
+export const MAX_PACK_VALIDITY_DAYS = 366;
 
 export type PackIssue = string; // machine reason, e.g. "clauseFacts[2]:quote_not_found"
 
@@ -54,6 +57,7 @@ export async function verifyPackContent(pack: PolicyPack, now: Instant): Promise
     const asCloud = CloudScenarioCandidateSchema.safeParse({ template: c.template, variables: c.variables, evidenceQuotes: quotes, rationale: c.rationale });
     if (!asCloud.success) { issues.push(`scenarioCandidates[${i}]:schema`); continue; }
     for (const r of deriveScenarioCandidate(asCloud.data, quotes, pack.clauseFacts as ClauseFact[])) issues.push(`scenarioCandidates[${i}]:${r}`);
+    if (candidateKey({ template: c.template, variables: canonicalVariables(c.variables) }) !== candidateKey(c)) issues.push(`scenarioCandidates[${i}]:non_canonical_number`);
     if (c.id !== candidateId(c)) issues.push(`scenarioCandidates[${i}]:id_mismatch`);
     const key = candidateKey(c);
     if (keys.has(key)) issues.push(`scenarioCandidates[${i}]:duplicate`);
@@ -65,11 +69,26 @@ export async function verifyPackContent(pack: PolicyPack, now: Instant): Promise
   if (s.language !== 'en') issues.push('scope:unsupported_language');
   if (s.observedAt > now) issues.push('scope:observed_in_future');
   if (s.validFrom !== undefined && s.validTo !== undefined && s.validFrom > s.validTo) issues.push('scope:inverted_validity');
-  if (s.validTo !== undefined && s.validTo < now) issues.push('scope:stale');
+  if (s.validTo === undefined) issues.push('scope:validTo_required');
+  else {
+    if (s.validTo < now) issues.push('scope:stale');
+    const days = (Date.parse(s.validTo) - Date.parse(s.observedAt)) / 86_400_000;
+    if (!(days <= MAX_PACK_VALIDITY_DAYS)) issues.push('scope:validity_too_long');
+  }
+  // A pack never carries a time-zone fact: zones are evidenced on the private offer, not imported.
+  if (s.zone !== undefined) issues.push('scope:zone_not_supported');
   if (s.validFrom !== undefined && s.validFrom > now) issues.push('scope:not_yet_valid');
   if (pack.createdWith.generatedAt > now) issues.push('createdWith:generated_in_future');
   const region = pack.clauseFacts.find((f) => f.key === 'scope.region');
-  if (region && s.region !== undefined && s.region !== region.value) issues.push('scope:region_mismatch');
+  if (region && s.region !== region.value) issues.push(s.region === undefined ? 'scope:region_missing' : 'scope:region_mismatch');
+  // Free-text fields: no assurance words, URLs, markup or code (ADR-007).
+  const prose: [string, string][] = [
+    ...pack.assumptions.map((a, i): [string, string] => [`assumptions[${i}]`, a]),
+    ...pack.unsupported.map((u, i): [string, string] => [`unsupported[${i}]`, u]),
+    ...pack.sourceDocs.flatMap((d, i): [string, string][] => [[`sourceDocs[${i}].title`, d.title], [`sourceDocs[${i}].rightsNote`, d.rightsNote]]),
+    ...pack.scenarioCandidates.map((c, i): [string, string] => [`scenarioCandidates[${i}].rationale`, c.rationale]),
+  ];
+  for (const [where, text] of prose) if (FORBIDDEN_PROSE.test(text)) issues.push(`${where}:prose_forbidden_content`);
   for (const a of pack.assumptions) if (normalizeText(a) !== a) issues.push('assumptions:not_normalized');
   return issues;
 }

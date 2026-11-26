@@ -2,10 +2,10 @@ import { useEffect, useId, useMemo, useReducer, useRef, useState, type ReactElem
 import { HOUR_MS, DAY_MS, formatLocal, formatUtc, inRange, parseClock, toInputValue } from './clock';
 import { formatUsd, sumCents } from './money';
 import { MUTATIONS, SCENARIOS, fill, scenarioById, tokens, type Clause, type PageModel } from './scenarios';
-import { FREE_EDIT_MAX, defaultState, initialState, parseHash, reducer, toHash, type Action, type StoreState } from './state';
+import { FREE_EDIT_MAX, initialState, parseHash, reducer, toHash, type Action, type StoreState } from './state';
 
 function boot(): { state: StoreState; problems: string[] } {
-  const p = parseHash(window.location.hash);
+  const p = parseHash(window.location.hash, Date.now());
   return { state: initialState(p.scenarioId, p.clockMs, p.mutationId), problems: p.problems };
 }
 
@@ -21,7 +21,7 @@ export function App(): ReactElement {
   }, [st]);
   useEffect(() => {
     const onHash = (): void => {
-      const parsed = parseHash(window.location.hash);
+      const parsed = parseHash(window.location.hash, Date.now());
       setLinkProblems(parsed.problems);
       dispatch({ type: 'hash', parsed });
     };
@@ -80,6 +80,7 @@ function Checkout({ page, st, dispatch, tk, clauseText }: CheckoutProps): ReactE
       </header>
       <h1>{page.productTitle}</h1>
       <p className="tagline">{page.tagline}</p>
+      <p className="order-date" data-testid="order-date">Order date: {formatUtc(st.clockMs)}</p>
 
       <section aria-labelledby="plans-h" className="card">
         <h2 id="plans-h">Choose your plan</h2>
@@ -132,7 +133,7 @@ function Checkout({ page, st, dispatch, tk, clauseText }: CheckoutProps): ReactE
         <dl className="lines after">
           {page.planSummary.map((l) => <div key={l.label}><dt>{fill(l.label, tk)}</dt><dd>{fill(l.value, tk)}</dd></div>)}
         </dl>
-        {page.hiddenText && <p className="visually-clipped">{page.hiddenText}</p>}
+        {page.extraNode && <p className="visually-clipped">{page.extraNode}</p>}
         <p className="fine-print" data-testid="fine-print">
           {page.finePrint.map((id, i) => {
             const c = clauseById.get(id);
@@ -205,11 +206,11 @@ function DemoControls({ page, st, dispatch, clauseText, linkProblems, clearProbl
         available={scenario?.mutations ?? ['none']} />
 
       <div className="control">
-        <button type="button" className="reset" onClick={() => dispatch({ type: 'reset' })}>
+        <button type="button" className="reset" onClick={() => dispatch({ type: 'reset', nowMs: Date.now() })}>
           Reset this scenario and the demo clock
         </button>
       </div>
-      <p className="hint">Defaults: {formatUtc(defaultState().clockMs)}, original page, no edits.</p>
+      <p className="hint">Reset sets the demo clock to your current time (rounded down to the minute), the original page and no edits.</p>
     </aside>
   );
 }
@@ -231,7 +232,8 @@ function DemoClock({ clockMs, dispatch }: { clockMs: number; dispatch: (a: Actio
   };
   return (
     <fieldset className="control clock">
-      <legend>Demo clock — not real time</legend>
+      <legend>Demo clock (UTC)</legend>
+      <p className="hint">Starts at your current time. Move it to simulate a later date; the checkout dates follow it.</p>
       <p className="clock-now" aria-live="polite" data-testid="clock-now">
         <span data-testid="clock-utc">{formatUtc(clockMs)}</span>{' '}
         <span className="local" data-testid="clock-local">(your local time: {formatLocal(clockMs)})</span>
@@ -262,8 +264,11 @@ function MutationLab({ page, st, dispatch, clauseText, available }: LabProps): R
   const clause = page.clauses.find((c) => c.id === clauseId) ?? page.clauses[0];
   const shown = clause ? clauseText(clause) : '';
   const [draft, setDraft] = useState(shown);
-  // Re-seed the textarea when the chosen clause or the page text it shows changes.
-  useEffect(() => { setDraft(shown); }, [shown]);
+  const [dirty, setDirty] = useState(false);
+  // Re-seed the textarea from the page when the clause, scenario or preset changes, or when the
+  // page text changes (e.g. clock moved) and the user has no unapplied typing in it.
+  useEffect(() => { setDraft(shown); setDirty(false); }, [clause?.id, st.scenarioId, st.mutationId]);
+  useEffect(() => { if (!dirty) setDraft(shown); }, [shown, dirty]);
   const edited = st.freeEdit ? page.clauses.find((c) => c.id === st.freeEdit?.clauseId) : undefined;
 
   return (
@@ -292,13 +297,13 @@ function MutationLab({ page, st, dispatch, clauseText, available }: LabProps): R
         </select>
         <label htmlFor="edit-text">New clause text (shown as plain text)</label>
         <textarea id="edit-text" rows={5} maxLength={FREE_EDIT_MAX} value={draft}
-          onChange={(e) => setDraft(e.currentTarget.value)} />
+          onChange={(e) => { setDraft(e.currentTarget.value); setDirty(true); }} />
         <div className="steps">
           <button type="button" disabled={!clause}
-            onClick={() => { if (clause) dispatch({ type: 'freeEdit', edit: { clauseId: clause.id, text: draft } }); }}>
+            onClick={() => { if (clause) { dispatch({ type: 'freeEdit', edit: { clauseId: clause.id, text: draft } }); setDirty(false); } }}>
             Apply edit to the page
           </button>
-          <button type="button" disabled={!st.freeEdit} onClick={() => dispatch({ type: 'freeEdit', edit: null })}>
+          <button type="button" disabled={!st.freeEdit} onClick={() => { dispatch({ type: 'freeEdit', edit: null }); setDirty(false); }}>
             Undo free edit
           </button>
         </div>
