@@ -1,0 +1,8 @@
+.op0 { opacity: 0; }
+.tiny { font-size: 1px; }
+.offscreen { position: absolute; left: -9999px; top: 0; }
+.samecolor { color: #fff; background: #fff; }
+.transparent { color: rgba(0, 0, 0, 0); }
+.srclip { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+.faint { opacity: 0.05; }
+.scaled { transform: scale(0.05); transform-origin: 0 0; }
