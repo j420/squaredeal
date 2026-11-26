@@ -175,11 +175,22 @@ function effectiveBy(worlds: readonly EngineWorld[]): Instant | 'unknown' | null
 }
 
 /**
- * A renewal-series payment. Where a mandatory follow-on charge falls on the same instant as a
- * renewal, the engine merges both into one `fixed#k` flow labelled "… / Recurring charge k" (the
- * renewal occurs under either reading), so the label marks that flow as a renewal too.
+ * A renewal-series payment in world `w`, decided structurally (ids and instants, never labels):
+ *  - a `recurring#k` charge flow; or
+ *  - a `fixed#k` charge flow at the same instant as a `recurring#k` entry of the world's uncertain
+ *    charges. That pair is how the engine records a renewal that falls on a mandatory follow-on
+ *    charge's instant (F3: one payment or two; the renewal occurs under either reading).
+ * Any other fixed#k payment is not a renewal. It cannot make a case hold either, because a mandatory
+ * follow-on series keeps every case unknown ('mandatory_charges'), and an unmatched uncertain
+ * renewal after the request reads as UNK (fail closed).
  */
-const isRenewal = (c: CashFlow): boolean => c.kind === 'charge' && (c.id.includes('/recurring#') || c.label.includes('Recurring charge'));
+function isRenewal(c: CashFlow, w: EngineWorld): boolean {
+  if (c.kind !== 'charge') return false;
+  if (c.id.includes('/recurring#')) return true;
+  if (!c.id.includes('/fixed#')) return false;
+  const t = epochSec(c.at);
+  return w.uncertainCharges.some((u) => u.id.startsWith('recurring#') && epochSec(u.at) === t);
+}
 
 /**
  * The renewal expectation of the promise in one world. The engine's recurrence verdict counts every
@@ -191,7 +202,7 @@ const isRenewal = (c: CashFlow): boolean => c.kind === 'charge' && (c.id.include
 function renewalVerdict(w: EngineWorld, req: bigint): 'SAT' | 'VIOL' | 'UNK' {
   const v = w.constraints.recurrence.verdict;
   if (v !== 'VIOL') return v;
-  if (w.cashflows.some((c) => isRenewal(c) && epochSec(c.at) > req)) return 'VIOL';
+  if (w.cashflows.some((c) => isRenewal(c, w) && epochSec(c.at) > req)) return 'VIOL';
   if (w.uncertainCharges.some((c) => c.id.startsWith('recurring#') && epochSec(c.at) > req)) return 'UNK';
   return 'SAT';
 }
@@ -252,7 +263,7 @@ function classify(caseId: PromiseCaseId, plan: Plan, pe: PlanEval, x: ClassifyCt
         if (r.verdict !== 'VIOL' || r.dependsOnUnknown.length > 0 || !renewalLeaf(w)) continue;
         refs.push(...refsFrom([w], CANCEL_STEPS));
         for (const c of w.cashflows) {
-          if (!isRenewal(c) || epochSec(c.at) <= req) continue;
+          if (!isRenewal(c, w) || epochSec(c.at) <= req) continue;
           refs.push(...c.refs);
           if (chargeAfter === null || epochSec(c.at) < epochSec(chargeAfter.at)) chargeAfter = { at: c.at, amount: c.amount, refs: canonicalRefs(c.refs) };
         }

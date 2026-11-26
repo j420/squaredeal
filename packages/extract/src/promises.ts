@@ -119,15 +119,16 @@ function scopeOf(s: Snippet, capture: CaptureResult, byOrder: readonly Snippet[]
     if (scoped(t)) return { reason: 'hedged' };
     break;
   }
+  // Fail closed if anything on the page — a heading, notice or other label, before or after the
+  // text, at any level — scopes the page to an audience or region or introduces reviews: the promise
+  // may not apply to this user. This holds for the selected plan's own card text too. Control labels
+  // are not consulted here, so a plan merely named after a region ("UK Basic") is not a notice.
+  for (const x of byOrder) {
+    if (x.evidenceId === s.evidenceId || (x.role !== 'heading' && x.role !== 'notice' && x.role !== 'other')) continue;
+    const t = normalizeText(x.text);
+    if (scoped(t) || reviewish(t)) return { reason: 'unscoped' };
+  }
   if (ctl === undefined) {
-    // Page-level text has no structural scope of its own. Fail closed if anything on the page — a
-    // heading, notice or other label, before or after it, at any level — scopes the page to an
-    // audience or region or introduces reviews.
-    for (const x of byOrder) {
-      if (x.evidenceId === s.evidenceId || (x.role !== 'heading' && x.role !== 'notice' && x.role !== 'other')) continue;
-      const t = normalizeText(x.text);
-      if (scoped(t) || reviewish(t)) return { reason: 'unscoped' };
-    }
     // Plan cards without radios: two or more distinct recurring prices outside add-on controls mean
     // the page offers several plans, and page-level text cannot be tied to one of them.
     if (radios.length === 0) {

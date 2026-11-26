@@ -1,6 +1,6 @@
 /** F03 Promise Tests: "cancel anytime" → three plans, each hold / fail / unknown from the pure engine. */
 import { describe, expect, it } from 'vitest';
-import { calendarMonths, seconds } from '@sd/domain';
+import { calendarDays, calendarMonths, seconds } from '@sd/domain';
 import { EngineInputError, testPromise, type PromiseInput, type PromiseTest } from '../src/index.js';
 import {
   A_NOW, B_NOW, B_RENEWAL, F10_NOW, caseAIntent, caseAOffer, caseBIntent, caseBOffer, f10Intent, f10Offer, intent, na, obs, offer, option, ref, scope, unk, usd,
@@ -187,6 +187,24 @@ describe('F03 cancel-anytime promise tests', () => {
     const utc = byCase(testPromise({ offer: mk(true), intent: i, now: NOW, promise })).before_renewal;
     expect(utc?.status).toBe('fail');
     expect(utc?.refs.map((r) => r.quote)).toContain('processed within a minute');
+  });
+
+  it('renewals are recognised structurally: a renewal merged into a same-instant follow-on charge still fails; an unmatched follow-on charge never holds', () => {
+    const day2 = { kind: 'after_purchase' as const, offset: calendarDays(2) };
+    const merged = caseBOffer(
+      { effectiveOn: obs('request'), cutoff: obs({ kind: 'after_purchase' as const, offset: seconds(0) }, 'before the next billing date') },
+      {
+        fixedCharges: obs({ amount: usd(500), count: 1, period: calendarDays(1), first: day2 }, 'one $5.00 setup charge'),
+        recurring: obs({ amount: usd(900), period: calendarDays(7), first: day2 }, '$9.00 weekly'),
+      },
+    );
+    const m = byCase(testPromise({ offer: merged, intent: caseBIntent(), now: B_NOW, promise }));
+    expect(m.at_purchase?.status).toBe('fail');
+    expect(m.at_purchase?.chargeAfter?.at).toBe('2026-11-28T00:00:00Z');
+    const unmatched = caseBOffer({ effectiveOn: obs('request') }, { fixedCharges: obs({ amount: usd(500), count: 1, period: calendarDays(1), first: { kind: 'after_purchase' as const, offset: calendarDays(3) } }, 'one $5.00 setup charge') });
+    const u = testPromise({ offer: unmatched, intent: caseBIntent(), now: B_NOW, promise });
+    expect(u.cases.some((c) => c.status === 'hold')).toBe(false);
+    expect(u.cases.some((c) => c.status === 'fail')).toBe(false);
   });
 
   it('deterministic and JSON-serialisable (no BigInt in the output)', () => {

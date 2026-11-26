@@ -162,7 +162,26 @@ describe('F03 extractPromises', () => {
     expect(r.skipped).toEqual([{ evidenceId: 'ev_terms', reason: 'unscoped' }]);
   });
 
-  it('still extracted: one plan with an optional add-on price; a single radio with page-level text; the selected card\'s own text on a scoped page', async () => {
+  it('the selected plan\'s own card text is unscoped when a page-wide audience/region notice exists; a plan named "UK Basic" alone is fine', async () => {
+    const page2 = (label: string, notice: Sn | null) => cap([
+      { id: 'head', role: 'heading', text: 'Choose a plan' },
+      { id: 'lab_m', role: 'control_label', text: label, controlId: 'ctl_m' },
+      { id: 'm_terms', role: 'terms', text: 'Cancel anytime.', controlId: 'ctl_m' },
+      { id: 'lab_a', role: 'control_label', text: 'Flex $14.99 per month', controlId: 'ctl_a' },
+      ...(notice ? [notice] : []),
+    ], [radio('m', 'lab_m', true), radio('a', 'lab_a', false)]);
+    for (const text of ['Offer available to UK residents only.', 'Offer for business accounts.']) {
+      const { r } = await run(page2('Basic $9.99 per month', { id: 'n', role: 'notice', text }));
+      expect(r.promises, text).toEqual([]);
+      expect(r.skipped, text).toEqual([{ evidenceId: 'ev_m_terms', reason: 'unscoped' }]);
+    }
+    const plain = await run(page2('UK Basic $9.99 per month', null));
+    expect(plain.r.promises.map((p) => p.ref.evidenceId)).toEqual(['ev_m_terms']);
+    const withNotice = await run(page2('UK Basic $9.99 per month', { id: 'n', role: 'notice', text: 'Offer available to UK residents only.' }));
+    expect(withNotice.r.promises).toEqual([]);
+  });
+
+  it('still extracted: one plan with an optional add-on price; a single radio with page-level text; the selected card\'s own text', async () => {
     const addOn = await run(cap([...BASE, { id: 'lab_x', role: 'control_label', text: 'Add support for $2.00 per month' }, T('You can cancel at any time.')], [checkbox('x', 'lab_x', false)]));
     expect(addOn.r.promises.map((p) => p.ref.evidenceId)).toEqual(['ev_terms']);
     const single = await run(cap([{ id: 'head', role: 'heading', text: 'Plan' }, { id: 'lab_m', role: 'control_label', text: 'Monthly $9.99 per month', controlId: 'ctl_m' }, T('Cancel anytime.')], [radio('m', 'lab_m', true)]));
@@ -172,7 +191,6 @@ describe('F03 extractPromises', () => {
       { id: 'lab_m', role: 'control_label', text: 'Monthly $9.99 per month', controlId: 'ctl_m' },
       { id: 'm_terms', role: 'terms', text: 'Cancel anytime.', controlId: 'ctl_m' },
       { id: 'lab_a', role: 'control_label', text: 'Flex $14.99 per month', controlId: 'ctl_a' },
-      { id: 'n', role: 'notice', text: 'Offer available to UK residents only.' },
     ], [radio('m', 'lab_m', true), radio('a', 'lab_a', false)]));
     expect(card.r.promises.map((p) => p.ref.evidenceId)).toEqual(['ev_m_terms']);
     // "accounts"/"orders" are not an audience on their own (demo banner); only "for … accounts" scopes.
