@@ -6,17 +6,25 @@ until 2 December". It reads the page on your device and models what the offer co
 shows you a **Crash Test**: the concrete case where the offer goes against what you asked for. For
 example, "if cancellation only counts once it has been processed and processing takes 24 hours or
 longer, the modeled total is $119.88". It also shows an **exit plan**, such as the latest moment a
-cancellation request still works in every modeled case. Every number links back to the exact sentence
-on the page it came from. If something is missing or unclear, Square Deal says so. It does not guess.
+cancellation request still works in every modeled case. Each figure comes with the exact sentence from
+the page that it rests on. The quotes are listed in the panel; highlighting them on the page itself is
+not built yet (F25). If something is missing or unclear, Square Deal says so. It does not guess.
 
 Square Deal does not buy, cancel or submit anything. Its results describe a model built from the page
 text and stated assumptions. They are not legal advice, not a merchant guarantee and not a
 recommendation to buy.
 
-> **Project status: hackathon work in progress.** Large parts are built and tested in CI, but several
-> features are partial. **Real Gemini Nano inference and real cloud inference have not been run yet.**
-> Both are blocked on steps only the project owner can take. See [Status](#status) and
-> [`docs/STATUS.md`](docs/STATUS.md), the only source of truth.
+> **Project status: hackathon work in progress.** Large parts are built and tested in CI, in rules-only
+> mode, and most features are PARTIAL. What has **not** been run:
+>
+> - **Real Gemini Nano: NOT RUN** (G0b, needs the owner's hardware).
+> - **Real Firebase AI Logic cloud + App Check: NOT RUN** (G0c, needs the owner's Firebase project).
+> - **Release extension build: BLOCKED** (needs the owner's public Firebase web config).
+> - **Hosted deploy: NOT RUN** (no hosted URL yet).
+>
+> Every extension result shown in tests comes from deterministic rules plus the pure engine, never from
+> a model. The studio's cloud steps are tested only with labelled fake generators.
+> See [Status](#status) and [`docs/STATUS.md`](docs/STATUS.md), the only source of truth.
 
 ## Why hybrid AI
 
@@ -28,9 +36,13 @@ not. Square Deal keeps the two apart:
   to propose facts from the page. A guard checks the on-device model is usable *before* the model is
   created. If it isn't, the extension falls back to deterministic rules. It never falls back to the
   cloud. A pure, deterministic engine (no AI) then computes every outcome from validated facts.
+  *Current state:* the on-device path has never run on a real model (G0b NOT RUN), so everything the
+  extension has shown so far is **rules-only**.
 - **In the cloud (public).** A separate web app, the *policy studio*, sends only allowlisted synthetic or
   public policy text to a cloud Gemini model through Firebase AI Logic with App Check. It turns validated
-  output into a reusable **test pack**: a data-only JSON file with a digest.
+  output into a reusable **test pack**: a data-only JSON file with a digest. *Current state:* no real
+  cloud call has been made (G0c NOT RUN). The studio's cloud steps are tested only with labelled fake
+  generators, and without the owner's config the studio shows "Cloud not configured" and makes no request.
 - **The bridge.** A pack moves public knowledge to the private side, and no private data has to be
   uploaded. Packs are data, never code. An imported pack is always an unreviewed candidate, and it
   cannot make a result stronger on its own. *Current state:* pack building, validation and import are
@@ -49,8 +61,8 @@ See [`docs/architecture.md`](docs/architecture.md) (with a diagram). In short:
 | Cloud AI | `packages/ai-cloud` | Studio-only cloud adapter and prompts; never imported by the extension |
 | UI | `packages/ui` | Presentational components: Crash Test card, True Total, FutureLab, exit plan, provenance strip, privacy meter |
 | Records | `packages/records` | Receipts, reconciliation, encrypted store, calendar (.ics) reminders, request draft |
-| Extension | `apps/extension` | MV3 side panel, content script, service worker |
-| Web | `apps/web` | Fictional test store (`/store/`) and policy studio (`/studio/`) for Firebase Hosting |
+| Extension | `apps/extension` | MV3 side panel, on-click content scripts (capture, selection, one demo-store action), service worker |
+| Web | `apps/web` | Fictional test store (`/store/`), no-install web preview (`/preview/`) and policy studio (`/studio/`) for Firebase Hosting (not deployed) |
 
 Boundaries are enforced by dependency-cruiser, ESLint and a post-build audit (`scripts/verify-release.mjs`).
 Decisions are in [`docs/ADR/`](docs/ADR/).
@@ -71,9 +83,29 @@ written there. CI proof uses fake model adapters for logic only, never as infere
 | G4 Lifecycle + redress | IN_PROGRESS |
 | G5–G7 | NOT_STARTED |
 
-Of the 50 feature IDs, STATUS records one PASS at hackathon scope (F24, the solver core, CI). Several are
-PARTIAL or IN_PROGRESS, and the rest are NOT_STARTED. Known gaps are listed in
+Of the 50 feature IDs, STATUS records **6 PASS** at their stated hackathon (H) scope with CI proof only
+(F06, F07, F09, F12, F24, F31), **32 PARTIAL**, **4 IN_PROGRESS**, **3 NOT_STARTED** and **5 BLOCKED**
+(the P-tier integrations F44, F47–F50, which need external approvals). A PASS here is scope-specific
+and does not mean production-ready. Known gaps are listed in
 [`docs/known-limitations.md`](docs/known-limitations.md).
+
+### What works today, and how far
+
+All of the following is CI-tested in real Chromium in **rules-only** mode (no model). None of it has been
+run with real Gemini Nano or real cloud inference.
+
+| Feature | STATUS | What is done | What is not done |
+|---|---|---|---|
+| Crash test, True Total, exit plan, FutureLab, clarifications (F01, F02, F04–F07, F09, F12, F31) | PASS or PARTIAL (H scope) | Pure engine with exact minor-unit money; conditional witnesses, breakpoints, exit plans; FutureLab operated by keyboard in real Chromium (WP4) | Cloud candidate tests are not run in the panel (F01); E-scope items such as amount/quantity breakpoints (F04) |
+| Engine fixes after review | in G1 / F04 / F05 / F10 rows | Every cancelling plan now accounts for the exit fee (an unknown fee is unresolved, never $0; a fixed fee with no evidenced trigger is a 0..fee range); unknown cancel-cutoff inclusivity is reported as "unknown"; per-reading source quotes | — |
+| Evidence Hunter (F08) | PARTIAL | You select a sentence on the same site, preview it and confirm; it is used only if it is clearly in scope for the checkout plan, and every refusal says why | `title=` tooltips, emoji badges and scope text outside the read window are not read (refused); the on-device model assist is NOT RUN |
+| Drift Watch (F34, with F16) | PARTIAL | Re-checks a saved record's page: same renewal amount and billing period → consistent; different → change detected, with both quotes | Page text only; email/receipt sources (F49) not started; ad/confirmation comparison (F16 E scope) not started |
+| Disarm (F32) | PARTIAL | Unticks **one optional add-on on the fictional demo store only**, after a preview and your confirmation; checks the page revision and verifies the new total; Undo | Only the demo origin and `/store/` path; style changes made through the CSSOM are not seen; the "optional" classifier is heuristic; never clicks Buy or submits |
+| Promise Tests (F03) | PARTIAL | Tests exact "cancel anytime" wording for the selected plan at three cancellation times (hold / fail / unknown, each with quotes) | **Web preview only**: not mounted in the extension panel; region/audience/review words outside the built-in lists still pass |
+| Subscriptions ledger and portfolio (F38, F46) | PARTIAL (E slice) | Pure ledger and portfolio logic with unit and property tests; ledger component tested in jsdom | **Not mounted in the extension panel**; no real-browser run; persistent storage off |
+| Cross-merchant compare (F45) | PARTIAL (E slice) | Pure ranking within one comparable class; **public studio "Compare offers" view on fictional synthetic offers only** | Saved private offers in the extension not built; hosted deploy NOT RUN |
+| Real-browser evidence for F02, F06, F11, F12 (WP4) | recorded in those rows | Keyboard FutureLab; next question changes after an answer; two intents on one capture give different results with zero storage writes; meal-kit conflict rows and an honest one-time "Matches" | Desktop Chrome side panel (vs a panel tab) NOT RUN |
+| Records, reminders, request draft (F17, F18, F20, F33, F37, F42) | PARTIAL | Receipts, reconciliation, calendar (.ics) file, local request draft | **Records are kept in memory only**; the encrypted store stays off until the owner's desktop Chrome restart test (NOT RUN) |
 
 ## Quick start (developers)
 
@@ -94,18 +126,19 @@ pnpm build
 - `apps/extension/dist/release/`: the **release build**. It is BLOCKED until the owner adds the public
   Firebase web config `apps/extension/firebase.web-config.local.json` (gitignored). The build prints
   "release BLOCKED" when the file is missing.
-- `apps/web/dist/`: the store and the studio.
+- `apps/web/dist/`: the store, the web preview and the studio.
 
 **Load the extension:** `chrome://extensions` → Developer mode → *Load unpacked* → choose
 `apps/extension/dist/test` (or `dist/release` once it exists). Clicking the toolbar icon opens the side panel.
 
-**Run the fictional store and studio locally:**
+**Run the fictional store, web preview and studio locally:**
 
 ```sh
 pnpm --filter @sd/web dev
 ```
 
-Then open `/store/` (and `/studio/`) at the address Vite prints. The studio shows "Cloud not
+Then open `/store/`, `/preview/` or `/studio/` at the address Vite prints. The Vite dev server does not
+apply the hosting headers from `firebase.json`. The studio shows "Cloud not
 configured" until the owner provides a Firebase config (see [`docs/owner-runbook-g0c.md`](docs/owner-runbook-g0c.md)).
 In that state no cloud request is possible and no AI output is shown.
 
@@ -130,20 +163,24 @@ These scripts exist in `package.json`:
 
 Playwright needs its Chromium: `npx playwright install chromium`.
 
-`pnpm eval:real` is declared in `package.json`, but at this commit the script file it points to
-(`scripts/eval-real-instructions.mjs`) is not in the repository. Real on-device evaluation is the
-owner-run harness described in [`docs/owner-runbook-g0b.md`](docs/owner-runbook-g0b.md).
+`pnpm eval:real` does not run any model. It prints the owner-run procedures
+(`scripts/eval-real-instructions.mjs`). Real on-device evaluation is the owner-run harness in
+[`docs/owner-runbook-g0b.md`](docs/owner-runbook-g0b.md), and real cloud evaluation is in
+[`docs/owner-runbook-g0c.md`](docs/owner-runbook-g0c.md). Both are NOT RUN.
 
-The last recorded full run in STATUS (commit `79e5c40`, clean checkout): unit 625/625,
-property 19/19, Playwright 204/204. These are CI results with fake model adapters where AI is involved.
-They are not inference results.
+The last recorded full run in STATUS (commit `93fee2d`, clean worktree): unit 1259/1259, property
+24/24, Playwright 373/373 on re-run. The first full Playwright run at that commit had **one intermittent
+browser failure that could not be identified** (its artifacts were overwritten); it is under
+investigation. These are CI results with fake model adapters where AI is involved. They are not
+inference results. GitHub Actions CI is configured but has not been executed.
 
 ## Privacy model
 
 Full statement: [`docs/privacy-statement.md`](docs/privacy-statement.md). Threat model:
 [`docs/privacy-threat-model.md`](docs/privacy-threat-model.md).
 
-- The extension reads a page only when you click **Check this page**. It reads visible text and control
+- The extension reads a page only when you click (**Check this page**, or **Use selected text** for a
+  selection). It reads visible text and control
   state only, never input values. Hidden text is marked suspicious, and emails, phone numbers and
   card-like numbers are redacted.
 - Square Deal's extension pages and service worker run under a CSP that blocks network requests
@@ -159,6 +196,11 @@ Full statement: [`docs/privacy-statement.md`](docs/privacy-statement.md). Threat
   [`tests/e2e/panel-flow.spec.ts`](tests/e2e/panel-flow.spec.ts).
 - The guard refuses before the Firebase model object is created when the on-device API is missing or
   unavailable ([`packages/ai-local/test/`](packages/ai-local/test/)).
+- The extension never changes a page, with one exception: Disarm can untick one optional add-on on the
+  fictional demo store, only after you preview and confirm it. It never clicks Buy or submits a form.
+- The extension has no cloud adapter: `packages/ai-cloud` and the Firebase App Check, Analytics,
+  Installations and Remote Config modules are banned from `apps/extension` by dependency-cruiser and
+  by the post-build scan.
 - No telemetry or analytics. The panel keeps records in memory only for now.
 - Scope limits: these tests ran in a container without a usable on-device model. Real-device runs
   (G0b) are still pending, and some channels are outside the harness (DNS, QUIC/DoH). See the threat model.
@@ -176,4 +218,5 @@ repository's tests.
 ## Licence
 
 Apache License 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Copyright 2026 The Square Deal authors.
+**[OWNER: confirm the licence choice and that it meets the hackathon rules.]**
 All merchants, prices and policies in this repository are fictional.
