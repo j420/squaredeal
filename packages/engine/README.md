@@ -17,9 +17,23 @@ validateInput(input): string[]                    // [] when valid; evaluate/pla
 asDecision(d: EngineDecision): Decision           // narrow to the domain contract
 ```
 
-`EngineInput = { offer, intent, now, plans?, zone? = 'UTC', packVersions?, limits?, stale?, unavailable?, clarify? = true }`.
-`clarify: false` skips clarification ranking (which re-runs the query once per candidate answer).
-`PlanSearchInput = EngineInput & { searchOptions?: boolean }` (`plans` is ignored by `planExits`).
+`EngineInput = { offer, intent, now, plans?, zone?, packVersions?, limits?, stale?, unavailable?, clarify? = true }`.
+`zone` is only the *computing* zone used when `offer.scope.zone` is not a determinate fact
+(default `'UTC'`); it is not evidence, and it must equal an evidenced scope zone when one exists.
+Clarifications are ranked only for UNRESOLVED decisions; `clarify: false` skips ranking (which
+re-runs the query once per candidate answer). `PlanSearchInput = EngineInput & { searchOptions?: boolean }`
+(`plans` is ignored by `planExits`). Every public entry point validates first and throws only
+`EngineInputError` on invalid input; a domain `RangeError` (time or money out of range) on input that
+passed validation is also mapped to `EngineInputError` (fail closed, typed).
+
+Validation (`validateInput`) covers structure as well as values: arrays where arrays are expected;
+evidence refs on every observed/derived/not_applicable (1–8), conflict (2–8) and wording-alternative
+(≥ 1) fact, each schema-valid with `end ≥ start`; `offer.scope` against `SourceScopeSchema`
+(observedAt ≤ now, validFrom ≤ validTo, zone fact with a valid IANA id); seconds durations ≤ ~1200
+years; ≤ 6 options and ≤ 8 add-ons (H caps, IMPLEMENTATION_PLAN §6.3); caller plans may not purchase
+before `now` and may not omit a mandatory add-on; intent limits in the intent currency (domain
+refine). Limits are positive integers, clamped to `HARD_LIMITS` (worlds 128, horizon 24 months,
+steps 1 000 000, events 1024, candidate plans 256, toggleable add-ons 4).
 
 - **verify**: with no `plans`, checks the as-selected baseline plan: selected option, initially
   selected add-ons, purchase at `now`, no cancellation. With one plan, checks that plan.
@@ -28,7 +42,16 @@ asDecision(d: EngineDecision): Decision           // narrow to the domain contra
 `EngineDecision` is the domain `Decision` (with `worlds` narrowed to `EngineWorld[]`) plus: `worlds: EngineWorld[]` (adds `lowerBound`,
 `uncertainCharges`, `openFields`, `exitFee`), `breakpoints`, `nonMonotone`, `clarifications`
 (ranked; `nextQuestion` is the first), `uncertainty` (F05), `planSearch` (plan query only),
-`steps` (deterministic work counter) and `assumptions`.
+`steps` (deterministic work counter, including clarification re-runs) and `assumptions`.
+
+### Domain contract additions (G1 review; additive, backward compatible)
+
+- `SourceScope.zone?: Fact<string>` (`evidence.ts`, schema `ZoneFactSchema`, inferred type
+  structurally equal to `Fact<string>`; defined in `evidence.ts` to avoid an import cycle with
+  `fact.ts`). Absent = the merchant zone is not evidenced.
+- `ExitFee.remaining_fraction.rounding?: 'floor' | 'ceil' | 'half_up'` (`offer.ts`). Absent = not evidenced.
+- `IntentSchema` refine: `maxTotal`/`maxExitFee` must be in `intent.currency` (`intent.ts`). Types
+  are unchanged; intents that compared budgets across currencies are now rejected (MT-10).
 
 ## Semantics (documented choices)
 
@@ -38,15 +61,41 @@ asDecision(d: EngineDecision): Decision           // narrow to the domain contra
 `nthOccurrence(first, period, k)`; `recurring` = open series from `first`; `extraFees` = one
 mandatory fee at purchase (`not_applicable` → none, `unknown` → total `null`); add-ons:
 `due_now` → one charge at purchase, `each_charge` → added to every charge event that occurs
-(due-now, fixed, recurring). Due-now and the first recurring charge are distinct facts and are only
-modelled as stated (no merge, no double count). `TimeRef.after_purchase` resolves with
-`addDuration(purchaseAt, offset, zone)` (`zone` input, default `'UTC'`). Charges dated before the
-purchase are ignored with a trace step. Only recurring charges can be avoided by cancellation.
+(due-now, fixed, recurring). Whether an `each_charge` add-on is billed on a **$0** due-now line is not
+evidenced: that add-on charge is unknown (`addon:<id>.appliesTo` gap), never definite (MT-6).
+**Overlap (MT-7):** a non-zero determinate due-now and a fixed/recurring occurrence #0 exactly at the
+purchase instant may describe the same charge; occurrence #0 is then an uncertain charge (total `null`,
+lower bound keeps the due-now) with gap `option:<id>.recurring.first` / `.fixedCharges.first`, never two
+definite charges. Charges dated before the purchase are ignored with a trace step. Only recurring
+charges can be avoided by cancellation.
+
+**Add-ons (SEM-1/FR-1/FR-4).** An add-on whose `optional` is determinately `false` is mandatory: it is
+charged in every evaluated plan (the baseline and generated plans include it; a caller plan omitting
+it is an `EngineInputError`). A mandatory add-on the page shows unselected is a `conflict` gap on
+`addon:<id>.optional`. A plan may leave out an add-on only if its `optional` is determinately `true`;
+leaving out one of undeterminate optionality is a `missing_field addon:<id>.optional` gap.
+
+**Calendar arithmetic and zone (FR-2/MT-1/MT-8).** `TimeRef.after_purchase` and calendar periods
+resolve in the evidenced `offer.scope.zone`; without one, in the computing zone (`input.zone`,
+default UTC). Every calendar computation records whether it depended on the zone, on the month-end
+`constrain` policy (day missing in the target month: Jan 31 + 1 month = Feb 28/29) or on DST
+disambiguation. Only instants before `max(horizonEnd, accessUntil) + 7 days` count (a zone shifts an
+instant by at most a few days). An unevidenced zone adds `missing_field scope.zone` (never SUPPORTED);
+DST disambiguation adds `missing_field calendar.dst`; month-end `constrain` is recorded as the
+interpretation `calendar.month_end` on the trace (it is the conservative reading for charges, cutoffs
+and access, and adds a gap only when an exit fee is computed in that world, where it is not
+conservative). Values resting on any of these are *tainted*: a VIOL that needs a tainted value
+(budget only exceeded by tainted charges, renewal charged only at a tainted instant, access end at a
+tainted instant, exit fee from tainted term statuses) names the calendar fields in
+`dependsOnUnknown` and is never definite. The 24-month horizon cap is engine policy computed in UTC.
 
 **Cancellation effective instant `e`.** `effectiveOn=request` → `e = r` (request time);
 `completion` → `e = r + d` where `d` is the merchant processing delay, an environment variable of
-the world with domain `[0, maxSec]` (`maxClosed=false` → `[0, maxSec-1]`, 1 s tick). Unknown
-`effectiveOn` or unknown processing (when completion matters) → `e` is only known to be `≥ r`.
+the world with domain `[0, maxSec]` (`maxClosed=false` → `[0, maxSec-1]`, 1 s tick). For an open
+bound the top atom `maxSec−1` also stands for real delays in `(maxSec−1, maxSec)`: if that atom's
+`e` equals a cutoff under `at_or_before`, the charge is counted (such a delay is effective just after
+the cutoff) (MT-9). Unknown `effectiveOn` or unknown processing (when completion matters) → `e` is
+only known to be `≥ r`.
 
 **Cutoff.** The `cutoff` fact is the cutoff for the *first* recurring charge `c0`; it must be
 `≤ c0` (a cutoff after the charge is reported `unsupported`). If `cutoff == c0` (lead 0) the
@@ -66,22 +115,39 @@ bound when access is `unknown`.
 
 **Minimum term / exit fee.** The term covers recurring charges `k < minimumTermPeriods`. With
 cancellation planned, `m` = number of term charges incurred; if `m < N` the exit fee applies:
-`fixed` → amount; `remaining_fraction` → `floor(num × (N−m) × recurring.amount / den)`
-(explicit floor rounding; `num ≤ den` required). The fee is a cashflow at `e` (inside the horizon
-only). `minimumTermPeriods` unknown (fee trigger unknown) or `exitFee` unknown → fee unknown.
+`fixed` → amount; `remaining_fraction` → `num × (N−m) × recurring.amount / den` in BigInt, rounded by
+the evidenced `rounding`; without evidenced rounding a non-integral fee is the range
+`[floor, ceil]` (`ExitFeeState.kind = 'range'`): the world total is `null` (the floor is kept in the
+lower bound), `max_exit_fee` is SAT only if the ceiling fits and VIOL only if the floor exceeds, and
+`missing_field option:<id>.exitFee` is a gap (MT-2). `num ≤ den` required. The fee is a cashflow at
+`e` (inside the horizon only). A recurring series anchored before purchase leaves the term start
+ambiguous: fee unknown with gap `unsupported recurring_anchor_before_purchase` (FR-3).
+`minimumTermPeriods` unknown (fee trigger unknown) or `exitFee` unknown → fee unknown.
 `minimumTermPeriods`/`exitFee` `not_applicable` → no fee.
 
 **Unknown is never zero.** Any unknown component makes the world `total = null` and is named in
 `totalUnknowns`. Internally a `lowerBound` (sum of known non-negative cashflows) is kept: since
 every amount is ≥ 0 and no refunds are modelled, `lowerBound > maxTotal` is a definite violation
-that no unknown can mitigate.
+that no unknown can mitigate — unless an unsupported construct may mitigate (below).
+
+**Money (FR-8/MT-5).** Sums are BigInt end to end; `Money` (≤ 16 digits) is built only for output.
+A sum or fee above the cap is kept internally for comparisons, reported as `{kind:'cap',
+factor:'money'}` with unknown `cap:money` (total/lower bound output `null`), never thrown.
+
+**Unsupported constructs (SEM-3).** Each `offer.unsupported` id is an unknown `unsupported:<id>` in
+every world (total `null`), a coverage gap, and blocks F05 ranges. Unless the id is on the
+non-mitigating allow-list (`usage_tiers`: can only add charges), money violations (`max_total`,
+`max_exit_fee`) become UNK instead of VIOL (a refund/discount/proration could reduce them).
 
 **Facts.** `not_applicable` is accepted as evidenced absence for dueNow/fixed/recurring/extra
 fees/minimum term/exit fee/add-on amount; for cancellation facts, quantity and add-on `optional`
 it is treated as unknown. `alternatives` branch the world on demand (only when the simulation
 consults the field); `exhaustive: false` adds a `non_exhaustive` coverage gap **and** an extra
 `~unlisted` branch in which the field is treated as unknown, so the unlisted remainder is modelled
-rather than ignored.
+rather than ignored. A candidate set containing any `hypothesis` is treated as non-exhaustive
+whatever its flag (the flag over model hypotheses is itself model output): it never supports
+SUPPORTED, and a definite violation must hold under the unknown remainder too, so it never rests on a
+hypothesis (SEM-2, REVIEW §3.7).
 
 ## World enumeration
 
@@ -94,7 +160,8 @@ boundaries, the atoms are a complete set of representatives for the integer-seco
 Caps (`limits`, defaults per REVIEW §3.10): 128 worlds per evaluated plan (per option per
 candidate plan), 200 000 deterministic steps per decision (counted in `steps`), 24-month horizon
 (longer horizons are clipped, total → `null` with `cap:horizon`), 256 events per world, 64
-candidate plans, 2 toggleable add-ons. Any cap trip adds a `{kind:'cap'}` gap; never SUPPORTED.
+candidate plans, 2 toggleable add-ons; one step budget is shared by the decision and its clarification
+re-runs. Any cap trip adds a `{kind:'cap'}` gap; never SUPPORTED.
 
 ## Constraints and decisions
 
@@ -103,38 +170,47 @@ Constraints per world: `currency` (offer money currencies vs intent; mixed → V
 `no_auto_enrolment`: VIOL iff a recurrence is evidenced at all; `recurring_ok`: SAT), `quantity`,
 `access` (`intent.accessUntil ≤ access end`), `max_exit_fee`.
 
-Decision (REVIEW §3.7): `stale`/`unavailable` inputs, or `offer.scope.validTo < now`, win
-(STALE before UNAVAILABLE; worlds are then omitted). **VIOLATION_FOUND** needs a definite witness:
-the VIOL verdict itself rests on no mitigating unknown, and in the branching tree every
+Decision (REVIEW §3.7): after validation, `stale`/`unavailable` inputs, or `offer.scope.validTo < now`
+or `offer.scope.validFrom > now` (instant comparison), win (STALE before UNAVAILABLE; worlds are then
+omitted) (FR-6/SEM-9). **VIOLATION_FOUND** needs a definite witness:
+the VIOL verdict itself rests on no mitigating unknown (its `dependsOnUnknown` is empty), and in the branching tree every
 interpretation branch on the path violates under *every* reading, including the `~unlisted` (unknown) reading of a
 non-exhaustive field (the delay branch needs only one violating delay, as the merchant controls it). **SUPPORTED_IN_MODEL** needs
 complete coverage and every world SAT on every constraint. Otherwise **UNRESOLVED**, with
 conditional (non-definite) witnesses listed.
 
-Plan query: a candidate is robust iff all its worlds are SAT and its coverage is complete (and, if
-it changes the option, `offer.optionsComplete`). Some robust → SUPPORTED with the best plan;
-none and complete coverage over all candidates → NO_SUPPORTED_PLAN; else UNRESOLVED (with
-`no matching option among inspected choices` when the option list is incomplete).
+Plan query: caller plans are normalised, deduplicated and ordered by plan id (SEM-11). A candidate is
+robust iff all its worlds are SAT and its coverage is complete (and, if it changes the option,
+`offer.optionsComplete`). Some robust and the candidate search not capped → SUPPORTED with the best
+plan; some robust but a search cap (`candidate_plans`, `toggleable_add_ons`) tripped → UNRESOLVED
+with the cap gap, the robust plan still reported as `recommended` and `searchComplete: false`
+(EXIT-1/FR-7); none and complete coverage over all candidates → NO_SUPPORTED_PLAN; else UNRESOLVED
+(with `no matching option among inspected choices` when the option list is incomplete).
 
-Candidate cancel times (`planExits`): never, purchase time, and for each recurring charge `k`
-(in horizon + one beyond) and each reading of effectiveOn/cutoff/inclusivity/processing, the
-latest request `cutoff_k − dmax − (before ? 1 : 0)` and that `+1 s` probe. Within the interval
+Candidate cancel times (`planExits`): never, purchase time, the last second before the horizon end,
+`intent.accessUntil`, and for each recurring charge `k` (in horizon + one beyond) and each reading of
+effectiveOn/cutoff/inclusivity/processing, the latest request `cutoff_k − dmax − (before or open
+bound ? 1 : 0)` and that `+1 s` probe (EXIT-2). Candidate truncation is round-robin across options
+(SEM-5). Within the interval
 between consecutive such bounds, the worst-delay world has the same charges, access is
 non-decreasing in `r` and every other world's set of incurred charge counts shrinks toward it, so
 the latest bound dominates the interval (sufficiency of the candidate set; `num ≤ den` keeps exit
 fee totals monotone). Ranking: fewest edits vs the selected baseline (option change, add-on
 toggles, adding a cancellation), then lower worst-case total, then **earliest** cancel request
 (largest buffer before the boundary), then plan id. Plans tied on (edits, worst total) are all
-reported. `latestRobustRequestAt` reports the latest robust request time per option. The budget
-and all intent fields are never modified.
+reported. `latestRobustRequestAt` reports the latest robust request time per (option, add-ons); when
+it is the last second before the horizon end the robust region reaches the horizon end; with
+`searchComplete: false` it is only a lower bound. The budget and all intent fields are never modified.
 
 **Witness metric** (REVIEW §3.8): baseline = the checked plan (verify) or the selected baseline
 (plan query) with delay at its lower bound 0. `(edits, Σ|Δt| seconds, worldId)` lexicographic.
 
 **Breakpoints** (F04): per plan and interpretation, verdicts along the enumerated delay atoms; a
-threshold is reported only if the verdict sequence is monotone (SAT→UNK→VIOL order or reverse),
-with `side` `closed` (flips at the boundary), `open` (flips one tick after) or `unknown` (UNK at the
-boundary). Non-monotone sequences go to `nonMonotone` and no global minimum is claimed. The plan
+threshold is reported only if the verdict sequence is monotone (SAT→UNK→VIOL order or reverse).
+Every adjacent (1 s apart) pair of differing atoms is one threshold labelled with *those two atoms'*
+verdicts (`below`/`above`), so SAT→UNK…UNK→VIOL gives two records (SEM-6); `side` is `closed`
+(flips at the boundary), `open` (flips one tick after) or `unknown` (a single-tick UNK exactly at the
+boundary between two definite verdicts). Non-monotone sequences go to `nonMonotone` and no global minimum is claimed. The plan
 query also reports the `cancelRequestAt` breakpoint when `latest + 1 s` was evaluated and fails.
 
 **Clarifications** (REVIEW §3.9): candidate fields = non-determinate fields consulted in some
@@ -143,17 +219,32 @@ constraint, or an interpretation choice of a violating world) › number of answ
 decisive state (answers: alternatives' candidates, or the enum domain for effectiveOn,
 inclusivity, accessEnd, add-on optional; none for amounts) › same-currency spread reduction in
 minor units › worlds consulting the field › field id. Questions come from fixed templates; no
-probabilities, no model.
+probabilities, no model. All what-if re-runs draw on the decision's single step budget (SEM-5):
+ranking stops before a re-run once it is spent (a field whose re-runs exhausted it is dropped) and
+the gap `{kind:'cap', factor:'clarification_steps'}` is added; the decision state is not changed.
+Engine pseudo-fields (`scope.zone`, `calendar.*`, `…first`, `addon:<id>.appliesTo`) are listed as
+missing but have no question template.
 
 **Uncertainty grouping** (F05): worlds grouped by interpretation choices; a numeric range is
-given only if every total in the group is known in one currency and the group is not truncated
-and not from a non-exhaustive field; the overall range additionally requires every group ranged.
+given only if every total in the group is known in one currency and the group is not truncated,
+not capped, not under an unsupported construct and not from a non-exhaustive field; the overall
+range additionally requires every group ranged.
 Ranges are min/max over worlds, never sums of maxima.
 
-**True Total** (F31): `dueNow` (due-now + extra fees + selected add-ons on it), `minimumCommitted`
-(due-now part + all mandatory fixed charges + selected non-optional add-ons on those charges;
-selected optional add-ons excluded but listed), projection to horizon from the as-selected
-no-cancellation worlds, unknown components listed, horizon labelled in UTC. Currency mismatch with
-the intent is flagged; no conversion.
+**True Total** (F31): `dueNow` (due-now + extra fees + selected add-ons on it + series occurrences at
+the purchase instant; `null` when a fixed/recurring series is unknown, when an overlap with the
+due-now is ambiguous, or when an each-charge add-on rides on a $0 due-now — MT-4/MT-6/MT-7);
+`minimumCommitted` = the least worst-case modelled total over the consumer's exit plans within the
+horizon (never cancelling, and every engine cancel-time candidate), with mandatory and
+possibly-mandatory selected add-ons and without evidenced-optional ones — exit fees included, so the
+F10 minimum is 13000, not 2000; `null` when any candidate's total is unknown or capped, with the
+reasons in `unknowns` (MT-3); projection to horizon from the as-selected no-cancellation worlds;
+unknown components, coverage-gap fields and unsupported constructs listed; horizon labelled in UTC.
+Currency mismatch with the intent is flagged; no conversion.
+
+**Expectation reconciliation** (F15): only the relevant worlds count — all of them for verify, the
+recommended plan's (else the baseline's) for a plan query. Any definite witness → `mismatch`;
+`consistent` needs complete coverage, a decisive state (SUPPORTED / VIOLATION_FOUND /
+NO_SUPPORTED_PLAN) and every relevant world SAT on that constraint; otherwise `uncertain` (FR-5/SEM-4).
 
 Tick = 1 s (instants), versioned with `ENGINE_VERSION`.

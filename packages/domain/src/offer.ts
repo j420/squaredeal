@@ -3,7 +3,7 @@
  * cancellation semantics are split into independently evidenced facts (REVIEW §3.1).
  */
 import type { Fact } from './fact.js';
-import type { Money } from './money.js';
+import type { Money, Rounding } from './money.js';
 import type { Duration, Instant } from './time.js';
 import type { EvidenceId, SourceScope } from './evidence.js';
 
@@ -15,7 +15,11 @@ export type Recurrence = { amount: Money; period: Duration; first: TimeRef };
 export type ExitFee =
   | { kind: 'fixed'; amount: Money }
   /** fee = num/den × (scheduled charges remaining in the minimum term after the current paid period) */
-  | { kind: 'remaining_fraction'; num: number; den: number };
+  | {
+    kind: 'remaining_fraction'; num: number; den: number;
+    /** Evidenced merchant rounding of the fee (optional, additive). Absent = not evidenced: the engine treats a non-integral fee as a range. */
+    rounding?: Rounding;
+  };
 
 export type OfferOption = {
   id: string;

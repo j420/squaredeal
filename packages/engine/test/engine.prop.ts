@@ -48,12 +48,18 @@ const addOnArb = (id: string): fc.Arbitrary<OfferAddOn> => fc.record({
   optional: factOf(fc.boolean(), { na: false }), initiallySelected: fc.boolean(),
 }).map((a) => ({ id, label: id, ...a }));
 
+/** Scope zone: absent (unevidenced), or an observed UTC / DST-observing zone (FR-2/MT-1). */
+const zoneArb = fc.constantFrom<'none' | 'UTC' | 'America/New_York'>('none', 'UTC', 'UTC', 'America/New_York');
+const scopeOf = (z: 'none' | 'UTC' | 'America/New_York'): Offer['scope'] => (z === 'none'
+  ? { merchantKey: 'gen-store', observedAt: NOW, language: 'en' }
+  : { merchantKey: 'gen-store', observedAt: NOW, language: 'en', zone: { kind: 'observed', value: z, refs: ref('gen zone') } });
+
 const offerArb: fc.Arbitrary<Offer> = fc.record({
   o1: optionArb('o1'), o2: optionArb('o2'), two: fc.boolean(), sel2: fc.boolean(), c: cancellationArb,
   adds: fc.array(fc.constantFrom('g', 'w'), { maxLength: 2 }).map((xs) => [...new Set(xs)]), addArbs: fc.tuple(addOnArb('g'), addOnArb('w')),
-  complete: fc.boolean(),
-}).map(({ o1, o2, two, sel2, c, adds, addArbs, complete }) => ({
-  id: 'gen', revision: 'g1', scope: { merchantKey: 'gen-store', observedAt: NOW, language: 'en' },
+  complete: fc.boolean(), zone: zoneArb,
+}).map(({ o1, o2, two, sel2, c, adds, addArbs, complete, zone }) => ({
+  id: 'gen', revision: 'g1', scope: scopeOf(zone),
   options: two ? [o1, o2] : [o1], selectedOptionId: two && sel2 ? 'o2' : 'o1', optionsComplete: complete,
   addOns: addArbs.filter((a) => (adds as string[]).includes(a.id)), cancellation: c, unsupported: [], evidenceIds: ['ev_gen'],
 }));
@@ -76,7 +82,9 @@ const intentArb: fc.Arbitrary<Intent> = fc.record({
 
 const cancelArb = fc.option(fc.integer({ min: 0, max: 40 * 86400 }), { nil: null });
 const caseArb = fc.record({ offer: offerArb, intent: intentArb, cancel: cancelArb });
-const planOf = (o: Offer, cancel: number | null): Plan => ({ optionId: o.selectedOptionId, addOnIds: o.addOns.filter((a) => a.initiallySelected).map((a) => a.id).sort(), purchaseAt: NOW, cancelRequestAt: cancel === null ? null : instantFromEpochSec(P + BigInt(cancel)) });
+// A plan the consumer can carry out: the initial selection plus every mandatory add-on (FR-1/SEM-1).
+const mandatory = (a: OfferAddOn): boolean => (a.optional.kind === 'observed' || a.optional.kind === 'derived') && !a.optional.value;
+const planOf = (o: Offer, cancel: number | null): Plan => ({ optionId: o.selectedOptionId, addOnIds: o.addOns.filter((a) => a.initiallySelected || mandatory(a)).map((a) => a.id).sort(), purchaseAt: NOW, cancelRequestAt: cancel === null ? null : instantFromEpochSec(P + BigInt(cancel)) });
 const verify = (o: Offer, i: Intent, cancel: number | null, limits = {}): EngineDecision => evaluate({ offer: o, intent: i, now: NOW, plans: [planOf(o, cancel)], limits });
 
 type Key = 'quantity' | 'dueNow' | 'fixedCharges' | 'recurring' | 'extraFees' | 'minimumTermPeriods' | 'exitFee';
@@ -208,5 +216,24 @@ describe('engine properties', () => {
       }
     }), runs(300));
   }, 600_000);
-});
 
+  it('Z1: an offer using calendar durations without an evidenced zone is never SUPPORTED (verify and plan query)', () => {
+    // Every generated calendar offset/period is calendar_day/month; force at least one in-horizon
+    // calendar use: a dueNow-free recurring charge after 1–20 calendar days.
+    const calOffer = fc.record({ offer: offerArb, intent: intentArb, cancel: cancelArb, first: days(1, 9), amt: amount })
+      .map(({ offer, intent, cancel, first, amt }) => ({
+        intent, cancel,
+        offer: { ...withOptionFact(offer, 'recurring', obs({ amount: amt, period: calendarMonths(1), first: { kind: 'after_purchase' as const, offset: calendarDays(first) } })), scope: scopeOf('none') },
+      }));
+    fc.assert(fc.property(calOffer, ({ offer, intent, cancel }) => {
+      const d = verify(offer, intent, cancel);
+      expect(d.state).not.toBe('SUPPORTED_IN_MODEL');
+      // The selected option (which uses calendar arithmetic) is the only one searched.
+      const p = planExits({ offer, intent, now: NOW, searchOptions: false, clarify: false });
+      expect(p.state).not.toBe('SUPPORTED_IN_MODEL');
+      // Evidencing the same zone (UTC) removes exactly the zone gap.
+      const z = verify({ ...offer, scope: scopeOf('UTC') }, intent, cancel);
+      expect(z.coverage.gaps.some((g) => 'field' in g && g.field === 'scope.zone')).toBe(false);
+    }), runs(1000));
+  }, 600_000);
+});

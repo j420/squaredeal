@@ -7,6 +7,7 @@ import { minorOf, type Clarification, type DecisionState, type Fact, type Offer 
 import { fieldDescriptors, fieldKind } from './fields.js';
 import type { EngineWorld } from './types.js';
 import { cmpBig, cmpStr } from './util.js';
+import type { Budget } from './worlds.js';
 
 export const QUESTION_TEMPLATES: Readonly<Record<string, string>> = {
   effectiveOn: 'Does cancellation take effect when you submit the request, or only when the merchant completes it?',
@@ -46,10 +47,16 @@ export function spreadOf(worlds: readonly EngineWorld[]): bigint | null {
 
 export type Rerun = (offer: Offer) => { state: DecisionState; worlds: EngineWorld[] };
 
-export function rankClarifications(offer: Offer, worlds: readonly EngineWorld[], rerun: Rerun): Clarification[] {
+/**
+ * Rank candidate fields. Every what-if re-run draws on the decision's single step `budget` (SEM-5):
+ * ranking stops before a re-run once the budget is spent, and a field whose re-runs exhausted it is
+ * dropped (its answers were not fully evaluated); `truncated` then reports the partial ranking.
+ */
+export function rankClarifications(offer: Offer, worlds: readonly EngineWorld[], rerun: Rerun, budget: Budget): { clarifications: Clarification[]; truncated: boolean } {
   const consulted = new Map<string, number>();
   for (const w of worlds) for (const o of w.openFields) consulted.set(o.field, (consulted.get(o.field) ?? 0) + 1);
-  if (consulted.size === 0) return [];
+  if (consulted.size === 0) return { clarifications: [], truncated: false };
+  let truncated = false;
   const gatingSet = new Set<string>();
   for (const w of worlds) {
     for (const u of w.totalUnknowns) gatingSet.add(u);
@@ -62,17 +69,21 @@ export function rankClarifications(offer: Offer, worlds: readonly EngineWorld[],
   for (const field of [...consulted.keys()].sort(cmpStr)) {
     const d = descs.get(field);
     if (!d) continue;
+    if (truncated) break;
     const answers: Fact<unknown>[] = d.fact.kind === 'alternatives'
       ? d.fact.candidates.map((c) => ({ kind: 'observed', value: c.value, refs: c.refs }))
       : (d.domain ?? []).map((v) => ({ kind: 'observed', value: v, refs: [] }));
     let decisive = 0;
     let residual: bigint | null = answers.length > 0 ? 0n : null;
     for (const a of answers) {
+      if (budget.steps >= budget.maxSteps) { truncated = true; break; }
       const res = rerun(d.replace(offer, a));
+      if (budget.steps >= budget.maxSteps) { truncated = true; break; }
       if (DECISIVE.has(res.state)) decisive++;
       const s = spreadOf(res.worlds);
       residual = residual === null || s === null ? null : s > residual ? s : residual;
     }
+    if (truncated) break;
     const spread = current !== null && residual !== null ? current - residual : null;
     out.push({
       field,
@@ -87,5 +98,5 @@ export function rankClarifications(offer: Offer, worlds: readonly EngineWorld[],
     || (a.spread === null ? (b.spread === null ? 0 : 1) : b.spread === null ? -1 : cmpBig(b.spread, a.spread))
     || b.keys.worldsResolved - a.keys.worldsResolved
     || cmpStr(a.field, b.field));
-  return out.map((c): Clarification => ({ field: c.field, question: c.question, keys: c.keys }));
+  return { clarifications: out.map((c): Clarification => ({ field: c.field, question: c.question, keys: c.keys })), truncated };
 }
