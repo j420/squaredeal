@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const pages: Record<string, string> = {};
-for (const name of ['store', 'studio']) {
+for (const name of ['store', 'studio', 'preview']) {
   const p = resolve(__dirname, name, 'index.html');
   if (existsSync(p)) pages[name] = p;
 }

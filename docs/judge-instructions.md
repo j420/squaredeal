@@ -12,10 +12,11 @@ assumptions. They are not legal advice and not a merchant guarantee.
 There are two ways to look at Square Deal:
 
 1. **With the extension in desktop Chrome** (the full product: private, on your device).
-2. **Without installing anything** (the hosted fictional store and the public policy studio).
+2. **Without installing anything** (the hosted web preview, the fictional store and the public policy
+   studio).
 
-The Crash Test itself runs only inside the extension. Path 2 shows the store and the cloud half; it
-does not show the private analysis.
+The private, on-device analysis of your own pages runs only inside the extension. Path 2's web preview
+runs the same rules, engine and panel on the fictional store only, with no AI.
 
 ---
 
@@ -119,18 +120,51 @@ readings shown); the missing-price variant (expect "unknown", never $0); the hid
 
 ---
 
-## Path 2: no install (hosted store + policy studio)
+## Path 2: no install (web preview + hosted store + policy studio)
 
 **[OWNER: hosted URLs, to be filled after deploy]**
+- Web preview: **[OWNER]**`/preview/`
 - Store: **[OWNER]**`/store/`
 - Studio: **[OWNER]**`/studio/`
 - Access verified through the end of judging: **[OWNER]**
 
+### Web preview (`/preview/`): the Crash Test without installing anything
+
+One page: the fictional store (left; above on narrow screens) and a **Square Deal — web preview**
+panel (right; below on narrow screens, use **Go to the Square Deal panel**). The panel's banner reads
+*"Web preview on a fictional store · rules only (no AI) · nothing leaves this page — install the
+extension to use on-device AI on your own pages"*.
+
+What it is: the extension's own page-reading code, its fixed English rules, the deterministic engine
+and the same panel UI, running in this page. What it is not: there is **no AI model** here (the
+provenance strip always says **Rules only**), it reads only the fictional store on the same page,
+and it keeps no records. It also does not demonstrate the extension's isolation: store and panel share
+one ordinary web page. The page is served with `connect-src 'none'` (in `firebase.json`), so neither
+the store nor the panel can send anything; your edits never leave the page.
+
+1. Optional: to reproduce our dates, open `/preview/#s=trial-annual-a&t=2026-11-26T12:00Z&m=none`.
+   The panel uses the store's **demo clock** as "now", so page dates and result dates agree.
+2. Click **Check this page**. The panel shows "Read: Fictional demo store — Square Deal web preview"
+   and **Rules only**. It reads the visible checkout text, not the demo controls or the panel itself.
+3. Confirm requirements as in Path 1 step 5 (`0.00`, `2027-12-01T00:00`, **No renewal charge**).
+4. **Crash test**: for version A it shows **Conflicts**, naming the $119.88 renewal on the trial end
+   date. Try **FutureLab** (cancellation time what-ifs; engine only).
+5. Pick *version C* (unclear effective time) and check again: the exit plan says **Depends**. Pick
+   *version D* (no renewal price): the crash test says **Depends** and never treats the price as $0.
+6. **Judge challenge**: apply a preset or a free edit in the mutation lab. The panel marks the result
+   **Page changed — check again**; click **Check this page** to analyse your text.
+7. **Reset this scenario and the demo clock** restores the page (the panel then shows *Page changed*).
+
+*Current limits (see STATUS):* on the store's multi-plan page the rules do not yet bind "Due today
+$0.00" to the selected plan (finding SP-1), so **Due now** shows *unknown* and no exit-plan latest
+time is found. The fix belongs in the shared capture code, which the preview imports rather than
+copies, so the preview gets it too. **[OWNER: re-check after the SP-1 fix lands.]** Clarification answers only appear when the top open question has fixed answers.
+
 ### Store
 
-Pick scenarios and use the mutation lab as in steps 1 and 9 above. Without the extension, the store is
-only a fictional checkout page. It contains no analysis and no answer key; a test checks that the store
-bundle carries no decision states.
+Pick scenarios and use the mutation lab as in steps 1 and 9 above. Without the extension or the web
+preview, the store is only a fictional checkout page. It contains no analysis and no answer key; a test
+checks that the store bundle carries no decision states.
 
 ### Policy studio (cloud half)
 
