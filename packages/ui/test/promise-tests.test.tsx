@@ -3,7 +3,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, within } from '@testing-library/react';
 import { testPromise, type PromiseTest } from '@sd/engine';
-import type { Evidence, Offer } from '@sd/domain';
+import { calendarDays, seconds, type Evidence, type Offer } from '@sd/domain';
+import { usd } from '../../engine/test/fixtures.js';
 import { DecisionFlow, PromiseTests, promiseTestView } from '../src/index.js';
 import { B_NOW, bannedIn, caseBIntent, caseBOffer, completionB, honestB, obs, registryFor, unk } from './cases.js';
 
@@ -142,6 +143,29 @@ describe('F03 PromiseTests component', () => {
     expect(v.cases.every((c) => c.status === 'unknown' && c.sentence.includes('changed'))).toBe(true);
   });
 });
+
+describe('F03 copy for a renewal merged with a same-day required charge (F3)', () => {
+  it('says "a payment of at least $X (it includes a renewal)", never "a renewal charge of $X"', () => {
+    const day2 = { kind: 'after_purchase' as const, offset: calendarDays(2) };
+    const offer = caseBOffer(
+      { effectiveOn: obs('request'), cutoff: obs({ kind: 'after_purchase' as const, offset: seconds(0) }, 'before the next billing date') },
+      {
+        fixedCharges: obs({ amount: usd(500), count: 1, period: calendarDays(1), first: day2 }, 'one $5.00 setup charge'),
+        recurring: obs({ amount: usd(900), period: calendarDays(7), first: day2 }, '$9.00 weekly'),
+      },
+    );
+    const t = run(offer);
+    const merged = t.cases.find((c) => c.caseId === 'at_purchase');
+    expect(merged?.status).toBe('fail');
+    expect(merged?.chargeAfter?.merged).toBe(true);
+    const { container } = render(<PromiseTests tests={[t]} offer={offer} registry={registry(offer)} />);
+    const li = cases(container).find((x) => x.dataset['status'] === 'fail')!;
+    expect(li.textContent).toContain('A payment of at least $9.00 on 28 Nov 2026, 00:00 UTC (it includes a renewal) can still be taken after this request');
+    expect(li.textContent).not.toContain('A renewal charge of');
+    expect(bannedIn(container.textContent ?? '')).toEqual([]);
+  });
+});
+
 
 describe('F03 in DecisionFlow (optional slot)', () => {
   const flow = (c: ReturnType<typeof honestB>, promiseTests?: PromiseTest[] | null) => (

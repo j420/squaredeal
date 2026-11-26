@@ -108,8 +108,8 @@ test('stream-monthly-c (completion-effective, up to 72 h): renewal−1 s fails c
   await expect(promises(page).locator('.sd-promise > figure blockquote').first()).toHaveText(PROMISE);
   await expect(cases(page)).toHaveCount(3);
   const s = await statuses(page);
-  expect(s[2]).toBe('fail');
-  expect(s.filter((x) => x === 'fail')).toHaveLength(1);
+  expect(s).toEqual(['hold', 'hold', 'fail']);
+  expect(await cases(page).locator('.sd-pill__word').allTextContents()).toEqual(['Holds', 'Holds', 'Fails']);
   const fail = cases(page).nth(2);
   await expect(fail.locator('.sd-pill__word')).toHaveText('Fails');
   await expect(fail).toContainText('Cancel requested 3 Dec 2026, 11:59:59 UTC');

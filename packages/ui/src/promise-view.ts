@@ -69,9 +69,13 @@ function sentenceOf(c: PromiseCase, offer?: Offer): string {
   if (c.status === 'fail') {
     const parts: string[] = [];
     if (c.violated.includes('recurrence')) {
-      parts.push(c.chargeAfter
-        ? `A renewal charge of ${fmtMoney(c.chargeAfter.amount)} on ${fmtInstantUTC(c.chargeAfter.at)} can still be taken after this request, given the terms quoted below.`
-        : 'A renewal charge can still be taken after this request, given the terms quoted below.');
+      const ch = c.chargeAfter;
+      parts.push(ch === null
+        ? 'A renewal charge can still be taken after this request, given the terms quoted below.'
+        : ch.merged
+          // F3: one payment that includes the renewal and a required charge on the same date.
+          ? `A payment of at least ${fmtMoney(ch.amount)} on ${fmtInstantUTC(ch.at)} (it includes a renewal) can still be taken after this request, given the terms quoted below.`
+          : `A renewal charge of ${fmtMoney(ch.amount)} on ${fmtInstantUTC(ch.at)} can still be taken after this request, given the terms quoted below.`);
     }
     if (c.violated.includes('max_exit_fee')) parts.push('The early-exit fee for this cancellation is above your exit-fee limit.');
     return parts.join(' ');

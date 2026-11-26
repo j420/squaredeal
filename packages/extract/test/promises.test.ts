@@ -225,3 +225,43 @@ describe('F03 extractPromises', () => {
     expect(r.promises).toHaveLength(2);
   });
 });
+// ── final review, blocker 2: qualified accounts/orders and the promise's own snippet ─────────
+describe('F03 extractPromises: final-review leaks are skipped, honest wording still extracts', () => {
+  const T2 = (text: string, role: Sn['role'] = 'terms'): Sn => ({ id: 'terms', role, text });
+  const Y = 'You can cancel at any time.';
+  it.each([
+    ['Business accounts only (same snippet)', [T2('Business accounts only. Cancel anytime.')]],
+    ['Business accounts only (heading)', [{ id: 'h', role: 'heading', text: 'Business accounts only' }, T2(Y)]],
+    ['Accounts in the UK (heading)', [{ id: 'h', role: 'heading', text: 'Accounts in the UK' }, T2(Y)]],
+    ['Accounts in Britain (heading)', [{ id: 'h', role: 'heading', text: 'Accounts in Britain' }, T2(Y)]],
+    ['Orders shipped to Scotland (notice)', [{ id: 'h', role: 'notice', text: 'Orders shipped to Scotland' }, T2(Y)]],
+    ['Enterprise accounts can cancel anytime', [T2('Enterprise accounts can cancel anytime.')]],
+    ['New accounts (heading)', [{ id: 'h', role: 'heading', text: 'New accounts' }, T2(Y)]],
+    ['accounts opened after … (same snippet)', [T2('Cancel anytime. Applies to accounts opened after 1 Jan 2026.')]],
+    ['Residents of Scotland (heading)', [{ id: 'h', role: 'heading', text: 'Residents of Scotland' }, T2(Y)]],
+    ['region in another terms snippet', [T2(Y), { id: 'el', role: 'terms', text: 'Available to UK residents only.' }]],
+    ['region in a price snippet', [{ id: 'pr2', role: 'price', text: 'Price shown for Canada.' }, T2(Y)]],
+    ['audience in the promise\'s own snippet', [T2('Offer valid for students. Cancel anytime.')]],
+    ['What people are saying (heading directly above)', [{ id: 'rv', role: 'heading', text: 'What people are saying' }, T2('Cancel anytime, it was so easy!', 'other')]],
+  ] as [string, Sn[]][])('%s → no promise', async (_n, snips) => {
+    const { r } = await run(cap([...BASE, ...snips]));
+    expect(r.promises).toEqual([]);
+    expect(r.skipped.length).toBeGreaterThan(0);
+  });
+
+  it('still extracted: selected card text, selected label, a selected "UK" label, a single radio, honest page-level wording; the demo banner does not block', async () => {
+    const plans = (extra: Sn[], mLabel = 'Monthly $9.99 per month') => cap([
+      { id: 'head', role: 'heading', text: 'Choose a plan' },
+      { id: 'lab_m', role: 'control_label', text: mLabel, controlId: 'ctl_m' },
+      { id: 'lab_a', role: 'control_label', text: 'Flex $14.99 per month', controlId: 'ctl_a' },
+      ...extra,
+    ], [radio('m', 'lab_m', true), radio('a', 'lab_a', false)]);
+    const ids = async (c: CaptureResult) => (await run(c)).r.promises.map((p) => p.ref.evidenceId);
+    expect(await ids(plans([{ id: 'm_terms', role: 'terms', text: 'Cancel anytime.', controlId: 'ctl_m' }]))).toEqual(['ev_m_terms']);
+    expect(await ids(plans([], 'Monthly $9.99 per month. Cancel anytime.'))).toEqual(['ev_lab_m']);
+    expect(await ids(plans([{ id: 'm_terms', role: 'terms', text: 'Cancel anytime.', controlId: 'ctl_m' }], 'UK Monthly $9.99 per month'))).toEqual(['ev_m_terms']);
+    expect(await ids(cap([{ id: 'head', role: 'heading', text: 'Plan' }, { id: 'lab_m', role: 'control_label', text: 'Monthly $9.99 per month', controlId: 'ctl_m' }, T2('Cancel anytime.')], [radio('m', 'lab_m', true)]))).toEqual(['ev_terms']);
+    expect(await ids(cap([...BASE, T2(Y)]))).toEqual(['ev_terms']);
+    expect(await ids(cap([...BASE, { id: 'bn', role: 'notice', text: 'Fictional demo store — no real payments, no real accounts.' }, T2(Y)]))).toEqual(['ev_terms']);
+  });
+});

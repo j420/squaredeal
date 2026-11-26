@@ -25,6 +25,7 @@ import {
 } from '@sd/domain';
 import { evalPlan, type PlanEval } from './aggregate.js';
 import { BEYOND_RANGE, calNth, calRef } from './caltime.js';
+import { recurringOverlapField } from './cashflow.js';
 import { guarded, makeEnv, newBudget, prepare } from './core.js';
 import { baselinePlan } from './plan.js';
 import { EngineInputError, type EngineInput, type EngineWorld } from './types.js';
@@ -82,8 +83,12 @@ export type PromiseCase = {
   dependsOn: string[];
   /** Evidence for this case: the violated constraint's evidence (fail), else what the worlds consulted. */
   refs: EvidenceRef[];
-  /** First renewal charge that still occurs after the request in a violating world (fail only). */
-  chargeAfter: { at: Instant; amount: Money; refs: EvidenceRef[] } | null;
+  /**
+   * First renewal payment that still occurs after the request in a violating world (fail only).
+   * `merged`: the renewal falls on a mandatory follow-on charge's instant and the engine models one
+   * payment of at least `amount` that includes the renewal (F3) — not a renewal charge of `amount`.
+   */
+  chargeAfter: { at: Instant; amount: Money; refs: EvidenceRef[]; merged: boolean } | null;
   exitFee: PromiseExitFee;
 };
 
@@ -189,7 +194,9 @@ function isRenewal(c: CashFlow, w: EngineWorld): boolean {
   if (c.id.includes('/recurring#')) return true;
   if (!c.id.includes('/fixed#')) return false;
   const t = epochSec(c.at);
-  return w.uncertainCharges.some((u) => u.id.startsWith('recurring#') && epochSec(u.at) === t);
+  // Only the F3 overlap marker means the fixed flow absorbed a charged renewal; a merely uncertain
+  // renewal at the same instant does not turn an unrelated fixed charge into a renewal.
+  return w.uncertainCharges.some((u) => u.id.startsWith('recurring#') && epochSec(u.at) === t && u.dependsOn.includes(recurringOverlapField(w.plan.optionId)));
 }
 
 /**
@@ -261,7 +268,7 @@ function classify(caseId: PromiseCaseId, plan: Plan, pe: PlanEval, x: ClassifyCt
         for (const c of w.cashflows) {
           if (!isRenewal(c, w) || epochSec(c.at) <= req) continue;
           refs.push(...c.refs);
-          if (chargeAfter === null || epochSec(c.at) < epochSec(chargeAfter.at)) chargeAfter = { at: c.at, amount: c.amount, refs: canonicalRefs(c.refs) };
+          if (chargeAfter === null || epochSec(c.at) < epochSec(chargeAfter.at)) chargeAfter = { at: c.at, amount: c.amount, refs: canonicalRefs(c.refs), merged: !c.id.includes('/recurring#') };
         }
       }
     }

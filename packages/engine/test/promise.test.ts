@@ -210,6 +210,75 @@ describe('F03 cancel-anytime promise tests', () => {
     expect(u.cases.some((c) => c.status === 'fail')).toBe(false);
   });
 
+  // ── final review, blocker 1: structural renewal match needs the F3 overlap marker ───────────
+  const F3_NOW = '2027-01-01T00:00:00Z';
+  const f3Offer = (o: { fixedAmt?: number; incl?: 'unk' | 'before' | 'at_or_before' }) => offer({
+    scope: { ...scope, observedAt: F3_NOW },
+    options: [option('monthly', {
+      dueNow: na('first month billed as the first monthly charge'),
+      recurring: obs({ amount: usd(2000), period: calendarMonths(1), first: { kind: 'after_purchase', offset: seconds(0) } }, '$20/month billed in advance'),
+      fixedCharges: o.fixedAmt === undefined ? na('no other charges')
+        : obs({ amount: usd(o.fixedAmt), count: 1, period: calendarMonths(1), first: { kind: 'after_purchase', offset: calendarMonths(1) } }, 'one-off setup fee billed on 1 Feb'),
+      minimumTermPeriods: na('no minimum term'), exitFee: na('no cancellation fee'),
+    })],
+    cancellation: {
+      effectiveOn: obs<'request' | 'completion'>('completion', 'effective once processed'),
+      processing: obs({ maxSec: '1', maxClosed: true }, 'processed within a second'),
+      cutoff: obs({ kind: 'after_purchase', offset: seconds(0) }, 'before the next billing date'),
+      inclusivity: o.incl === undefined || o.incl === 'unk' ? unk('inclusivity') : obs(o.incl, 'strictly before the billing date'),
+      accessEnd: obs<'on_request' | 'on_completion' | 'at_period_end'>('at_period_end', 'until the end of the paid month'),
+    },
+  });
+  const f3Intent = () => intent({ horizonEnd: '2027-06-01T00:00:00Z', confirmedAt: F3_NOW });
+
+  it('a one-off fixed charge at the renewal instant (completion, ≤ 1 s, inclusivity unknown) is not a renewal: unknown, never fail', () => {
+    const t = testPromise({ offer: f3Offer({ fixedAmt: 500 }), intent: f3Intent(), now: F3_NOW, promise });
+    expect(t.cases.map((c) => c.status)).toEqual(['unknown', 'unknown', 'unknown']);
+    expect(t.cases.some((c) => c.status === 'fail' || c.status === 'hold')).toBe(false);
+  });
+
+  it('a real F3 overlap (inclusivity "before") still fails: one payment of at least the larger amount, marked merged', () => {
+    for (const [fixedAmt, minor] of [[500, 2000], [9900, 9900]] as const) {
+      const c = byCase(testPromise({ offer: f3Offer({ fixedAmt, incl: 'before' }), intent: f3Intent(), now: F3_NOW, promise })).before_renewal;
+      expect(c?.status, String(fixedAmt)).toBe('fail');
+      expect(c?.violated).toEqual(['recurrence']);
+      expect(c?.chargeAfter).toMatchObject({ at: '2027-02-01T00:00:00Z', amount: usd(minor), merged: true });
+    }
+    // Control: without the follow-on charge the renewal is a plain recurring flow (not merged).
+    const plain = byCase(testPromise({ offer: f3Offer({ incl: 'before' }), intent: f3Intent(), now: F3_NOW, promise })).before_renewal;
+    expect(plain?.status).toBe('fail');
+    expect(plain?.chargeAfter).toMatchObject({ amount: usd(2000), merged: false });
+  });
+
+  it('O2 example (Kolkata zone, $0 fixed charge at the renewal instant): making the cutoff unknown creates no fail and no hold', () => {
+    const NOW = '2027-01-31T12:00:00Z';
+    const base = offer({
+      scope: { merchantKey: 'fictional-store', observedAt: NOW, language: 'en', zone: { kind: 'observed', value: 'Asia/Kolkata', refs: [ref('times are IST', 'ev_policy')] } },
+      options: [option('weekly', {
+        dueNow: obs(usd(0), '$0.00 today'),
+        fixedCharges: obs({ amount: usd(0), count: 1, period: calendarDays(1), first: { kind: 'after_purchase', offset: calendarDays(7) } }, 'a $0.00 activation charge'),
+        recurring: obs({ amount: usd(1500), period: calendarDays(7), first: { kind: 'after_purchase', offset: calendarDays(7) } }, '$15.00 weekly'),
+      })],
+      cancellation: {
+        effectiveOn: obs<'request' | 'completion'>('request', 'effective on request'),
+        processing: obs({ maxSec: '0', maxClosed: true }, 'immediately'),
+        cutoff: obs({ kind: 'after_purchase', offset: calendarDays(7) }, 'before the first charge'),
+        inclusivity: obs<'before' | 'at_or_before'>('before', 'before the first charge'),
+        accessEnd: obs<'on_request' | 'on_completion' | 'at_period_end'>('at_period_end', 'until the end of the week'),
+      },
+    });
+    const i = intent({ horizonEnd: '2027-04-01T00:00:00Z', confirmedAt: NOW });
+    const before = testPromise({ offer: base, intent: i, now: NOW, promise });
+    const after = testPromise({ offer: { ...base, cancellation: { ...base.cancellation, cutoff: unk('cutoff') } }, intent: i, now: NOW, promise });
+    for (const c of after.cases) {
+      const b = before.cases.find((x) => x.caseId === c.caseId);
+      if (c.status === 'fail') expect(b?.status, c.caseId).toBe('fail');
+      if (c.status === 'hold') expect(b?.status, c.caseId).toBe('hold');
+    }
+    expect(after.cases.some((c) => c.status === 'fail' || c.status === 'hold')).toBe(false);
+  });
+
+
   it('deterministic and JSON-serialisable (no BigInt in the output)', () => {
     const run = () => testPromise({ offer: caseBOffer({ effectiveOn: obs('completion') }), intent: caseBIntent(), now: B_NOW, promise });
     const a = JSON.stringify(run());

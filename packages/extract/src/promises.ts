@@ -57,6 +57,9 @@ const SCOPE_RE = new RegExp([
   String.raw`\bfor\s+(?:[a-z0-9-]+\s+){0,4}${AUDIENCE}\b`,
   String.raw`\bon\s+the\s+(?:[a-z0-9-]+\s+){1,3}plan\b`,
   String.raw`\b(?:[a-z0-9-]+\s+){0,2}${PEOPLE}\b`,
+  // Qualified accounts/orders ("Business accounts only", "accounts opened after …") without the store banner's "no real accounts".
+  String.raw`\b(?:business|enterprise|corporate|team|family|student|new|existing|personal|premium|education|nonprofit)\s+(?:accounts?|orders?)\b`,
+  String.raw`\b(?:accounts?|orders?)\s+(?:only|opened|placed|created|registered|made|shipped|delivered|in|from|outside|within|based)\b`,
   String.raw`\b(?:united kingdom|united states|canada|australia|new zealand|ireland|europe|european union|germany|france|india|japan)\b`,
 ].join('|'), 'i');
 /** Region abbreviations are case-sensitive ("US", never the pronoun "us"). */
@@ -124,7 +127,8 @@ function scopeOf(s: Snippet, capture: CaptureResult, byOrder: readonly Snippet[]
   // may not apply to this user. This holds for the selected plan's own card text too. Control labels
   // are not consulted here, so a plan merely named after a region ("UK Basic") is not a notice.
   for (const x of byOrder) {
-    if (x.evidenceId === s.evidenceId || (x.role !== 'heading' && x.role !== 'notice' && x.role !== 'other')) continue;
+    // Every non-label snippet, including the promise's own snippet (its other sentences), is consulted.
+    if (x.role === 'control_label' || x.role === 'button_label') continue;
     const t = normalizeText(x.text);
     if (scoped(t) || reviewish(t)) return { reason: 'unscoped' };
   }
