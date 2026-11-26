@@ -77,6 +77,10 @@ const muts: M[] = [
   { name: 'P2 paragraph and summary both now per month → change detected', run: async (p) => { await replaceText(p, '$119.88 per year', '$119.88 per month'); return replaceText(p, 'every year after that', 'every month after that', 'Unless you cancel'); }, expect: /^(Change detected|Price change detected|Can’t tell)/ },
   { name: 'W1 renewal amount in words → unresolved', run: (p) => replaceText(p, '$119.88', 'one hundred forty-nine dollars and eighty-eight cents', 'Unless you cancel'), expect: UNRESOLVED },
   { name: 'W2 renewal amount "149 dollars" → unresolved', run: (p) => replaceText(p, '$119.88', '149 dollars', 'Unless you cancel'), expect: UNRESOLVED },
+  // Round-4 D1: multiplied / other cadences are never read as the saved yearly period.
+  { name: 'D1a "bi-annually" → never consistent', run: async (p) => { await replaceText(p, '$119.88 per year', '$119.88 bi-annually'); return replaceText(p, 'and every year after that', 'and bi-annually after that', 'Unless you cancel'); }, expect: /^(Change detected|Price change detected|Can’t tell)/ },
+  { name: 'D1b "semi-annually" → never consistent', run: async (p) => { await replaceText(p, '$119.88 per year', '$119.88 semi-annually'); return replaceText(p, 'and every year after that', 'and semi-annually after that', 'Unless you cancel'); }, expect: /^(Change detected|Price change detected|Can’t tell)/ },
+  { name: 'D1c "twice a year" → never consistent', run: async (p) => { await replaceText(p, '$119.88 per year', '$119.88 twice a year'); return replaceText(p, 'and every year after that', 'and twice a year after that', 'Unless you cancel'); }, expect: /^(Change detected|Price change detected|Can’t tell)/ },
   { name: 'N5 decimal comma $149,88 → unresolved', run: (p) => replaceText(p, '$119.88', '$149,88', 'Unless you cancel'), expect: UNRESOLVED },
 ];
 

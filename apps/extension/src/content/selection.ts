@@ -125,17 +125,22 @@ const FORM_FIELDS = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'OPTGROUP'
 const MEDIA_TAGS = new Set(['IMG', 'SVG', 'PICTURE', 'CANVAS', 'OBJECT', 'EMBED', 'VIDEO']);
 const gcsPseudo = globalThis.getComputedStyle.bind(globalThis);
 
-/** Text Square Deal cannot read next to the selection (re-review B1(c)): ::before/::after content, images, svg. */
+/** Text Square Deal cannot read next to the selection (re-review B1(c), round 4): ::before/::after/::marker content, images, svg, CSS-painted images. */
 function unreadableAt(el: Element): boolean {
   const tag = tagName(el).toUpperCase();
   if ((MEDIA_TAGS.has(tag) || (attr(el, 'role') ?? '').toLowerCase() === 'img') && isRendered(el)) {
     const r = rectOf(el);
     if (r.width > 0 && r.height > 0) return true;
   }
-  for (const pseudo of ['::before', '::after']) {
+  for (const pseudo of ['::before', '::after', '::marker']) {
     let c: string;
     try { c = gcsPseudo(el, pseudo).content; } catch { c = ''; }
     if (c && c !== 'none' && c !== 'normal' && !/^(?:""|'')$/.test(c.trim())) return true;
+  }
+  // Images painted by CSS (round-4): background, mask, border image, list bullet image.
+  const cs = style(el);
+  for (const v of [cs.backgroundImage, cs.maskImage, cs.getPropertyValue('-webkit-mask-image'), cs.borderImageSource, cs.listStyleImage]) {
+    if (v && v !== 'none' && v !== 'initial') return true;
   }
   return false;
 }

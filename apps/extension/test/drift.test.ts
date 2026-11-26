@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { calendarMonths, money, type Offer, type OfferOption } from '@sd/domain';
 import type { ClaimSet } from '@sd/extract';
 import { CaptureResultSchema, type CaptureResult } from '@sd/domain';
-import { amountMentions, driftView, savedRenewalAt, usdFromAmountText } from '../src/panel/drift.js';
+import { amountMentions, clausePeriod, driftView, savedRenewalAt, usdFromAmountText } from '../src/panel/drift.js';
 import { PURCHASE, introOption, offerOf, receiptFor } from '../../../packages/records/test/fixtures.js';
 
 const receipt = receiptFor('intro'); // Fictional Streams: $9.99 now + 2×$9.99 monthly, then $14.99/month from +3 months
@@ -158,6 +158,25 @@ describe('driftView (F16/F34 narrow)', () => {
   });
   it('controls: the saved renewal amount with the saved period stays consistent; durations are not amounts', () => {
     expect(driftView(input({ capture: cap([{ text: 'Your Plus monthly plan renews at $14.99 per month. Requests are processed within 72 hours.' }]) })).verdict).toBe('disclosed_scheduled_change');
+  });
+  // Round-4 D1: billing period is an allowlist; multipliers and other cadence tokens are never read as the saved period.
+  const NEVER: string[] = [
+    'bi-annually', 'semi-annually', 'biannually', 'biannual', 'twice a year', '2x a year', 'two times per year', 'every 6 months',
+    'every other year', 'bimonthly', 'semimonthly', 'fortnightly', 'quarterly', '12-monthly', 'semi annually', 'twice per month',
+  ];
+  it.each(NEVER)('"%s" next to the saved renewal amount is never consistent', (cadence) => {
+    const v = driftView(input({ capture: cap([{ text: `Your Plus monthly plan renews: you will be charged $14.99 ${cadence} after the intro.` }]) }));
+    expect(['unresolved', 'price_change_detected']).toContain(v.verdict);
+  });
+  it.each(['per month', 'every month', 'each month', 'a month', 'monthly', '/month', '/mo', '／mo'])('"%s" is read as the saved monthly period (consistent)', (cadence) => {
+    const v = driftView(input({ capture: cap([{ text: `Your Plus monthly plan renews: you will be charged $14.99 ${cadence} after the intro.` }]) }));
+    expect(v.verdict).toBe('disclosed_scheduled_change');
+  });
+  it('clausePeriod: yearly forms (per annum, annually, every year) are "year"; multipliers are "mixed"', () => {
+    for (const t of ['$119.88 per annum', '$119.88, billed annually', 'charged $119.88 and every year after that', '$119.88/yr']) expect(clausePeriod(t), t).toBe('year');
+    for (const t of ['$119.88 twice a year', '$119.88 bi-annually', '$119.88 semi-annually', '$119.88 every other year', '$119.88 2x a year']) expect(clausePeriod(t), t).toBe('mixed');
+    expect(clausePeriod('7-day free trial, then $119.88/year')).toBe('year');
+    expect(clausePeriod('$0.00 today')).toBeNull();
   });
 });
 

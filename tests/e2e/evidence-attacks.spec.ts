@@ -87,6 +87,8 @@ const cases: Case[] = [
   { name: 'B1 CSS ::before on a title div', html: `<style>.t::before { content: "Family plan"; }</style><h1>Help centre</h1><div class="t"></div><p id="a">${ANSWER}</p>`, select: '#a', expect: { notUsed: /styling or images/ } },
   { name: 'B1 svg title "Family plan"', html: `<h1>Help centre</h1><svg width="200" height="30" role="img" aria-label="Family plan"><text x="0" y="20">Family plan</text></svg><p id="a">${ANSWER}</p>`, select: '#a', expect: { notUsed: /styling or images/ } },
   { name: 'B1 image title (alt "Family plan")', html: `<h1>Help centre</h1><img alt="Family plan" width="120" height="30" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><p id="a">${ANSWER}</p>`, select: '#a', expect: { notUsed: /styling or images/ } },
+  { name: 'R4 CSS background-image title next to the text', html: `<style>.t { width: 200px; height: 30px; background-image: linear-gradient(#000, #fff); }</style><h1>Help centre</h1><div class="t"></div><p id="a">${ANSWER}</p>`, select: '#a', expect: { notUsed: /styling or images/ } },
+  { name: 'R4 li::marker content "Family plan"', html: `<style>li::marker { content: "Family plan: "; }</style><h1>Help centre</h1><ul><li id="a">${ANSWER}</li></ul>`, select: '#a', expect: { notUsed: /styling or images/ } },
   { name: 'B1 heading "Weekly" (cadence not the checkout’s)', html: `<h1>Weekly</h1><p id="a">${ANSWER}</p>`, select: '#a', expect: { notUsed: /billing period/ } },
   { name: 'B1 heading "Paid plans"', html: `<h1>Paid plans</h1><p id="a">${ANSWER}</p>`, select: '#a', expect: { notUsed: /It (is about “|contains words)/ } },
   { name: 'PRIV textarea selection', html: `<h1>Help</h1><p>Message</p><textarea id="t">SECRETTEXT 4111 1111 1111 1111</textarea>`,

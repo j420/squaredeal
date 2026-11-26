@@ -123,18 +123,45 @@ const AMOUNT_SUFFIX = new RegExp(String.raw`(?<![\d.,$])` + NUM + String.raw`\s?
 /** Any number with a decimal part, or a decimal comma ("149,88"). */
 const DECIMALISH = /\d+[.,]\d+/;
 const MONEY_CUE = /\$|\busd\b|\bdollars?\b|\bprice\b|\bcharge[sd]?\b|\bcost\b|\bfee\b|\bpa(?:y|id)\b|\brenew/i;
-/** Period cues in a clause (B2). */
-const PERIOD_CUES: readonly ['week' | 'month' | 'year', RegExp][] = [
-  ['week', /\b(?:per|every|each|a|an|one)\s+week\b|\/\s?(?:wk|week)\b|\bweekly\b/i],
-  ['month', /\b(?:per|every|each|a|an|one)\s+month\b|\/\s?(?:mo|mon|month)\b|\bmonthly\b/i],
-  ['year', /\b(?:per|every|each|a|an|one)\s+year\b|\/\s?(?:yr|year)\b|\b(?:yearly|annually|annual|per annum)\b/i],
-];
-const OTHER_CADENCE = /\b(?:daily|bi-?weekly|fortnightly|quarterly|every\s+\d+\s+(?:days?|weeks?|months?|years?)|(?:per|every|each)\s+(?:day|quarter))\b/i;
-function clausePeriod(clause: string): 'week' | 'month' | 'year' | 'mixed' | null {
-  const found = PERIOD_CUES.filter(([, re]) => re.test(clause)).map(([u]) => u);
-  if (OTHER_CADENCE.test(clause)) return 'mixed';
-  if (found.length > 1) return 'mixed';
-  return found[0] ?? null;
+/**
+ * Billing period of a clause (B2, round-4 D1) — an ALLOWLIST, fail closed. A period is recognised
+ * only from one exact phrase: per/every/each/a/an + day|week|month|year, daily, weekly, monthly,
+ * yearly, annually, annual, per annum, or /day /wk /week /mo /month /yr /year. The phrase must not
+ * be glued to a word or hyphen on the left ("bi-annually", "semi-annually", "12-monthly") and must
+ * not follow a multiplier ("twice a year", "2x a year", "two times per year", "every other year",
+ * "bi", "semi", a bare number). Once the recognised phrases are removed, ANY other cadence-like token
+ * left in the clause (annual*, year*, month*, week*, fortnight*, quarter*, bi-/semi-, twice,
+ * times, every other, every N, per N) makes the period 'mixed' → unresolved.
+ */
+const PERIOD_EXACT = /(?<![\p{L}\p{N}\-‐-―])(?:(?:per|every|each|a|an)\s+(day|week|month|year)|(daily|weekly|monthly|yearly|annually|annual)|(per\s+annum))(?![\p{L}\p{N}\-‐-―])|\/\s?(day|wk|week|mo|month|yr|year)(?![\p{L}\p{N}])/giu;
+const MULTIPLIER_BEFORE = /(?:\btwice|\bthrice|\btimes|\b\d+\s*x|\bx|\bevery\s+other|\bbi|\bsemi|(?<![$.,\d])\b\d+|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve))\s*[-‐-―]?\s*$/i;
+const CADENCE_LEFTOVER = /(?:\b|[-‐-―])(?:annual\w*|annum|year\w*|yr|month\w*|mo|week\w*|wk|daily|fortnight\w*|quarter\w*|bi[-‐-―]?(?:annual|ennial|month|week|year)\w*|semi[-‐-―]?(?:annual|month|week|year)\w*|twice|thrice|times|every\s+other|every\s+\d+|per\s+\d+)\b/i;
+const unitOf = (w: string): 'day' | 'week' | 'month' | 'year' => {
+  const x = w.toLowerCase().replace(/\s+/g, ' ');
+  if (x === 'day' || x === 'daily') return 'day';
+  if (x === 'week' || x === 'wk' || x === 'weekly') return 'week';
+  if (x === 'month' || x === 'mo' || x === 'monthly') return 'month';
+  return 'year';
+};
+export function clausePeriod(clause: string): 'week' | 'month' | 'year' | 'mixed' | null {
+  const text = clause.normalize('NFKC');
+  const units = new Set<string>();
+  let rest = '';
+  let last = 0;
+  for (const m of text.matchAll(PERIOD_EXACT)) {
+    const at = m.index ?? 0;
+    if (MULTIPLIER_BEFORE.test(text.slice(Math.max(0, at - 24), at))) return 'mixed';
+    units.add(unitOf(m[1] ?? m[2] ?? m[3] ?? m[4] ?? ''));
+    rest += `${text.slice(last, at)} `;
+    last = at + m[0].length;
+  }
+  rest += text.slice(last);
+  // Durations ("within 72 hours", "7-day trial", "first 3 months") use the same words: a clause that
+  // carries an amount and any other cadence-like token cannot be read as one billing period.
+  if (CADENCE_LEFTOVER.test(rest.replace(/\b\d+[-‐-―]day\b/gi, ' '))) return 'mixed';
+  if (units.size > 1 || units.has('day')) return 'mixed';
+  const u = [...units][0];
+  return u === 'week' || u === 'month' || u === 'year' ? u : null;
 }
 /** Amounts written as words or bare integers next to a money word (B3): never read, never ignored. */
 const NUMBER_WORD = '(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)';
