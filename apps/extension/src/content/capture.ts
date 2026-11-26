@@ -5,6 +5,8 @@
  *
  * Contract (ADR-005, packages/domain/src/capture.ts):
  *   panel → content : `sd.capture` (CaptureRequestSchema, strict)        → reply CaptureResult
+ *   panel → content : `sd.captureSelection` (SelectionRequestSchema, strict; F08) → reply SelectionResult
+ *                     (the user's own current selection only; see selection.ts)
  *   content → panel : `sd.revisionChanged` (RevisionChangedSchema) after a debounced mutation
  *                     changes the semantic revision.
  *   panel → content : `sd.disarm` (DisarmRequestSchema, strict; packages/domain/src/action.ts)
@@ -22,9 +24,10 @@
  * checkbox on a demo-store origin, in ./action.ts (tests/security/disarm-*.spec.ts).
  */
 import './jitless.js'; // first: before @sd/domain constructs any schema
-import { CaptureRequestSchema, CaptureResultSchema, RevisionChangedSchema, type CaptureResult } from '@sd/domain';
+import { CaptureRequestSchema, CaptureResultSchema, RevisionChangedSchema, SelectionRequestSchema, type CaptureResult } from '@sd/domain';
 import { isExcludedDemoNode, snapshot } from './collect.js';
 import { createActionModule } from './action.js';
+import { readSelection } from './selection.js';
 import { docElement } from './dom.js';
 
 /** Build-time constant (content.build.mjs `demoStoreOrigins`); [] unless the build names the store origin. */
@@ -113,6 +116,12 @@ function install(): void {
 
   chrome.runtime.onMessage.addListener((message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (r: unknown) => void) => {
     if (sender.id !== chrome.runtime.id || typeof sender.url !== 'string' || !sender.url.startsWith(ownOrigin)) return false;
+    const selReq = SelectionRequestSchema.safeParse(message);
+    if (selReq.success) {
+      const r = readSelection(document, selReq.data, SNAPSHOT_OPTS);
+      if (r) sendResponse(r);
+      return false;
+    }
     const req = CaptureRequestSchema.safeParse(message);
     if (!req.success) {
       // F32: only a strictly valid sd.disarm reaches the action module's single DOM write.

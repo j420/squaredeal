@@ -13,9 +13,10 @@ import '@sd/ui/ui.css';
 import './panel.css';
 import { CONTENT_SCRIPT_FILE, createCaptureOrchestrator } from '../capture/orchestrator.js';
 import { createActionOrchestrator } from '../capture/action-orchestrator.js';
+import { createSelectionOrchestrator } from '../capture/selection-orchestrator.js';
 import { FIREBASE_CONFIG } from './config.js';
 import { PanelController } from './controller.js';
-import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf } from './adapters.js';
+import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
 import { App, PrivacyLog, type LocalAi, type TabChoice, type TabTargetApi } from './App.js';
 import type { DisarmApi } from './DisarmCard.js';
 
@@ -57,12 +58,15 @@ async function main(): Promise<void> {
   /** The tab the latest check read (F32 actions bind to it, never to whatever tab is active later). */
   let capturedTab: number | null = null;
   const captureTarget = async (): Promise<number | null> => { const t = await resolveTab(); capturedTab = t; return t; };
+  // F08: same tab target, same content script, top frame only; reads the user's own selection.
+  const selection = createSelectionOrchestrator((t, m) => chrome.tabs.sendMessage(t, m, { frameId: 0 }));
   const controller = new PanelController({
     capture: capturePort(orchestrator, captureTarget),
     extract: extractPort,
     local: localModelPort(model),
     now: () => nowInstant(),
     merchantKeyFor,
+    selection: selectionPort(selection, resolveTab),
   });
   // Encrypted persistence is not switched on until verified on the owner's Chrome (records report §7):
   // records live in memory only and the UI says so. Never plaintext on disk.

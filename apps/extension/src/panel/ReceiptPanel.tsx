@@ -12,6 +12,8 @@
  *    boot.ts click guard sees (and only then allows) it.
  *  - "Ask the merchant": the local template draft (buildRequestDraft), read-only, copy only. No
  *    sending, no links.
+ *  - "Check this page again for changes" (F16/F34 narrow): a user-clicked re-capture compared with
+ *    the saved terms by @sd/records driftCheck (drift.ts). Shown only; the record is not changed.
  */
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Instant } from '@sd/domain';
@@ -24,6 +26,8 @@ import {
   PILL_ICON, PILL_TEXT, REMINDER_REASON_TEXT, chargePill, dayStartInstant, draftTarget, eventDay, eventWords, parseUsd,
   reconciliationWords, savedPriceWords, savedQuotes, statusPills, userReportEvent, type PillKey, type UserReportKind,
 } from './records-view.js';
+import type { RecheckResult } from './controller.js';
+import { driftView, type DriftView } from './drift.js';
 
 /** Remind one day before the latest safe cancellation request time. */
 export const REMINDER_BUFFER_SEC = '86400';
@@ -57,7 +61,26 @@ function Entry({ entry, zone }: { entry: TimelineEntry; zone: string }): ReactNo
 
 type Busy = null | UserReportKind;
 
-export function ReceiptPanel({ records, receiptId, clock }: { records: RecordStore; receiptId: string; clock: () => Instant }): ReactNode {
+function DriftResult({ v }: { v: DriftView }): ReactNode {
+  return (
+    <div className="sd-drift">
+      <p><strong>{v.headline}</strong></p>
+      {v.details.map((d) => <p key={d}>{d}</p>)}
+      {v.saved ? <p>Saved terms: {v.saved.words}{v.saved.quote ? <> — <q>{v.saved.quote}</q></> : null}</p> : null}
+      {v.now.map((n) => <p key={`${n.words}|${n.quote}`}>Page now: {n.words} — <q>{n.quote}</q></p>)}
+      <p className="sd-muted">Compared as of <TimeText at={v.comparedAt} />. {v.comparedAtNote}</p>
+      {v.demoClockNote ? <p className="sd-muted"><span className="sd-badge">Demo clock</span> {v.demoClockNote}</p> : null}
+    </div>
+  );
+}
+
+type DriftState = { kind: 'idle' } | { kind: 'busy' } | { kind: 'done'; view: DriftView } | { kind: 'failed'; message: string };
+
+export function ReceiptPanel({ records, receiptId, clock, recheck }: {
+  records: RecordStore; receiptId: string; clock: () => Instant;
+  /** User-clicked re-capture of the current tab (F16/F34); omitted → the button is not shown. */
+  recheck?: (() => Promise<RecheckResult>) | undefined;
+}): ReactNode {
   const id = useId();
   const [loaded, setLoaded] = useState<LoadedReceipt | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -69,6 +92,7 @@ export function ReceiptPanel({ records, receiptId, clock }: { records: RecordSto
   const [ics, setIcs] = useState<IcsResult | null>(null);
   const [draft, setDraft] = useState<{ eventId: string; result: RequestDraft | null } | null>(null);
   const [copy, setCopy] = useState<'idle' | 'copied' | 'selected'>('idle');
+  const [drift, setDrift] = useState<DriftState>({ kind: 'idle' });
   const dlRef = useRef<HTMLDivElement>(null);
   const draftRef = useRef<HTMLTextAreaElement>(null);
   // Clock read once per receipt (explicit dtstamp; stable across renders).
@@ -155,6 +179,15 @@ export function ReceiptPanel({ records, receiptId, clock }: { records: RecordSto
     else fallback();
   };
 
+  const checkAgain = (): void => {
+    if (!recheck) return;
+    setDrift({ kind: 'busy' });
+    void recheck().then((r) => {
+      if (!r.ok) { setDrift({ kind: 'failed', message: r.message }); return; }
+      setDrift({ kind: 'done', view: driftView({ receipt, capture: r.capture, offer: r.offer, claims: r.claims, merchantKey: r.merchantKey, checkedAt: r.checkedAt, demoStore: r.demoStore }) });
+    }, () => setDrift({ kind: 'failed', message: 'the page could not be read' }));
+  };
+
   const pills = statusPills(derived);
   const quotes = savedQuotes(receipt);
   const showDraft = draft !== null && target !== null && draft.eventId === target.event.id;
@@ -228,6 +261,19 @@ export function ReceiptPanel({ records, receiptId, clock }: { records: RecordSto
           ) : null}
           {showDraft && !draft.result ? <p role="status">A message couldn&rsquo;t be made from the saved facts alone.</p> : null}
         </div>
+      ) : null}
+
+      {recheck ? (
+        <>
+          <h3 className="sd-receipt__h">Has the page changed?</h3>
+          <p className="sd-muted">Square Deal never watches pages in the background. Open the same page and check it again; the saved record is not changed.</p>
+          <button type="button" className="sd-button" disabled={drift.kind === 'busy'} onClick={checkAgain}>Check this page again for changes</button>
+          <div role="status" aria-live="polite">
+            {drift.kind === 'busy' ? <p>Reading the page on this device…</p> : null}
+            {drift.kind === 'failed' ? <p>Couldn&rsquo;t compare: {drift.message}.</p> : null}
+            {drift.kind === 'done' ? <DriftResult v={drift.view} /> : null}
+          </div>
+        </>
       ) : null}
 
       <h3 className="sd-receipt__h">Calendar reminder</h3>

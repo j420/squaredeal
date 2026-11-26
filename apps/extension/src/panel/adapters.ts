@@ -9,10 +9,11 @@
  * Errors shown to the user are fixed copy keyed by a typed code — never browser error strings,
  * which can contain page URLs.
  */
-import type { CaptureResult, InferenceOutcome, Instant, OfferProposal } from '@sd/domain';
-import { N1_EXTRACT_PROMPT, buildN1Payload, compileOffer, mergeRulesAndModel, rulesExtract, validateProposal } from '@sd/extract';
+import type { CaptureResult, InferenceOutcome, Instant, OfferProposal, SelectionResult } from '@sd/domain';
+import { N1_EXTRACT_PROMPT, buildN1Payload, compileOffer, mergeRulesAndModel, rulesClaims, rulesExtract, validateProposal } from '@sd/extract';
 import type { CaptureOrchestrator, CaptureErrorCode } from '../capture/orchestrator.js';
-import type { CapturePort, ExtractPort, LocalModelPort } from './controller.js';
+import type { SelectionErrorCode, SelectionOrchestrator } from '../capture/selection-orchestrator.js';
+import type { CapturePort, ExtractPort, LocalModelPort, SelectionPort } from './controller.js';
 
 export const extractPort: ExtractPort = {
   rules: (c) => rulesExtract(c),
@@ -20,6 +21,7 @@ export const extractPort: ExtractPort = {
   merge: (rules, model) => mergeRulesAndModel(rules, model),
   compile: (p, c, ctx) => compileOffer(p, c, ctx),
   modelPayload: (c) => buildN1Payload(c).records,
+  claims: (c) => rulesClaims(c),
 };
 
 export function localModelPort(model: { generate(p: typeof N1_EXTRACT_PROMPT, payload: unknown): Promise<InferenceOutcome<OfferProposal>> }): LocalModelPort {
@@ -54,6 +56,32 @@ export function capturePort(orchestrator: Pick<CaptureOrchestrator, 'captureActi
       }
     },
     onRevisionChanged: (cb) => orchestrator.onRevisionChanged((n) => cb(n.revision)),
+  };
+}
+
+export const SELECTION_ERROR_COPY: Readonly<Record<SelectionErrorCode | 'no_tab', string>> = {
+  no_tab: 'choose the tab you want to read first',
+  inject_failed: 'Chrome didn\u2019t let Square Deal read this tab. On a real site, click the Square Deal toolbar button on that page first',
+  no_response: 'the page didn\u2019t answer \u2014 reload it and try again',
+  invalid_response: 'the page reply wasn\u2019t in the expected format, so it was ignored',
+  request_mismatch: 'the page reply was for a different request, so it was ignored',
+};
+
+export class PanelSelectionError extends Error {
+  constructor(readonly code: keyof typeof SELECTION_ERROR_COPY) { super(SELECTION_ERROR_COPY[code]); this.name = 'PanelSelectionError'; }
+}
+
+/** F08: read the user's selection from the same tab target the checks use (resolved in the click). */
+export function selectionPort(orchestrator: Pick<SelectionOrchestrator, 'readSelection'>, target: TabTarget): SelectionPort {
+  return {
+    async read(want): Promise<SelectionResult> {
+      const tabId = await target();
+      if (tabId === null) throw new PanelSelectionError('no_tab');
+      try { return await orchestrator.readSelection(tabId, want); } catch (e) {
+        const code = (e as { code?: unknown }).code;
+        throw new PanelSelectionError(typeof code === 'string' && code in SELECTION_ERROR_COPY ? code as SelectionErrorCode : 'no_response');
+      }
+    },
   };
 }
 

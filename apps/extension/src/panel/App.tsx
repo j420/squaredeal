@@ -15,6 +15,7 @@ import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
 import type { PanelController, PanelState } from './controller.js';
 import { ReceiptPanel } from './ReceiptPanel.js';
 import { DisarmCard, type DisarmApi } from './DisarmCard.js';
+import { EvidenceHunter } from './EvidenceHunter.js';
 
 export type LocalAi = {
   readonly capability: LocalCapability;
@@ -231,6 +232,7 @@ export function App({ controller, local, privacy, target, records, clock, disarm
         <ReversibilityMap offer={result.offer} intent={result.intent} now={result.verify?.computedAt ?? clock()} stale={s.phase === 'stale'} />
       ) : null}
       {disarm && result ? <DisarmCard capture={result.capture} currentRevision={controller.currentRevision} api={disarm} /> : null}
+      {result && result.verify ? <EvidenceHunter result={result} onUse={() => { void controller.previewSelection(); }} onConfirm={() => { void controller.applySelection(); }} onCancel={() => controller.cancelSelection()} /> : null}
       <section className="sd-card sd-panel__records" aria-label="Saved records">
         {records.persistence === 'ephemeral' ? (
           <p className="sd-muted">Records are kept in this panel&rsquo;s memory only and are gone when it closes. Encrypted on-device storage stays off until it has been verified on your Chrome. Nothing is written to disk.</p>
@@ -239,7 +241,7 @@ export function App({ controller, local, privacy, target, records, clock, disarm
         {save.kind === 'saved' ? <p role="status">Record saved ({save.count} in this session).</p> : null}
         {save.kind === 'failed' ? <p role="status">Not saved: {save.reason}.</p> : null}
       </section>
-      {receiptId ? <ReceiptPanel key={receiptId} records={records} receiptId={receiptId} clock={clock} /> : null}
+      {receiptId ? <ReceiptPanel key={receiptId} records={records} receiptId={receiptId} clock={clock} recheck={() => controller.recheck()} /> : null}
     </div>
   );
 }
