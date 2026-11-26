@@ -133,7 +133,7 @@ export type Verification =
       changed: boolean; afterControlId: string | null; after: CaptureResult;
       /** For 'page_changed_more': up to 3 of the unexpected page texts (page text stays in the panel). */
       unexpected: string[];
-      /** The control's own label text is different after the change (never offer Undo then). */
+      /** The control's own label, description or attributed text is different after the change (never offer Undo then). */
       labelChanged: boolean };
 
 const multiset = (xs: string[]): Map<string, number> => { const m = new Map<string, number>(); for (const x of xs) m.set(x, (m.get(x) ?? 0) + 1); return m; };
@@ -196,7 +196,11 @@ export function verifyObserved(c: DisarmCandidate, op: DisarmOp, r: Extract<Disa
   };
   const beforeLabel = labelOf(before, c.controlId) ?? c.label;
   const afterLabel = labelOf(r.after, r.afterControlId);
-  const labelChanged = afterLabel !== null && afterLabel !== beforeLabel;
+  // Everything captured ABOUT the control (attributed snippets incl. its description), before vs after.
+  const ctxOf = (x: CaptureResult, id: string | null): string =>
+    JSON.stringify(id ? x.snippets.filter((s) => s.controlId === id).map((s) => `${s.visibility}:${s.text}`).sort() : []);
+  const contextChanged = ctxOf(before, c.controlId) !== ctxOf(r.after, r.afterControlId);
+  const labelChanged = (afterLabel !== null && afterLabel !== beforeLabel) || contextChanged;
   const mismatch = (why: MismatchWhy, unexpected: string[] = []): Verification => ({
     kind: 'mismatch', observedTotal: observed, why, changed, afterControlId: r.afterControlId, after: r.after,
     unexpected: unexpected.slice(0, 3).map((t) => t.slice(0, 120)), labelChanged: labelChanged || (afterLabel === null && changed),
@@ -207,8 +211,10 @@ export function verifyObserved(c: DisarmCandidate, op: DisarmOp, r: Extract<Disa
   if (r.otherControlsChanged) return mismatch('other_controls_changed');
   const extra = unexpectedTextChanges(c, op, before, r.after);
   if (extra.length > 0) return mismatch('page_changed_more', extra);
-  if (r.outsideAttributesChanged) return mismatch('page_changed_more', ['(the page changed the look of other parts of the page)']);
+  if (r.outsideAttributesChanged) return mismatch('page_changed_more', ['(the page changed attributes or styling text on the page)']);
   if (!r.afterControlId || !afterCtl) return mismatch(r.observedState === want ? 'control_lost' : 'value_unchanged');
+  // The box's own label or description is not what the user approved: never "Verified" (R3-2).
+  if (labelChanged) return mismatch('page_changed_more', [`(the box’s own label or description changed${afterLabel && afterLabel !== beforeLabel ? `: “${afterLabel}”` : ''})`]);
   if (!changed) return mismatch('value_unchanged');
   if (!observed) return mismatch('total_unreadable');
   const target = modeled(c, op).to;

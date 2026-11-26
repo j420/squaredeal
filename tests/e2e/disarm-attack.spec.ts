@@ -238,18 +238,19 @@ test('D. tokens: an expired token stays consumed (replay with a fresh expiresAt 
   await panel.close();
 });
 
-test('E. the page calls the box "required" after the untick: flagged (no "Verified"), and Undo still restores it, verified', async () => {
-  const { page } = await openFixture(e, `${PATH}?v=reqafter`);
+test('E. the page re-words the box\'s own description ("required") after the untick: flagged, no "Verified"; Undo is not offered and a forced retick is refused (R3-1)', async () => {
+  const { page, tabId } = await openFixture(e, `${PATH}?v=reqafter`);
   const { panel, errors } = await openPanel();
   await pickAndCheck(panel);
   const card = await confirmUntick(panel);
   await expect(card.getByText('The page changed more than expected: other text on the page changed too.', { exact: false })).toBeVisible();
   await expect(card.getByRole('list', { name: 'Other text that changed on the page' })).toContainText('required');
-  await card.getByRole('button', { name: 'Undo (tick it again)' }).click();
-  await expect(card.getByText('Your total should go from $5.00 to $9.99 (modeled).', { exact: false })).toBeVisible();
-  await card.getByRole('button', { name: 'Confirm: tick it again' }).click();
-  await expect(card.getByText('“Add Gadget Care — $4.99” is now ticked and the page total shows $9.99, as modeled.', { exact: false })).toBeVisible({ timeout: 10_000 });
-  await expect(page.locator('#care')).toBeChecked();
+  await expect(card.getByText('Verified', { exact: false })).toHaveCount(0);
+  // The wording the user approved is gone, so re-ticking would tick a box they never saw: no Undo.
+  await expect(card.getByRole('button', { name: 'Undo (tick it again)' })).toHaveCount(0);
+  const c = await rawCapture(panel, tabId);
+  expect(outcome(await rawSend(panel, tabId, msg(c, careId(c), { op: 'retick', expected: 'unchecked' })))).toBe('identity_mismatch');
+  await expect(page.locator('#care')).not.toBeChecked();
   expect(errors).toEqual([]);
   await panel.close();
 });

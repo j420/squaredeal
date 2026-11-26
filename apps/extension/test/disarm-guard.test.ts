@@ -15,12 +15,12 @@ const req = (over: Partial<DisarmRequest> = {}): DisarmRequest => ({
   controlId: 'ctl_addon', revision: REV, expected: 'checked', expiresAt: T0 + 30_000, ...over,
 });
 const target = (over: Partial<TargetFacts> = {}): TargetFacts => ({
-  kind: 'checkbox', pathDigest: 'p1', labelDigest: 'l1', sameLabelCount: 1, samePathCount: 1, checked: true, disabled: false,
+  kind: 'checkbox', pathDigest: 'p1', labelDigest: 'l1', contextDigest: 'c1', sameLabelCount: 1, samePathCount: 1, checked: true, disabled: false,
   required: false, unsupportedContext: false, wording: 'optional', generatedContent: 'none', ...over,
 });
 const facts = (over: Partial<DisarmFacts> = {}, t: Partial<TargetFacts> = {}): DisarmFacts => ({
   pageUrl: URL_OK, demoOrigins: [ORIGIN], currentRevision: REV, remembered: { pathDigest: 'p1', labelDigest: 'l1' },
-  target: target(t), untickedLabelDigest: null, ...over,
+  target: target(t), untickedContextDigest: null, ...over,
 });
 
 describe('TokenLedger (single use for the document lifetime, 30 s expiry)', () => {
@@ -86,18 +86,20 @@ describe('evaluateDisarm', () => {
   });
   it('retick (Undo) requires the box unchecked AND unticked by this document\'s Square Deal; wording checks skipped then', () => {
     const r = req({ op: 'retick', expected: 'unchecked' });
-    expect(evaluateDisarm(r, facts({ untickedLabelDigest: null }, { checked: false }))).toBe('not_undoable');
-    expect(evaluateDisarm(r, facts({ untickedLabelDigest: 'l1' }, { checked: false }))).toBeNull();
+    expect(evaluateDisarm(r, facts({ untickedContextDigest: null }, { checked: false }))).toBe('not_undoable');
+    expect(evaluateDisarm(r, facts({ untickedContextDigest: 'c1' }, { checked: false }))).toBeNull();
     // The page started calling it required after our untick: Undo still restores it.
-    expect(evaluateDisarm(r, facts({ untickedLabelDigest: 'l1' }, { checked: false, wording: 'mandatory', required: true, generatedContent: 'present' }))).toBeNull();
+    expect(evaluateDisarm(r, facts({ untickedContextDigest: 'c1' }, { checked: false, wording: 'mandatory', required: true, generatedContent: 'present' }))).toBeNull();
     // …but identity, revision, state, context checks still apply.
-    expect(evaluateDisarm(r, facts({ untickedLabelDigest: 'l1' }, { checked: true }))).toBe('unexpected_state');
-    expect(evaluateDisarm(r, facts({ untickedLabelDigest: 'l1', currentRevision: REV2 }, { checked: false }))).toBe('stale_revision');
-    expect(evaluateDisarm(r, facts({ untickedLabelDigest: 'l1' }, { checked: false, labelDigest: 'lx' }))).toBe('identity_mismatch');
-    expect(evaluateDisarm(r, facts({ untickedLabelDigest: 'l1' }, { checked: false, unsupportedContext: true }))).toBe('unsupported_context');
+    expect(evaluateDisarm(r, facts({ untickedContextDigest: 'c1' }, { checked: true }))).toBe('unexpected_state');
+    expect(evaluateDisarm(r, facts({ untickedContextDigest: 'c1', currentRevision: REV2 }, { checked: false }))).toBe('stale_revision');
+    expect(evaluateDisarm(r, facts({ untickedContextDigest: 'c1' }, { checked: false, labelDigest: 'lx' }))).toBe('identity_mismatch');
+    expect(evaluateDisarm(r, facts({ untickedContextDigest: 'c1' }, { checked: false, unsupportedContext: true }))).toBe('unsupported_context');
     // R2-1 labelswap: the page relabelled the box after our untick and a capture since then
     // remembered the NEW label (so the capture-identity check passes) — Undo is still refused.
-    expect(evaluateDisarm(r, facts({ untickedLabelDigest: 'l1', remembered: { pathDigest: 'p1', labelDigest: 'l2' } }, { checked: false, labelDigest: 'l2' }))).toBe('identity_mismatch');
+    expect(evaluateDisarm(r, facts({ untickedContextDigest: 'c1', remembered: { pathDigest: 'p1', labelDigest: 'l2' } }, { checked: false, labelDigest: 'l2', contextDigest: 'c2' }))).toBe('identity_mismatch');
+    // R3-1 descswap: same label, but the description/attributed text changed after our untick → refused.
+    expect(evaluateDisarm(r, facts({ untickedContextDigest: 'c1' }, { checked: false, contextDigest: 'c3' }))).toBe('identity_mismatch');
   });
   it('an op/expected mismatch can never pass (defence in depth behind the schema)', () => {
     expect(evaluateDisarm(req({ expected: 'unchecked' }), facts({}, { checked: false }))).toBe('unexpected_state');

@@ -171,6 +171,21 @@ describe('re-review R2 (panel side)', () => {
     const swapped = page([{ ...STORE[0]!, text: 'I agree to share my data with partners — $4.99' }, STORE[1]!, { id: 'due', text: 'Due today' }, { id: 'amt', text: '$0.00' }]);
     expect(verifyObserved(cand, 'untick', res(swapped), store())).toMatchObject({ kind: 'mismatch', why: 'page_changed_more', labelChanged: true, changed: true });
   });
+  it('R3-1 descswap: the description attributed to the box changed → mismatch, labelChanged (no Undo), never Verified', () => {
+    const before = store({}, [STORE[0]!, STORE[1]!, { id: 'due', text: 'Due today' }, { id: 'amt', text: '$4.99' }]);
+    const after = page([STORE[0]!, { ...STORE[1]!, text: 'Ticking this box means you agree to share your data with partners.' }, { id: 'due', text: 'Due today' }, { id: 'amt', text: '$0.00' }]);
+    expect(verifyObserved(cand, 'untick', res(after), before)).toMatchObject({ kind: 'mismatch', labelChanged: true, changed: true });
+  });
+  it('R3-2 ariaswap: the box is now labelled by OTHER pre-existing page text (no text was added/removed) → never Verified', () => {
+    const consent: Sn = { id: 'consent', text: 'I agree to share my data with partners' };
+    const before = store({}, [STORE[0]!, STORE[1]!, consent, { id: 'due', text: 'Due today' }, { id: 'amt', text: '$4.99' }]);
+    const afterC = cap({ rev: REV2, requestId: 'req_aaaaaaaaaaaa',
+      snippets: [STORE[0]!, STORE[1]!, consent, { id: 'due', text: 'Due today' }, { id: 'amt', text: '$0.00' }],
+      controls: [{ state: 'unchecked', labelEvidenceId: 'ev_consent' }] });
+    const v = verifyObserved(cand, 'untick', res(afterC), before);
+    expect(v).toMatchObject({ kind: 'mismatch', why: 'page_changed_more', labelChanged: true });
+    expect(v.kind === 'mismatch' ? v.unexpected.join(' ') : '').toContain('I agree to share my data with partners');
+  });
   it('R2-4: visual attribute changes outside the control row → page_changed_more; R2-8: side effects reported before "value unchanged"', () => {
     expect(verifyObserved(cand, 'untick', res(page(base), { outsideAttributesChanged: true }), store())).toMatchObject({ why: 'page_changed_more' });
     expect(verifyObserved(cand, 'untick', res(page(base, { state: 'checked' }), { observedState: 'checked', otherControlsChanged: true }), store())).toMatchObject({ why: 'other_controls_changed' });

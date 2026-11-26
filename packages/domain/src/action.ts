@@ -92,7 +92,11 @@ export const DisarmResultSchema = z.discriminatedUnion('status', [
     afterControlId: ControlIdSchema.nullable(),
     /** Any OTHER reported control changed value/disabled state between before and after. */
     otherControlsChanged: z.boolean(),
-    /** class/style/hidden/aria-hidden/inert/open/disabled changed on an element OUTSIDE the control's row while settling. */
+    /**
+     * While settling, ANY attribute changed other than the control's own `checked`, or the CSS
+     * generated text over the control's row and ancestors changed. (CSSOM edits without a DOM
+     * mutation are not observed: an accepted limit, covered by "page text Square Deal can read".)
+     */
     outsideAttributesChanged: z.boolean(),
     /** Fresh read-only capture after the page settled (same contract and limits as sd.capture). */
     after: CaptureResultSchema,

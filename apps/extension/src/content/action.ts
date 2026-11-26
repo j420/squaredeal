@@ -30,7 +30,7 @@ import {
 } from '@sd/domain';
 import { isExcludedDemoNode, snapshot, type Snapshot, type SnapshotOptions } from './collect.js';
 import { sha256Hex } from './digest.js';
-import { attr, byId, closest, docElement, docURL, inputChecked, inputDisabled, inputLabels, parentElement, qsaEl, tagName } from './dom.js';
+import { attr, byId, closest, docElement, docURL, inputChecked, inputDisabled, inputLabels, nodeType, parentElement, qsaEl, tagName } from './dom.js';
 import { TokenLedger, evaluateDisarm, type RememberedIdentity, type TargetFacts } from './action-guard.js';
 
 function protoGetter<R>(proto: object, name: string): (obj: object) => R {
@@ -51,7 +51,6 @@ const gcs = globalThis.getComputedStyle.bind(globalThis);
 type Pseudo = '::before' | '::after' | '::marker';
 const pseudoStyle = (el: Element, pseudo: Pseudo): CSSStyleDeclaration => gcs(el, pseudo);
 const plainStyle = (el: Element): CSSStyleDeclaration => gcs(el);
-const nodeContains = Node.prototype.contains;
 // F32 single audited write site (2/2): native dispatchEvent, captured at load (ADR-006).
 // eslint-disable-next-line no-restricted-properties -- the one permitted event dispatch in src/content (F32)
 const eventDispatch = EventTarget.prototype.dispatchEvent;
@@ -61,7 +60,6 @@ const timeout = globalThis.setTimeout.bind(globalThis);
 const clearTimer = globalThis.clearTimeout.bind(globalThis);
 
 const SETTLE_QUIET_MS = 200;
-const VISUAL_ATTRS = new Set(['class', 'style', 'hidden', 'aria-hidden', 'inert', 'open', 'disabled']);
 const SETTLE_MAX_MS = 2_000;
 const MAX_REMEMBERED_REVISIONS = 8;
 /** An ancestor (or the control itself) that makes a synthetic change unsafe to reason about. */
@@ -88,6 +86,15 @@ function generatedText(els: readonly Element[]): { texts: string[]; unreadable: 
     }
   }
   return { texts, unreadable };
+}
+
+/** Generated text over the control's row (and everything in it) and all its ancestors, as one string. */
+function presentationText(el: Element): string {
+  const container = parentElement(el);
+  const els: Element[] = container ? [container, ...qsaEl(container, '*')] : [el];
+  for (let a = container ? parentElement(container) : null; a; a = parentElement(a)) els.push(a);
+  const g = generatedText(els);
+  return `${String(g.unreadable)}\u0000${g.texts.join('\u0001')}`;
 }
 
 /** Non-text visuals that can carry words we cannot read (img/svg/canvas/…, CSS background images). */
@@ -144,7 +151,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
   const ledger = new TokenLedger();
   /** revision → controlId → identity remembered at capture time (bounded, newest last). */
   const remembered = new Map<string, Map<string, RememberedIdentity>>();
-  /** element → label digest at the moment WE unticked it (Undo only restores that same labelled box). */
+  /** element → context digest at the moment WE unticked it (Undo only restores that same box + wording). */
   const untickedByUs = new WeakMap<Element, string>();
 
   const remember = (snap: Snapshot): void => {
@@ -181,6 +188,11 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
       if (text && mine.some((s) => s.text === text)) description.push(text);
     }
     const attributed = mine.map((s) => s.text).filter((t) => !description.includes(t));
+    // Everything the user saw about this control, for the Undo identity check (R3-1).
+    const describedTexts = (attr(el, 'aria-describedby') ?? '').split(/\s+/).filter(Boolean)
+      .map((id) => { const d = byId(doc, id); return d ? norm(nodeText(d) ?? '') : '\u0000missing'; });
+    const allAttributed = snap.snippets.filter((s) => s.controlId === controlId).map((s) => `${s.visibility}:${s.text}`).sort();
+    const contextDigest = sha256Hex(JSON.stringify([me.labelText, describedTexts, allAttributed]));
     // Generated content on the label(s) and their descendants, the control, its container and description.
     const labelEls: Element[] = isInput ? Array.from(inputLabels(el) ?? []).flatMap((l) => [l, ...qsaEl(l, '*')]) : [];
     // The control's row (its parent) and everything inside it, plus every ancestor up to <html>.
@@ -197,7 +209,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
       ? classifyOptional({ label: me.labelText, description, attributed, generated: gen.texts })
       : 'unknown';
     return {
-      kind: me.obs.kind, pathDigest: myPath, labelDigest: sha256Hex(me.labelText), sameLabelCount, samePathCount,
+      kind: me.obs.kind, pathDigest: myPath, labelDigest: sha256Hex(me.labelText), contextDigest, sameLabelCount, samePathCount,
       checked: isInput ? inputChecked(el) : false,
       disabled: isInput ? inputDisabled(el) : true,
       required: !isInput || inputRequired(el) || ariaRequired || (ariaInvalid !== null && ariaInvalid.trim().toLowerCase() !== 'false'),
@@ -208,28 +220,50 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
   };
 
   /**
-   * Resolves after no relevant mutation for SETTLE_QUIET_MS (bounded by SETTLE_MAX_MS), with
-   * whether a visual attribute changed on an element OUTSIDE the control's row meanwhile.
+   * Starts recording BEFORE the write (the page's own change handler runs synchronously inside
+   * dispatchEvent). `settled()` resolves after no relevant mutation for SETTLE_QUIET_MS (bounded
+   * by SETTLE_MAX_MS) with whether ANY attribute ended with a different value than before, other
+   * than the control's own `checked` (R3-3). Attribute re-sets to the same value (React re-writes
+   * name/type on every render) are not changes.
    */
-  const settle = (row: Element): Promise<boolean> => new Promise((resolve) => {
+  const startRecording = (control: Element): { settled(): Promise<boolean> } => {
     const root = docElement(doc);
-    if (!root) { resolve(false); return; }
-    let outside = false;
-    let quiet: ReturnType<typeof setTimeout> | null = null;
-    const done = (): void => { obs.disconnect(); if (quiet) clearTimer(quiet); clearTimer(hard); resolve(outside); };
-    const arm = (): void => { if (quiet) clearTimer(quiet); quiet = timeout(done, SETTLE_QUIET_MS); };
-    const obs = new MutationObserverCtor((records) => {
+    const firstOld = new Map<Element, Map<string, string | null>>();
+    let onMutation: () => void = () => undefined;
+    const record = (records: MutationRecord[]): boolean => {
       const relevant = records.filter((r) => !isExcludedDemoNode(doc, r.target, opts));
-      if (!relevant.length) return;
+      if (!relevant.length) return false;
       for (const r of relevant) {
-        if (r.type === 'attributes' && r.attributeName && VISUAL_ATTRS.has(r.attributeName) && !nodeContains.call(row, r.target)) outside = true;
+        if (r.type !== 'attributes' || !r.attributeName || nodeType(r.target) !== Node.ELEMENT_NODE) continue;
+        const t = r.target as Element;
+        if (t === control && r.attributeName === 'checked') continue;
+        let m = firstOld.get(t);
+        if (!m) { m = new Map(); firstOld.set(t, m); }
+        if (!m.has(r.attributeName)) m.set(r.attributeName, r.oldValue);
       }
-      arm();
-    });
-    obs.observe(root, { subtree: true, childList: true, characterData: true, attributes: true });
-    const hard = timeout(done, SETTLE_MAX_MS);
-    arm();
-  });
+      return true;
+    };
+    const obs = new MutationObserverCtor((records) => { if (record(records)) onMutation(); });
+    if (root) obs.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true });
+    const changedAttributes = (): boolean => {
+      for (const [t, m] of firstOld) for (const [name, old] of m) if (attr(t, name) !== old) return true;
+      return false;
+    };
+    return {
+      settled: () => new Promise((resolve) => {
+        if (!root) { resolve(false); return; }
+        let quiet: ReturnType<typeof setTimeout> | null = null;
+        const done = (): void => {
+          record(obs.takeRecords()); // pending records count too
+          obs.disconnect(); if (quiet) clearTimer(quiet); clearTimer(hard); resolve(changedAttributes());
+        };
+        const arm = (): void => { if (quiet) clearTimer(quiet); quiet = timeout(done, SETTLE_QUIET_MS); };
+        onMutation = arm;
+        const hard = timeout(done, SETTLE_MAX_MS);
+        arm();
+      }),
+    };
+  };
 
   const refuse = (req: DisarmRequest, reason: DisarmRefusal): DisarmResult =>
     ({ type: 'sd.actionObserved', requestId: req.requestId, token: req.token, op: req.op, controlId: req.controlId, status: 'refused', reason });
@@ -244,27 +278,30 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     const refusal = evaluateDisarm(req, {
       pageUrl, demoOrigins: opts.demoStoreOrigins, currentRevision: before.revision,
       remembered: remembered.get(req.revision)?.get(req.controlId) ?? null,
-      target, untickedLabelDigest: el !== null ? untickedByUs.get(el) ?? null : null,
+      target, untickedContextDigest: el !== null ? untickedByUs.get(el) ?? null : null,
     });
     if (refusal || !(el instanceof HTMLInputElement) || !checkedSetter) return refuse(req, refusal ?? 'not_checkbox');
 
     // ---- the single DOM write ------------------------------------------------------------
     const want = TARGET_FOR[req.op] === 'checked';
-    const row = parentElement(el) ?? el;
+    const genBefore = presentationText(el);
+    const recording = startRecording(el);
     // eslint-disable-next-line no-restricted-properties -- F32 single audited write: native setter
     Reflect.apply(checkedSetter, el, [want]);
     // eslint-disable-next-line no-restricted-properties -- F32 single audited write: input event
     Reflect.apply(eventDispatch, el, [new EventCtor('input', { bubbles: true, cancelable: false })]);
     // eslint-disable-next-line no-restricted-properties -- F32 single audited write: change event
     Reflect.apply(eventDispatch, el, [new EventCtor('change', { bubbles: true, cancelable: false })]);
-    const outsideAttributesChanged = await settle(row);
+    const attributesChanged = await recording.settled();
+    // Generated (::before/::after/::marker) text over the row and its ancestors must be unchanged.
+    const outsideAttributesChanged = attributesChanged || presentationText(el) !== genBefore;
 
     // ---- observe (read-only) ---------------------------------------------------------------
     const after = snapshot(doc, opts);
     remember(after);
     const observed = inputChecked(el) ? 'checked' : 'unchecked';
     if (observed === TARGET_FOR[req.op]) {
-      if (req.op === 'untick' && target) untickedByUs.set(el, target.labelDigest); else untickedByUs.delete(el);
+      if (req.op === 'untick' && target) untickedByUs.set(el, target.contextDigest); else untickedByUs.delete(el);
     }
     let afterControlId: string | null = null;
     for (const [id, x] of after.controlElements) if (x === el) afterControlId = id;

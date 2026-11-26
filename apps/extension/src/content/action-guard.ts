@@ -36,6 +36,11 @@ export type TargetFacts = {
   kind: 'checkbox' | 'radio' | 'select';
   pathDigest: string;
   labelDigest: string;
+  /**
+   * Digest of everything the user saw ABOUT this control: label text, every aria-describedby
+   * target's text and every captured snippet attributed to it (sorted).
+   */
+  contextDigest: string;
   /** Reported checkbox controls on the page whose label text equals this one's (incl. itself). */
   sameLabelCount: number;
   /** Checkbox elements on the page with this exact structural path (incl. itself). */
@@ -63,10 +68,10 @@ export type DisarmFacts = {
   /** The control with request.controlId in a fresh snapshot, or null. */
   target: TargetFacts | null;
   /**
-   * Label digest of this very element at the moment this document's Square Deal unticked it, or
-   * null if it never did (required for retick: Undo restores only the box the user approved).
+   * Context digest (label + descriptions + attributed texts) of this very element at the moment
+   * this document's Square Deal unticked it, or null if it never did (required for retick).
    */
-  untickedLabelDigest: string | null;
+  untickedContextDigest: string | null;
 };
 
 /** First failing check, in a fixed order; null = the change may be performed. */
@@ -86,9 +91,10 @@ export function evaluateDisarm(req: DisarmRequest, f: DisarmFacts): DisarmRefusa
   if (req.op === 'retick') {
     // Undo restores what Square Deal itself changed; the page may since call the box "required",
     // so wording checks are skipped — identity, revision and state checks above still apply.
-    if (f.untickedLabelDigest === null) return 'not_undoable';
-    // The page relabelled the box after our untick (e.g. into a consent box): never re-tick it.
-    return f.untickedLabelDigest === t.labelDigest ? null : 'identity_mismatch';
+    if (f.untickedContextDigest === null) return 'not_undoable';
+    // The page relabelled or re-described the box after our untick (e.g. into a consent box):
+    // never re-tick it — Undo restores only the box, with the wording, the user approved.
+    return f.untickedContextDigest === t.contextDigest ? null : 'identity_mismatch';
   }
   if (t.required || t.wording === 'mandatory') return 'mandatory_control';
   if (t.generatedContent !== 'none') return 'unverifiable_label';
