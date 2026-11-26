@@ -69,3 +69,6 @@ export const SCENARIO_IDS = [
   'trial-annual-g', 'trial-annual-h', 'trial-annual-i', 'mealkit-intro-a', 'mealkit-intro-b', 'stream-monthly-a',
   'stream-monthly-b', 'stream-monthly-c',
 ] as const;
+
+/** Every fictional account/cancellation-flow screen id the page offers (F36; neutral ids, kept in sync by escape-hatch.spec.ts). */
+export const ACCOUNT_SCREEN_IDS = ['c1', 'c2', 'c3', 'c4', 'c5'] as const;
