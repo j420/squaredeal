@@ -39,7 +39,7 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 | F14 | Consent Replay | NOT_STARTED | — |
 | F15 | Consent Reconciliation | IN_PROGRESS | Engine side CI: reconcileExpectations uses relevant worlds and complete coverage only. UI pending. |
 | F16 | Promise Differential | NOT_STARTED | — |
-| F17 | Living Receipt | IN_PROGRESS | Event-sourced status merged; correction-chain fix in flight. |
+| F17 | Living Receipt | IN_PROGRESS | Event-sourced status (correction chains, conflicts kept, atomic verified loads) + panel timeline with user-reported events (jsdom + Chromium e2e). Persistent encrypted storage off until owner verification. |
 | F18 | Expected-vs-Actual Reconciliation | IN_PROGRESS | Reconciliation pair (model vs intent) merged; zone-fallback fix in flight. |
 | F19 | Continuous Commitment Verification | IN_PROGRESS | Panel controller CI (7b77886): revision change → STALE / interrupted; out-of-order results discarded. Capture lane (C) merge pending. |
 | F20 | Evidence Review Engine | NOT_STARTED | — |
@@ -64,7 +64,7 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 | F39 | Live Privacy Meter | IN_PROGRESS | Panel privacy log counts (on-device runs, guard refusals, blocked attempts) from content-free events. |
 | F40 | Inference Source Badge | IN_PROGRESS | Provenance strip from actual extraction outcome (rules vs on_device) in panel; real on_device metadata NOT RUN. |
 | F41 | Disclosure Score | NOT_STARTED | — |
-| F42 | Renewal Reminders | IN_PROGRESS | ICS builder (RFC 5545, injection tests); not wired to a download in the panel. |
+| F42 | Renewal Reminders | IN_PROGRESS | ICS builder (RFC 5545, injection tests, earliest-safe cutoff when zone unevidenced) + panel download button (own-origin blob) tested in jsdom and real Chromium (panel-records e2e). Import into a real calendar NOT RUN. |
 | F43 | Interactive Test Store | PARTIAL | 12 fictional scenarios, demo clock (defaults to real time), order date, UTC clause, axe 0, zero egress (e2e). Hosted deploy NOT RUN. |
 | F44 | Collective Pattern Intelligence | NOT_STARTED | — |
 | F45 | Cross-Merchant Commitment Optimizer | NOT_STARTED | — |
