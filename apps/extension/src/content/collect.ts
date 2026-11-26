@@ -1,0 +1,337 @@
+/**
+ * One synchronous, read-only snapshot of the page's visible semantic text (F19, F25 capture).
+ *
+ * What is read: rendered text nodes (grouped into blocks), the visible text of links whose text
+ * suggests policy/terms/cancel (+ their pathname, never query/fragment), checkbox/radio/select
+ * state + label, the document title/lang and the URL origin+path.
+ * What is never read: input/textarea values, contenteditable text, <select> options of
+ * sensitive fields, non-rendered nodes (display:none, visibility:hidden, hidden, template…),
+ * <script>/<style>/<noscript>, cross-origin frames, arbitrary attributes, cookies, storage.
+ * Attributes consulted (never emitted): href (pathname only), lang, type, autocomplete,
+ * name/id (sensitivity classification, radio/select group scope), aria-label(ledby), role,
+ * aria-hidden, inert, contenteditable.
+ *
+ * Deterministic: same DOM + layout → same snippets, ids, order and revision.
+ */
+import { MAX_SNIPPETS, MAX_SNIPPET_CHARS, type ControlObs, type Snippet } from '@sd/domain';
+import {
+  attr, byId, closest, contains, docBody, docElement, docTitle, docURL, hasAttr, iframeContentDocument, inputChecked,
+  inputDisabled, inputLabels, inputType, isContentEditable, isRendered, nodeType, optionText, parentElement, qsaDoc, rectOf,
+  scrollHeight, scrollOffsets, scrollWidth, selectDisabled, selectLabels, selectSelectedOptions, style, tagName,
+  textData, textRect, treeWalker,
+} from './dom.js';
+import { VisibilityOracle, type Verdict } from './visibility.js';
+import { addCounts, redact, zeroCounts, type RedactionCounts } from './redact.js';
+import { canonicalJson, sha256Hex, type Json } from './digest.js';
+
+export const MAX_TEXT_NODES = 20_000;
+export const MAX_SUSPICIOUS = 40;
+export const MAX_CONTROLS = 24;
+export const MIN_FRAME_PX = 16;
+export const TERMS_CLAUSE_MIN = 60;
+
+const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'SELECT', 'OPTION', 'OPTGROUP', 'DATALIST',
+  'IFRAME', 'FRAME', 'FRAMESET', 'OBJECT', 'EMBED', 'CANVAS', 'SVG', 'MATH', 'INPUT', 'HEAD', 'TITLE', 'META', 'LINK', 'AUDIO', 'VIDEO']);
+const BLOCK_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'LI', 'DT', 'DD', 'TD', 'TH', 'CAPTION', 'FIGCAPTION',
+  'BLOCKQUOTE', 'LABEL', 'BUTTON', 'SUMMARY', 'LEGEND', 'OUTPUT', 'ASIDE', 'HEADER', 'FOOTER', 'SECTION', 'ARTICLE', 'MAIN',
+  'NAV', 'FORM', 'FIELDSET', 'DIV', 'UL', 'OL', 'DL', 'TABLE', 'TR', 'ADDRESS', 'PRE', 'BODY', 'DETAILS', 'DIALOG', 'FIGURE']);
+const BLOCK_DISPLAY = /^(block|list-item|table|table-cell|table-row|table-caption|flex|grid|flow-root)$/;
+const BLOCK_ROLES = new Set(['button', 'heading', 'alert', 'status', 'note', 'dialog', 'alertdialog', 'listitem', 'cell', 'row']);
+
+const TOTAL_RE = /\b(total|due today|amount due|you pay|pay today|charged today|today's charge|grand total|subtotal|balance due)\b/i;
+const MONEY_RE = /(?:[$€£₹¥]\s?\d|\b\d(?:[\d,.]*\d)?\s?(?:USD|EUR|GBP|INR|JPY|CAD|AUD)\b)/;
+const TERMS_RE = /\b(renews?|renewal|renewing|auto-?renew\w*|cancel\w*|trial|terms|refunds?|refundable|billing|billed|bills|subscriptions?|recurring|commitment|fees?|polic(y|ies)|agree\w*|charged?|charges|until you|per (month|year|week)|monthly|annually|yearly|minimum term|notice period)\b/i;
+const POLICY_LINK_RE = /\b(terms|conditions|polic(y|ies)|cancel\w*|refunds?|returns?|privacy|subscriptions?|renew\w*|auto-?renew\w*|billing|agreement|fine print|legal|faq|help|trial)\b/i;
+const SENSITIVE_AUTOCOMPLETE = /\b(cc-[a-z-]+|email|tel(-[a-z-]+)?|street-address|address-line\d|address-level\d|postal-code|country(-name)?|name|given-name|family-name|additional-name|honorific-\w+|bday(-\w+)?|username|new-password|current-password|one-time-code|organization)\b/i;
+const SENSITIVE_NAME = /(card|cc-?(num|number|exp|csc)|cvv|cvc|csc|iban|account|e-?mail|phone|mobile|\btel\b|address|street|\bzip\b|postal|postcode|passw|ssn|\btax\b|birth|\bdob\b|first.?name|last.?name|full.?name|country)/i;
+const INVISIBLE_CHARS = /\p{Cf}/gu; // format chars: soft hyphen, zero-width, bidi controls, BOM
+
+const ROLE_RANK: Record<Snippet['role'], number> = { total: 0, price: 1, control_label: 2, terms: 3, button_label: 4, policy_link: 5, notice: 6, heading: 7, other: 8 };
+
+type Run = { text: string; vis: Verdict };
+type Cand = { key: [number, number]; role: Snippet['role']; text: string; vis: Verdict; block: Element | null; forced?: boolean };
+type CtlDraft = { kind: ControlObs['kind']; label: Cand; state: string; disabled: boolean; group: string | null };
+
+export type Snapshot = {
+  snippets: Snippet[]; controls: ControlObs[]; revision: string; title: string; language: string; sanitizedUrl: string;
+  coverage: { crossOriginFrames: number; truncated: boolean; excludedSensitiveFields: number };
+  /** Internal diagnostics; NOT part of the CaptureResult contract (see capture-report.md). */
+  redactions: RedactionCounts;
+};
+
+const normalize = (s: string): string => s.normalize('NFC').replace(INVISIBLE_CHARS, '').replace(/\s+/g, ' ').trim();
+
+function chunk(text: string): string[] {
+  const out: string[] = [];
+  let t = text;
+  while (t.length > MAX_SNIPPET_CHARS) {
+    let cut = t.lastIndexOf(' ', MAX_SNIPPET_CHARS);
+    if (cut < MAX_SNIPPET_CHARS / 2) cut = MAX_SNIPPET_CHARS;
+    out.push(t.slice(0, cut).trim());
+    t = t.slice(cut).trim();
+  }
+  if (t) out.push(t);
+  return out;
+}
+
+function roleOf(el: Element | null, text: string): Snippet['role'] {
+  if (el) {
+    const tag = tagName(el).toUpperCase();
+    const role = (attr(el, 'role') ?? '').toLowerCase();
+    if (/^H[1-6]$/.test(tag) || role === 'heading') return 'heading';
+    if (tag === 'BUTTON' || role === 'button') return 'button_label';
+    if (tag === 'LABEL') return 'control_label';
+  }
+  if (TOTAL_RE.test(text) && MONEY_RE.test(text)) return 'total';
+  // A sentence-length clause about renewal/cancellation is terms even when it quotes a price.
+  if (TERMS_RE.test(text) && text.length >= TERMS_CLAUSE_MIN) return 'terms';
+  if (MONEY_RE.test(text)) return 'price';
+  if (TERMS_RE.test(text)) return 'terms';
+  if (el) {
+    const tag = tagName(el).toUpperCase();
+    const role = (attr(el, 'role') ?? '').toLowerCase();
+    if (tag === 'ASIDE' || tag === 'OUTPUT' || role === 'alert' || role === 'status' || role === 'note') return 'notice';
+  }
+  return 'other';
+}
+
+function sanitizeGroup(name: string | null): string | null {
+  if (!name) return null;
+  const g = name.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').slice(0, 48);
+  return g || null;
+}
+
+function isSensitiveField(el: Element): boolean {
+  const tag = tagName(el).toUpperCase();
+  if (tag === 'TEXTAREA') return true;
+  if (tag !== 'INPUT' && tag !== 'SELECT') return el instanceof HTMLElement && isContentEditable(el) && hasAttr(el, 'contenteditable');
+  if (tag === 'INPUT') {
+    const t = inputType(el as HTMLInputElement).toLowerCase();
+    if (t === 'checkbox' || t === 'radio' || t === 'hidden' || t === 'submit' || t === 'button' || t === 'reset' || t === 'image') return false;
+    if (t === 'password' || t === 'email' || t === 'tel') return true;
+  }
+  const ac = attr(el, 'autocomplete') ?? '';
+  if (SENSITIVE_AUTOCOMPLETE.test(ac)) return true;
+  return SENSITIVE_NAME.test(`${attr(el, 'name') ?? ''} ${attr(el, 'id') ?? ''}`);
+}
+
+/**
+ * Demo-store harness UI (lane D: scenario switcher, demo clock, mutation lab) is marked with
+ * `[data-sd-demo-controls]`. It is excluded ONLY on demo-store origins fixed at build time;
+ * on every other origin the attribute is ignored, so a real page cannot use it to hide text.
+ */
+export const DEMO_CONTROLS_ATTR = 'data-sd-demo-controls';
+export type SnapshotOptions = { demoStoreOrigins: readonly string[] };
+
+export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigins: [] }): Snapshot {
+  let pageOrigin = '';
+  try { pageOrigin = new URL(docURL(doc)).origin; } catch { /* opaque */ }
+  const excludeDemo = pageOrigin !== '' && pageOrigin !== 'null' && opts.demoStoreOrigins.includes(pageOrigin);
+  const inDemo = (el: Element): boolean => excludeDemo && closest(el, `[${DEMO_CONTROLS_ATTR}]`) !== null;
+  const html = docElement(doc);
+  const body = docBody(doc);
+  let truncated = false;
+  let redactions = zeroCounts();
+  const red = (s: string): string => { const r = redact(s); redactions = addCounts(redactions, r.counts); return r.text; };
+
+  const roots = new Set<Element>([html, body].filter((x): x is HTMLElement => x !== null));
+  const docW = Math.max(html ? scrollWidth(html) : 0, body ? scrollWidth(body) : 0);
+  const docH = Math.max(html ? scrollHeight(html) : 0, body ? scrollHeight(body) : 0);
+  const oracle = new VisibilityOracle({ left: 0, top: 0, right: docW, bottom: docH }, roots);
+  const scroll = scrollOffsets();
+
+  // ---- 1. walk rendered text ------------------------------------------------------------
+  const blockOf = new Map<Element, Element | null>();
+  const nearestBlock = (el: Element): Element | null => {
+    const path: Element[] = [];
+    let found: Element | null = null;
+    for (let e: Element | null = el; e; e = parentElement(e)) {
+      const hit = blockOf.get(e);
+      if (hit !== undefined) { found = hit; break; }
+      path.push(e);
+      const tag = tagName(e).toUpperCase();
+      if (BLOCK_TAGS.has(tag) || BLOCK_ROLES.has((attr(e, 'role') ?? '').toLowerCase()) || BLOCK_DISPLAY.test(style(e).display)) { found = e; break; }
+    }
+    for (const p of path) blockOf.set(p, found);
+    return found;
+  };
+  const blocks = new Map<Element, { key: number; runs: Run[] }>();
+  const links = new Map<Element, { key: number; runs: Run[] }>();
+  const linkOf = new Map<Element, Element | null>();
+  let counter = 0;
+  let textNodes = 0;
+  let orphanKey = -1; const orphanRuns: Run[] = [];
+
+  if (body) {
+    const walker = treeWalker(doc, body, (n: Node) => {
+      if (nodeType(n) === Node.TEXT_NODE) return normalize(textData(n as Text)) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+      const el = n as Element;
+      const tag = tagName(el).toUpperCase();
+      if (SKIP_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
+      if (excludeDemo && hasAttr(el, DEMO_CONTROLS_ATTR)) return NodeFilter.FILTER_REJECT;
+      if (el instanceof HTMLElement && isContentEditable(el)) return NodeFilter.FILTER_REJECT;
+      if (!isRendered(el)) return style(el).display === 'contents' ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_REJECT;
+      counter += 1;
+      if ((tag === 'A' || tag === 'AREA') && hasAttr(el, 'href')) links.set(el, { key: counter, runs: [] });
+      return NodeFilter.FILTER_SKIP;
+    });
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (++textNodes > MAX_TEXT_NODES) { truncated = true; break; }
+      counter += 1;
+      const t = n as Text;
+      const parent = parentElement(t);
+      if (!parent) continue;
+      const vis = oracle.verdict(parent, textRect(doc, t), scroll);
+      const run: Run = { text: textData(t), vis };
+      const b = nearestBlock(parent);
+      if (b) {
+        let entry = blocks.get(b);
+        if (!entry) { entry = { key: counter, runs: [] }; blocks.set(b, entry); }
+        entry.runs.push(run);
+      } else { if (orphanKey < 0) orphanKey = counter; orphanRuns.push(run); }
+      let a = linkOf.get(parent);
+      if (a === undefined) { a = closest(parent, 'a[href], area[href]'); linkOf.set(parent, a); }
+      if (a) links.get(a)?.runs.push(run);
+    }
+  }
+
+  // ---- 2. blocks → candidate snippets ---------------------------------------------------
+  const cands: Cand[] = [];
+  const pushRuns = (block: Element | null, key: number, runs: Run[]) => {
+    const groups: Run[] = [];
+    for (const r of runs) {
+      const last = groups[groups.length - 1];
+      if (last && last.vis === r.vis) last.text += r.text; else groups.push({ ...r });
+    }
+    let sub = 0;
+    const whole = normalize(groups.filter((g) => g.vis === 'visible').map((g) => g.text).join(' '));
+    for (const g of groups) {
+      const text = normalize(g.text);
+      if (!text) continue;
+      // Role from the visible text of the block (suspicious runs never set a block's role).
+      const role = roleOf(block, g.vis === 'visible' ? whole : text);
+      for (const c of chunk(red(text))) cands.push({ key: [key, sub++], role, text: c, vis: g.vis, block });
+    }
+  };
+  for (const [el, b] of blocks) pushRuns(el, b.key, b.runs);
+  if (orphanRuns.length) pushRuns(null, orphanKey, orphanRuns);
+
+  const baseUrl = docURL(doc);
+  for (const [a, l] of links) {
+    const visible = normalize(l.runs.filter((r) => r.vis === 'visible').map((r) => r.text).join(''));
+    if (!visible || !POLICY_LINK_RE.test(visible)) continue;
+    let path = '';
+    try {
+      const u = new URL(attr(a, 'href') ?? '', baseUrl);
+      if (u.protocol === 'http:' || u.protocol === 'https:') path = u.pathname.slice(0, 120);
+    } catch { /* unparsable href: text only */ }
+    const text = red(normalize(path ? `${visible} (link: ${path})` : visible)).slice(0, MAX_SNIPPET_CHARS);
+    cands.push({ key: [l.key, 0], role: 'policy_link', text, vis: 'visible', block: null });
+  }
+
+  // ---- 3. controls (state + label; never values) -----------------------------------------
+  // A label's snippet: its own block (first visible run preferred), else a block inside it,
+  // else the block it is inline within.
+  const blockCands = new Map<Element, Cand>();
+  for (const c of cands) {
+    if (!c.block) continue;
+    const prev = blockCands.get(c.block);
+    if (!prev || (prev.vis !== 'visible' && c.vis === 'visible')) blockCands.set(c.block, c);
+  }
+  const labelCand = (L: Element): Cand | null => {
+    const direct = blockCands.get(L);
+    if (direct) return direct;
+    for (const [b, c] of blockCands) if (contains(L, b)) return c;
+    const nb = nearestBlock(L);
+    return nb ? blockCands.get(nb) ?? null : null;
+  };
+  const drafts: CtlDraft[] = [];
+  let excludedSensitiveFields = 0;
+  for (const el of qsaDoc(doc, 'input, textarea, select, [contenteditable]')) if (isSensitiveField(el)) excludedSensitiveFields += 1;
+  let controlKey = 1e9;
+  for (const el of qsaDoc(doc, 'input[type="checkbox" i], input[type="radio" i], select')) {
+    if (isSensitiveField(el) || inDemo(el)) continue;
+    const isSelect = tagName(el).toUpperCase() === 'SELECT';
+    const kind: ControlObs['kind'] = isSelect ? 'select' : (inputType(el as HTMLInputElement).toLowerCase() as 'checkbox' | 'radio');
+    const labelEls: Element[] = Array.from((isSelect ? selectLabels(el as HTMLSelectElement) : inputLabels(el as HTMLInputElement)) ?? []);
+    for (const id of (attr(el, 'aria-labelledby') ?? '').split(/\s+/).filter(Boolean)) { const t = byId(doc, id); if (t) labelEls.push(t); }
+    let label: Cand | null = null;
+    for (const L of labelEls) { label = labelCand(L); if (label) break; }
+    if (!label) {
+      const aria = normalize(attr(el, 'aria-label') ?? '');
+      if (!aria) continue;
+      // Accessible name that is not rendered text: kept, but can never ground a definite fact.
+      label = { key: [controlKey++, 0], role: 'control_label', text: red(aria).slice(0, MAX_SNIPPET_CHARS), vis: 'suspicious', block: null };
+      cands.push(label);
+    }
+    if (!isRendered(el) && label.vis !== 'visible') continue;
+    if (drafts.length >= MAX_CONTROLS) { truncated = true; break; }
+    label.forced = true;
+    let state: string;
+    if (isSelect) {
+      const opt = selectSelectedOptions(el as HTMLSelectElement)[0];
+      state = opt ? red(normalize(optionText(opt))).slice(0, 120) : '';
+    } else state = inputChecked(el as HTMLInputElement) ? 'checked' : 'unchecked';
+    const disabled = isSelect ? selectDisabled(el as HTMLSelectElement) : inputDisabled(el as HTMLInputElement);
+    drafts.push({ kind, label, state, disabled, group: kind === 'checkbox' ? null : sanitizeGroup(attr(el, 'name')) });
+  }
+
+  // ---- 4. deterministic bounded selection -------------------------------------------------
+  cands.sort((x, y) => x.key[0] - y.key[0] || x.key[1] - y.key[1]);
+  cands.forEach((c, i) => { (c as Cand & { order: number }).order = i; });
+  const orderOf = (c: Cand): number => (c as Cand & { order: number }).order;
+  let selected = cands;
+  const suspiciousCount = cands.filter((c) => c.vis === 'suspicious').length;
+  if (cands.length > MAX_SNIPPETS || suspiciousCount > MAX_SUSPICIOUS) {
+    truncated = true;
+    const ranked = [...cands].sort((x, y) =>
+      Number(!x.forced) - Number(!y.forced) || Number(x.vis !== 'visible') - Number(y.vis !== 'visible')
+      || ROLE_RANK[x.role] - ROLE_RANK[y.role] || orderOf(x) - orderOf(y));
+    const keep = new Set<Cand>();
+    let sus = 0;
+    for (const c of ranked) {
+      if (keep.size >= MAX_SNIPPETS) break;
+      if (c.vis === 'suspicious') { if (sus >= MAX_SUSPICIOUS) continue; sus += 1; }
+      keep.add(c);
+    }
+    selected = cands.filter((c) => keep.has(c));
+  }
+  const idOf = new Map<Cand, string>();
+  const snippets: Snippet[] = selected.map((c) => {
+    const order = Math.min(orderOf(c), 100000);
+    const evidenceId = `ev_${sha256Hex(`${c.role}\u0000${order}\u0000${c.text}`).slice(0, 20)}`;
+    idOf.set(c, evidenceId);
+    return { evidenceId, role: c.role, text: c.text, visibility: c.vis, order };
+  });
+  const controls: ControlObs[] = [];
+  drafts.forEach((d, i) => {
+    const labelEvidenceId = idOf.get(d.label);
+    if (!labelEvidenceId) { truncated = true; return; }
+    const controlId = `ctl_${sha256Hex(`${d.kind}\u0000${i}\u0000${labelEvidenceId}\u0000${d.group ?? ''}`).slice(0, 24)}`;
+    controls.push({ controlId, kind: d.kind, labelEvidenceId, state: d.state, disabled: d.disabled, group: d.group });
+  });
+
+  // ---- 5. coverage: frames are never traversed --------------------------------------------
+  let crossOriginFrames = 0;
+  for (const f of qsaDoc(doc, 'iframe, frame')) {
+    if (!isRendered(f)) continue;
+    const r = rectOf(f);
+    if (r.width < MIN_FRAME_PX || r.height < MIN_FRAME_PX) continue; // tracking pixels are not a coverage gap
+    const inner = f instanceof HTMLIFrameElement ? iframeContentDocument(f) : null;
+    if (!inner) crossOriginFrames += 1;
+    else if (docBody(inner)?.hasChildNodes()) truncated = true; // same-origin frame content not captured (H scope)
+  }
+
+  // ---- 6. page metadata, sanitised -------------------------------------------------------
+  let sanitizedUrl: string;
+  try {
+    const u = new URL(baseUrl);
+    sanitizedUrl = (u.protocol === 'http:' || u.protocol === 'https:') ? `${u.origin}${red(u.pathname)}` : u.protocol;
+  } catch { sanitizedUrl = ''; }
+  const langRaw = (html ? attr(html, 'lang') : null) ?? '';
+  const language = /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(langRaw) ? langRaw.slice(0, 16) : 'und';
+  const title = red(normalize(docTitle(doc))).slice(0, 200);
+
+  const revision = `sha256:${sha256Hex(canonicalJson({ snippets, controls } as unknown as Json))}`;
+  return { snippets, controls, revision, title, language, sanitizedUrl: sanitizedUrl.slice(0, 300), coverage: { crossOriginFrames, truncated, excludedSensitiveFields }, redactions };
+}

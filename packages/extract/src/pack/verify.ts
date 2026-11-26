@@ -1,0 +1,75 @@
+/**
+ * Whole-pack verification shared by the builder and the importer: every quote is re-located in
+ * the pack's own source documents, every value re-derived, ids recomputed, scope sanity-checked.
+ * A pack is accepted only if EVERY item passes (no partial import).
+ */
+import { normalizeText, type ClauseFact, type Instant, type PolicyPack } from '@sd/domain';
+import { CloudClauseFactSchema, CloudScenarioCandidateSchema, MAX_CLAUSE_FACTS, MAX_SCENARIO_CANDIDATES } from './cloud-output.js';
+import { locateQuote } from './derive.js';
+import { sha256Hex } from './jcs.js';
+import { candidateId, candidateKey, deriveClauseFact, deriveScenarioCandidate, publicEvidenceId } from './validate.js';
+
+export type PackIssue = string; // machine reason, e.g. "clauseFacts[2]:quote_not_found"
+
+export async function verifyPackContent(pack: PolicyPack, now: Instant): Promise<PackIssue[]> {
+  const issues: PackIssue[] = [];
+  const docs = new Map<string, string>(); // evidenceId → text
+  for (const [i, d] of pack.sourceDocs.entries()) {
+    const ev = publicEvidenceId(d.docId);
+    if (!ev) { issues.push(`sourceDocs[${i}]:evidence_id_invalid`); continue; }
+    if (docs.has(ev)) issues.push(`sourceDocs[${i}]:duplicate`);
+    if (`sha256:${await sha256Hex(d.text)}` !== d.textDigest) issues.push(`sourceDocs[${i}]:text_digest_mismatch`);
+    docs.set(ev, d.text);
+  }
+  const locate = (where: string, ref: { evidenceId: string; quote: string; start?: number | undefined; end?: number | undefined }): string | null => {
+    const text = docs.get(ref.evidenceId);
+    if (text === undefined) { issues.push(`${where}:unknown_evidence_id`); return null; }
+    const loc = locateQuote(text, ref.quote);
+    if (!loc.ok) { issues.push(`${where}:${loc.reason}`); return null; }
+    if (ref.quote !== loc.loc.quote || ref.start !== loc.loc.start || ref.end !== loc.loc.end) { issues.push(`${where}:offset_mismatch`); return null; }
+    return loc.loc.quote;
+  };
+
+  if (pack.clauseFacts.length > MAX_CLAUSE_FACTS) issues.push('clauseFacts:over_max_count');
+  const byKey = new Map<string, Set<string>>();
+  for (const [i, f] of pack.clauseFacts.entries()) {
+    const q = locate(`clauseFacts[${i}]`, f.ref);
+    if (q === null) continue;
+    const asCloud = CloudClauseFactSchema.safeParse({ key: f.key, value: f.value, quote: q });
+    if (!asCloud.success) { issues.push(`clauseFacts[${i}]:schema`); continue; }
+    for (const r of deriveClauseFact(asCloud.data.key, asCloud.data.value, q)) issues.push(`clauseFacts[${i}]:${r}`);
+    const s = byKey.get(f.key) ?? new Set<string>();
+    if (s.has(String(f.value))) issues.push(`clauseFacts[${i}]:duplicate`);
+    s.add(String(f.value));
+    byKey.set(f.key, s);
+  }
+  for (const [k, s] of byKey) if (s.size > 1) issues.push(`clauseFacts:${k}:conflicting_values`);
+
+  if (pack.scenarioCandidates.length > MAX_SCENARIO_CANDIDATES) issues.push('scenarioCandidates:over_max_count');
+  const keys = new Set<string>();
+  for (const [i, c] of pack.scenarioCandidates.entries()) {
+    const quotes: string[] = [];
+    for (const [j, r] of c.evidenceRefs.entries()) { const q = locate(`scenarioCandidates[${i}].evidenceRefs[${j}]`, r); if (q !== null) quotes.push(q); }
+    if (quotes.length !== c.evidenceRefs.length) continue;
+    const asCloud = CloudScenarioCandidateSchema.safeParse({ template: c.template, variables: c.variables, evidenceQuotes: quotes, rationale: c.rationale });
+    if (!asCloud.success) { issues.push(`scenarioCandidates[${i}]:schema`); continue; }
+    for (const r of deriveScenarioCandidate(asCloud.data, quotes, pack.clauseFacts as ClauseFact[])) issues.push(`scenarioCandidates[${i}]:${r}`);
+    if (c.id !== candidateId(c)) issues.push(`scenarioCandidates[${i}]:id_mismatch`);
+    const key = candidateKey(c);
+    if (keys.has(key)) issues.push(`scenarioCandidates[${i}]:duplicate`);
+    keys.add(key);
+  }
+
+  // Scope sanity.
+  const s = pack.scope;
+  if (s.language !== 'en') issues.push('scope:unsupported_language');
+  if (s.observedAt > now) issues.push('scope:observed_in_future');
+  if (s.validFrom !== undefined && s.validTo !== undefined && s.validFrom > s.validTo) issues.push('scope:inverted_validity');
+  if (s.validTo !== undefined && s.validTo < now) issues.push('scope:stale');
+  if (s.validFrom !== undefined && s.validFrom > now) issues.push('scope:not_yet_valid');
+  if (pack.createdWith.generatedAt > now) issues.push('createdWith:generated_in_future');
+  const region = pack.clauseFacts.find((f) => f.key === 'scope.region');
+  if (region && s.region !== undefined && s.region !== region.value) issues.push('scope:region_mismatch');
+  for (const a of pack.assumptions) if (normalizeText(a) !== a) issues.push('assumptions:not_normalized');
+  return issues;
+}

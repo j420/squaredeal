@@ -1,1 +1,22 @@
-export {};
+/**
+ * @sd/ui — presentational components and pure view-models for Square Deal. No AI, no network, no
+ * storage, no firebase. Styles live in `src/ui.css` (plain CSS, no runtime injection) and are
+ * included by the host page.
+ */
+export * from './copy.js';
+export * from './format.js';
+export * from './view-model.js';
+export * from './provenance.js';
+export { FormatContext, StatePill, TimeText } from './components/primitives.js';
+export { EvidenceQuote, QuoteList, type EvidenceQuoteProps, type QuoteItem } from './components/EvidenceQuote.js';
+export { CrashTestCard, type CrashTestCardProps } from './components/CrashTestCard.js';
+export { TrueTotal } from './components/TrueTotal.js';
+export { FutureLab, type FutureLabProps } from './components/FutureLab.js';
+export { ExitPlan } from './components/ExitPlan.js';
+export { Clarification, type ClarificationProps } from './components/Clarification.js';
+export { ProvenanceStrip } from './components/ProvenanceStrip.js';
+export { PrivacyMeter } from './components/PrivacyMeter.js';
+export { IntentForm, intentSummary, utcFromLocalInput, type IntentDraft, type IntentFormProps } from './components/IntentForm.js';
+export { BeforeYouPay, type BeforeYouPayProps } from './components/BeforeYouPay.js';
+export { PlainLanguageView, type PlainLanguageViewProps } from './components/PlainLanguageView.js';
+export { DecisionFlow, type CaptureStatus, type DecisionFlowProps } from './components/DecisionFlow.js';

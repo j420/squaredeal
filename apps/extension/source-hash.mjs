@@ -5,7 +5,7 @@ import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const ROOTS = ['apps/extension/src', 'apps/extension/test-pages', 'apps/extension/panel.html', 'apps/extension/manifest.base.json', 'apps/extension/csp.mjs', 'apps/extension/build.mjs', 'packages/domain/src', 'packages/engine/src', 'packages/ai-local/src', 'pnpm-lock.yaml'];
+const ROOTS = ['apps/extension/src', 'apps/extension/test-pages', 'apps/extension/panel.html', 'apps/extension/manifest.base.json', 'apps/extension/csp.mjs', 'apps/extension/build.mjs', 'apps/extension/content.build.mjs', 'packages/domain/src', 'packages/engine/src', 'packages/ai-local/src', 'pnpm-lock.yaml'];
 function files(p) {
   const abs = join(repo, p);
   if (!existsSync(abs)) return [];
