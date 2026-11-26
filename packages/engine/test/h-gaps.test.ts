@@ -212,18 +212,32 @@ describe('exit fee without a minimum term (F03 review defect: unknown is not zer
     expect(frac.coverage.gaps).toContainEqual({ kind: 'missing_field', field: 'option:annual.exitFee' });
   });
 
-  it('observed $50 fee, no term, $10 exit-fee limit → definite VIOLATION; the fee is charged at the effective instant', () => {
-    const d = run(obs({ kind: 'fixed' as const, amount: usd(5000) }, '$50 cancellation fee'), { maxExitFee: usd(1000), maxTotal: usd(10000) });
-    expect(d.state).toBe('VIOLATION_FOUND');
-    const w = d.witnesses.find((x) => x.constraintId === 'max_exit_fee');
-    expect(w?.definite).toBe(true);
-    expect(d.worlds[0]?.exitFee).toEqual({ kind: 'known', amount: usd(5000), at: B_REQUEST, inHorizon: true });
-    expect(d.worlds[0]?.total).toEqual(usd(5000));
-    expect(d.worlds[0]?.cashflows.filter((c) => c.kind === 'fee').map((c) => [c.amount.minor, c.at])).toEqual([['5000', B_REQUEST]]);
-    // The same fee also counts toward max_total ($0 budget): violated, not hidden.
-    expect(run(obs({ kind: 'fixed' as const, amount: usd(5000) }), { maxExitFee: usd(10000) }).worlds[0]?.constraints.max_total.verdict).toBe('VIOL');
-    // An evidenced 0-period minimum term does not waive a fixed fee either.
-    expect(run(obs({ kind: 'fixed' as const, amount: usd(5000) }), { maxExitFee: usd(1000) }, { minimumTermPeriods: obs(0) }).state).toBe('VIOLATION_FOUND');
+  it('observed $50 fee, no term, $10 limit → UNRESOLVED (trigger not evidenced): fee 0..5000, max_exit_fee UNK, total null', () => {
+    const fee = obs({ kind: 'fixed' as const, amount: usd(5000) }, '$50 cancellation fee');
+    const d = run(fee, { maxExitFee: usd(1000), maxTotal: usd(10000) });
+    expect(d.state).toBe('UNRESOLVED');
+    expect(d.witnesses.some((x) => x.definite)).toBe(false);
+    expect(d.coverage.gaps).toContainEqual({ kind: 'missing_field', field: 'option:annual.exitFee' });
+    const w = d.worlds[0];
+    expect(w?.exitFee).toEqual({ kind: 'range', lo: usd(0), hi: usd(5000), at: B_REQUEST, inHorizon: true, dependsOn: ['option:annual.exitFee'] });
+    expect(w?.constraints.max_exit_fee.verdict).toBe('UNK');
+    expect(w?.total).toBeNull();
+    expect(w?.totalUnknowns).toContain('option:annual.exitFee');
+    expect(w?.uncertainCharges.map((c) => [c.id, c.label, c.dependsOn])).toEqual([['exit_fee', 'Exit fee (trigger not evidenced)', ['option:annual.exitFee']]]);
+    // Never charged as a definite flow, and never counted as zero.
+    expect(w?.cashflows.some((c) => c.kind === 'fee')).toBe(false);
+    expect(w?.constraints.max_total.verdict).toBe('UNK');
+    // An evidenced 0-period term behaves the same.
+    expect(run(fee, { maxExitFee: usd(1000) }, { minimumTermPeriods: obs(0) }).state).toBe('UNRESOLVED');
+  });
+
+  it('observed fee ≤ the exit-fee limit, no term: max_exit_fee SAT, yet the total still has the fee gap', () => {
+    const d = run(obs({ kind: 'fixed' as const, amount: usd(500) }, '$5 cancellation fee'), { maxExitFee: usd(1000), maxTotal: usd(10000) });
+    const w = d.worlds[0];
+    expect(w?.constraints.max_exit_fee.verdict).toBe('SAT');
+    expect(w?.total).toBeNull();
+    expect(d.coverage.gaps).toContainEqual({ kind: 'missing_field', field: 'option:annual.exitFee' });
+    expect(d.state).toBe('UNRESOLVED');
   });
 
   it('exit fee evidenced not applicable stays SUPPORTED_IN_MODEL with complete coverage', () => {

@@ -134,8 +134,13 @@ describe('engine properties', () => {
       const o = withOptionFact(withOptionFact(c.offer, 'exitFee', ef), 'minimumTermPeriods', mt);
       const d = verify(o, c.intent, at);
       expect(d.state).not.toBe('SUPPORTED_IN_MODEL');
-      const sel = d.worlds[0]?.plan.optionId;
-      expect(d.coverage.gaps.some((g) => 'field' in g && g.field === `option:${sel}.exitFee` || 'field' in g && g.field === `option:${sel}.recurring`)).toBe(true);
+      const sel = o.options.find((x) => x.id === o.selectedOptionId);
+      if (!sel) throw new Error('no selected option');
+      // The recurring gap is accepted only when recurrence itself is not determinate (then the fee is unknown via it).
+      const recDeterminate = sel.recurring.kind === 'observed' || sel.recurring.kind === 'derived' || sel.recurring.kind === 'not_applicable';
+      const fields = d.coverage.gaps.flatMap((g) => ('field' in g ? [g.field] : []));
+      if (recDeterminate) expect(fields).toContain(`option:${sel.id}.exitFee`);
+      else expect(fields.includes(`option:${sel.id}.exitFee`) || fields.includes(`option:${sel.id}.recurring`)).toBe(true);
     }), runs(1000));
   }, 600_000);
 

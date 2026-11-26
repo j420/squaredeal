@@ -594,8 +594,10 @@ export function simulate(ctx: SimCtx, choices: Readonly<Record<string, string>>,
     if (ef.k === 'unk') { exitFee = { kind: 'unknown', dependsOn: [ef.field] }; return; }
     if (ef.value.kind === 'fixed') {
       const m = minorOf(s.money(ef.value.amount));
-      s.step('exit_fee', `fixed exit fee ${m} (no minimum term)`, ef.refs);
-      applyFee(m, m, ef.value.amount.currency, ef.refs, 'Exit fee', 'Exit fee (rounding not evidenced)');
+      // Without a term the engine has no evidence of what triggers the fee (F10 "missing fee
+      // trigger → unknown"): 0..fee, never a definite charge on an assumed trigger.
+      s.step('exit_fee', `fixed exit fee of up to ${m} (no minimum term; whether this cancellation triggers it is not evidenced)`, ef.refs);
+      applyFee(0n, m, ef.value.amount.currency, ef.refs, 'Exit fee', 'Exit fee (trigger not evidenced)');
       return;
     }
     // A fraction of the remaining term charges has no defined base without a term: unknown.
