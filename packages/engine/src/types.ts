@@ -1,6 +1,6 @@
 /** Engine-level types layered on the domain Decision contract. All JSON-serialisable (no BigInt). */
 import type {
-  Clarification, ConstraintId, Decision, Instant, Intent, Money, Offer, Plan, Verdict, WorldChoices, WorldResult,
+  Clarification, ConstraintId, Decision, EvidenceRef, Instant, Intent, Money, Offer, Plan, Verdict, WorldChoices, WorldResult,
 } from '@sd/domain';
 
 export type Limits = {
@@ -119,6 +119,13 @@ export type UncertaintyGroup = {
   interpretationEvidenced: boolean;
   outcomes: UncertaintyOutcome[];
   range: { min: Money; max: Money } | null;
+  /**
+   * F05 source refs: the evidence refs of the interpretation alternatives this group's cause
+   * selects (deduplicated, sorted by evidence id then quote). Empty when no chosen reading is
+   * evidenced (hypothesis alternatives, the unlisted remainder, engine calendar readings).
+   * Optional so callers constructing groups need not supply it; the engine always sets it.
+   */
+  refs?: EvidenceRef[];
   note: string;
 };
 export type Uncertainty = { groups: UncertaintyGroup[]; overallRange: { min: Money; max: Money } | null; note: string };

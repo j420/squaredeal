@@ -1,7 +1,7 @@
 /** Property invariants (REVIEW §3, task I1–I8). Fixed seeds; synthetic generated offers only. */
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { addDuration, calendarDays, calendarMonths, epochSec, instantFromEpochSec, minorOf, type Cancellation, type Fact, type Intent, type Offer, type OfferAddOn, type OfferOption, type Plan } from '@sd/domain';
+import { addDuration, calendarDays, calendarMonths, epochSec, instantFromEpochSec, minorOf, type Cancellation, type Fact, type Intent, type Offer, type OfferAddOn, type Money, type OfferOption, type Plan } from '@sd/domain';
 import { evaluate, planExits, trueTotal, type EngineDecision } from '../src/index.js';
 import { obs, unk, usd } from './fixtures.js';
 
@@ -246,6 +246,49 @@ describe('engine properties', () => {
       if (t.projectedToHorizon !== null || t.projectedRange !== null) expect(deps).toEqual([]);
       if (d.uncertainty?.overallRange) expect(deps).toEqual([]);
     }), runs(600));
+  }, 600_000);
+
+  it('U1 (F05): group ranges are the min/max of their own world totals; the overall range is a max over groups, never a sum', () => {
+    const key = (c: Readonly<Record<string, string>>) => JSON.stringify(Object.keys(c).sort().map((k) => [k, c[k]]));
+    const minMax = (ts: (Money | null)[]): { min: Money; max: Money } | null => {
+      if (ts.length === 0 || ts.some((t) => t === null)) return null;
+      const ms = ts as Money[];
+      if (new Set(ms.map((t) => t.currency)).size !== 1) return null;
+      const sorted = [...ms].sort((a, b) => (minorOf(a) < minorOf(b) ? -1 : minorOf(a) > minorOf(b) ? 1 : 0));
+      return { min: sorted[0] as Money, max: sorted[sorted.length - 1] as Money };
+    };
+    let ranged = 0;
+    let overall = 0;
+    const check = (d: EngineDecision): void => {
+      const u = d.uncertainty;
+      if (!u) return;
+      for (const g of u.groups) {
+        const ws = d.worlds.filter((w) => w.planId === g.planId && key(w.interpretation) === key(g.cause));
+        expect(g.outcomes.flatMap((o) => o.worldIds).sort()).toEqual(ws.map((w) => w.worldId).sort());
+        expect(Array.isArray(g.refs)).toBe(true);
+        if (g.range === null) continue;
+        ranged++;
+        // A range is shown only for a complete bounded group: no null total, and min/max are its own.
+        expect(minMax(ws.map((w) => w.total))).toEqual(g.range);
+      }
+      if (u.groups.some((g) => g.range === null)) expect(u.overallRange).toBeNull();
+      if (u.overallRange !== null) {
+        overall++;
+        const rs = u.groups.map((g) => g.range as { min: Money; max: Money });
+        const maxOf = rs.reduce((a, r) => (minorOf(r.max) > a ? minorOf(r.max) : a), -1n);
+        const minOf = rs.reduce((a, r) => (a === null || minorOf(r.min) < a ? minorOf(r.min) : a), null as bigint | null);
+        expect(minorOf(u.overallRange.max)).toBe(maxOf);
+        expect(minorOf(u.overallRange.min)).toBe(minOf);
+        // Never a sum of maxima: with ≥2 groups each positive, the sum would exceed the max.
+        if (rs.filter((r) => minorOf(r.max) > 0n).length >= 2) expect(minorOf(u.overallRange.max) < rs.reduce((a, r) => a + minorOf(r.max), 0n)).toBe(true);
+      }
+    };
+    // Evidenced UTC zone so calendar readings do not block every range (FR-2): otherwise the property is vacuous.
+    const utcCase = caseArb.map((c) => ({ ...c, offer: { ...c.offer, scope: scopeOf('UTC') } }));
+    fc.assert(fc.property(utcCase, ({ offer, intent, cancel }) => { check(verify(offer, intent, cancel)); }), runs(800));
+    fc.assert(fc.property(caseArb, ({ offer, intent }) => { check(planExits({ offer, intent, now: NOW, searchOptions: true, clarify: false })); }), runs(150));
+    expect(ranged).toBeGreaterThan(0);
+    expect(overall).toBeGreaterThan(0);
   }, 600_000);
 
   it('Z1: an offer using calendar durations without an evidenced zone is never SUPPORTED (verify and plan query)', () => {
