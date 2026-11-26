@@ -95,7 +95,7 @@ describe('verifyObserved (exact cents)', () => {
     snippets: [STORE[0]!, STORE[1]!, { id: 'due', text: 'Due today' }, { id: 'amt', text: total, role: 'price' }], controls: [{ state }] });
   const res = (after: CaptureResult, over: Partial<Extract<DisarmResult, { status: 'performed' }>> = {}): Extract<DisarmResult, { status: 'performed' }> => ({
     type: 'sd.actionObserved', requestId: 'req_aaaaaaaaaaaa', token: 'a'.repeat(32), op: 'untick', controlId: 'ctl_addon', status: 'performed',
-    observedState: 'unchecked', afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, after, ...over,
+    observedState: 'unchecked', afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, rowPresentationChanged: false, after, ...over,
   });
   it('verified when the page shows exactly the modeled total and the box changed', () => {
     expect(verifyObserved(cand, 'untick', res(afterPage('$0.00')), store())).toMatchObject({ kind: 'verified', observedTotal: { minor: '0' }, afterControlId: 'ctl_addon' });
@@ -147,7 +147,7 @@ describe('re-review R2 (panel side)', () => {
   const base: Sn[] = [STORE[0]!, STORE[1]!, { id: 'due', text: 'Due today' }, { id: 'amt', text: '$0.00', role: 'price' }];
   const res = (after: CaptureResult, over: Partial<Extract<DisarmResult, { status: 'performed' }>> = {}): Extract<DisarmResult, { status: 'performed' }> => ({
     type: 'sd.actionObserved', requestId: 'req_aaaaaaaaaaaa', token: 'a'.repeat(32), op: 'untick', controlId: 'ctl_addon', status: 'performed',
-    observedState: 'unchecked', afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, after, ...over,
+    observedState: 'unchecked', afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, rowPresentationChanged: false, after, ...over,
   });
   it('R2-2 totalsneak: a total line whose words changed (amount masked) is a page change, never Verified', () => {
     const before = store({}, [STORE[0]!, STORE[1]!, { id: 'due', text: 'Due today $4.99' }]);
@@ -185,6 +185,12 @@ describe('re-review R2 (panel side)', () => {
     const v = verifyObserved(cand, 'untick', res(afterC), before);
     expect(v).toMatchObject({ kind: 'mismatch', why: 'page_changed_more', labelChanged: true });
     expect(v.kind === 'mismatch' ? v.unexpected.join(' ') : '').toContain('I agree to share my data with partners');
+  });
+  it('R4-1 rowcssconsent: generated text on the box\'s own row changed → mismatch with labelChanged (no Undo); outside-only changes keep Undo', () => {
+    const own = verifyObserved(cand, 'untick', res(page(base), { outsideAttributesChanged: true, rowPresentationChanged: true }), store());
+    expect(own).toMatchObject({ kind: 'mismatch', why: 'page_changed_more', labelChanged: true, changed: true });
+    const outside = verifyObserved(cand, 'untick', res(page(base), { outsideAttributesChanged: true, rowPresentationChanged: false }), store());
+    expect(outside).toMatchObject({ kind: 'mismatch', why: 'page_changed_more', labelChanged: false, changed: true });
   });
   it('R2-4: visual attribute changes outside the control row → page_changed_more; R2-8: side effects reported before "value unchanged"', () => {
     expect(verifyObserved(cand, 'untick', res(page(base), { outsideAttributesChanged: true }), store())).toMatchObject({ why: 'page_changed_more' });

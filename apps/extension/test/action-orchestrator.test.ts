@@ -15,7 +15,7 @@ const after = (requestId: string): CaptureResult => ({
 });
 const performed = (m: DisarmRequest) => ({
   type: 'sd.actionObserved', requestId: m.requestId, token: m.token, op: m.op, controlId: m.controlId, status: 'performed',
-  observedState: 'unchecked', afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, after: after(m.requestId),
+  observedState: 'unchecked', afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, rowPresentationChanged: false, after: after(m.requestId),
 });
 
 function setup(reply: (m: DisarmRequest) => unknown = performed) {

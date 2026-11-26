@@ -98,6 +98,11 @@ export const DisarmResultSchema = z.discriminatedUnion('status', [
      * mutation are not observed: an accepted limit, covered by "page text Square Deal can read".)
      */
     outsideAttributesChanged: z.boolean(),
+    /**
+     * CSS-generated (::before/::after/::marker) text on the box's OWN row, label or description
+     * changed during the change (R4-1). The panel never offers Undo then.
+     */
+    rowPresentationChanged: z.boolean(),
     /** Fresh read-only capture after the page settled (same contract and limits as sd.capture). */
     after: CaptureResultSchema,
   }),

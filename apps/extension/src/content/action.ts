@@ -97,6 +97,26 @@ function presentationText(el: Element): string {
   return `${String(g.unreadable)}\u0000${g.texts.join('\u0001')}`;
 }
 
+/**
+ * The box's OWN presentation: the control, its label(s), its row and its aria-describedby targets
+ * (each with all descendants). Part of the Undo identity (R4-1) and reported if it changes.
+ */
+function boxElements(doc: Document, el: Element): Element[] {
+  const labelEls: Element[] = el instanceof HTMLInputElement ? Array.from(inputLabels(el) ?? []).flatMap((l) => [l, ...qsaEl(l, '*')]) : [];
+  const container = parentElement(el);
+  const rowEls: Element[] = container ? [container, ...qsaEl(container, '*')] : [el];
+  const descEls: Element[] = [];
+  for (const id of (attr(el, 'aria-describedby') ?? '').split(/\s+/).filter(Boolean)) {
+    const d = byId(doc, id);
+    if (d) descEls.push(d, ...qsaEl(d, '*'));
+  }
+  return [...new Set([el, ...labelEls, ...rowEls, ...descEls])];
+}
+function boxPresentationText(doc: Document, el: Element): string {
+  const g = generatedText(boxElements(doc, el));
+  return `${String(g.unreadable)}\u0000${g.texts.join('\u0001')}`;
+}
+
 /** Non-text visuals that can carry words we cannot read (img/svg/canvas/…, CSS background images). */
 const MEDIA = 'img, svg, canvas, picture, video, object, embed, iframe, input[type="image" i]';
 function hasMedia(els: readonly Element[]): boolean {
@@ -192,7 +212,8 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     const describedTexts = (attr(el, 'aria-describedby') ?? '').split(/\s+/).filter(Boolean)
       .map((id) => { const d = byId(doc, id); return d ? norm(nodeText(d) ?? '') : '\u0000missing'; });
     const allAttributed = snap.snippets.filter((s) => s.controlId === controlId).map((s) => `${s.visibility}:${s.text}`).sort();
-    const contextDigest = sha256Hex(JSON.stringify([me.labelText, describedTexts, allAttributed]));
+    // R4-1: CSS-generated text on the box's own row/label/description is part of what the user saw.
+    const contextDigest = sha256Hex(JSON.stringify([me.labelText, describedTexts, allAttributed, boxPresentationText(doc, el)]));
     // Generated content on the label(s) and their descendants, the control, its container and description.
     const labelEls: Element[] = isInput ? Array.from(inputLabels(el) ?? []).flatMap((l) => [l, ...qsaEl(l, '*')]) : [];
     // The control's row (its parent) and everything inside it, plus every ancestor up to <html>.
@@ -285,6 +306,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     // ---- the single DOM write ------------------------------------------------------------
     const want = TARGET_FOR[req.op] === 'checked';
     const genBefore = presentationText(el);
+    const boxGenBefore = boxPresentationText(doc, el);
     const recording = startRecording(el);
     // eslint-disable-next-line no-restricted-properties -- F32 single audited write: native setter
     Reflect.apply(checkedSetter, el, [want]);
@@ -294,7 +316,8 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     Reflect.apply(eventDispatch, el, [new EventCtor('change', { bubbles: true, cancelable: false })]);
     const attributesChanged = await recording.settled();
     // Generated (::before/::after/::marker) text over the row and its ancestors must be unchanged.
-    const outsideAttributesChanged = attributesChanged || presentationText(el) !== genBefore;
+    const rowPresentationChanged = boxPresentationText(doc, el) !== boxGenBefore;
+    const outsideAttributesChanged = attributesChanged || rowPresentationChanged || presentationText(el) !== genBefore;
 
     // ---- observe (read-only) ---------------------------------------------------------------
     const after = snapshot(doc, opts);
@@ -315,7 +338,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     for (const [x, v] of b) if (a.get(x) !== v) otherControlsChanged = true;
     return {
       type: 'sd.actionObserved', requestId: req.requestId, token: req.token, op: req.op, controlId: req.controlId, status: 'performed',
-      observedState: observed, afterControlId, otherControlsChanged, outsideAttributesChanged, after: toCaptureResult(after, req.requestId, instantNow()),
+      observedState: observed, afterControlId, otherControlsChanged, outsideAttributesChanged, rowPresentationChanged, after: toCaptureResult(after, req.requestId, instantNow()),
     };
   }
 

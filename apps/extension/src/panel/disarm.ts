@@ -200,7 +200,8 @@ export function verifyObserved(c: DisarmCandidate, op: DisarmOp, r: Extract<Disa
   const ctxOf = (x: CaptureResult, id: string | null): string =>
     JSON.stringify(id ? x.snippets.filter((s) => s.controlId === id).map((s) => `${s.visibility}:${s.text}`).sort() : []);
   const contextChanged = ctxOf(before, c.controlId) !== ctxOf(r.after, r.afterControlId);
-  const labelChanged = (afterLabel !== null && afterLabel !== beforeLabel) || contextChanged;
+  // R4-1: styling text on the box's own row/label/description counts as part of its wording.
+  const labelChanged = (afterLabel !== null && afterLabel !== beforeLabel) || contextChanged || r.rowPresentationChanged;
   const mismatch = (why: MismatchWhy, unexpected: string[] = []): Verification => ({
     kind: 'mismatch', observedTotal: observed, why, changed, afterControlId: r.afterControlId, after: r.after,
     unexpected: unexpected.slice(0, 3).map((t) => t.slice(0, 120)), labelChanged: labelChanged || (afterLabel === null && changed),

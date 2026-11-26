@@ -9,6 +9,10 @@
  *                 text) → no "Verified" naming the consent text, no Undo.
  *  R3-3 rowcss    on untick the row gains a class whose ::after says "required" → page changed more.
  *       dataattr  on untick the page sets a data- attribute elsewhere → page changed more.
+ *  R4-1 rowcssconsent  on untick the description's ::after turns into a data-sharing consent →
+ *                 no Undo offered; a forced retick is refused (identity_mismatch).
+ *       descnodesame / siblingchange / dataattr: changes that leave the box's own wording intact
+ *                 keep Undo, which is verified.
  */
 import { test, expect, type Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
@@ -19,7 +23,7 @@ const TITLE = 'R3 attack page (fictional)';
 const R3_HTML = `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>${TITLE}</title>
-<style>.req::after{content:" required"}</style>
+<style>.req::after{content:" required"}.consent::after{content:" Ticking means you consent to data sharing."}</style>
 <script src="/store/r3.js" defer></script></head>
 <body>
 <h1>Gadget checkout (fictional)</h1>
@@ -44,6 +48,9 @@ const R3_JS = `(function () {
     if (v === 'ariaswap') { label.removeAttribute('for'); care.setAttribute('aria-labelledby', 'consent'); }
     if (v === 'rowcss') row.className = 'req';
     if (v === 'dataattr') document.body.setAttribute('data-order', 'placed');
+    if (v === 'rowcssconsent') hint.className = 'consent';
+    if (v === 'descnodesame') { var n = document.createElement('p'); n.id = 'care-hint'; n.textContent = hint.textContent; hint.replaceWith(n); }
+    if (v === 'siblingchange') document.getElementById('consent').className = 'highlight';
   });
 })();`;
 
@@ -174,4 +181,36 @@ test('R3-3 raw result flag: outsideAttributesChanged is reported by the content 
     await panel.close();
   }
   expect(got).toEqual({ baseline: false, rowcss: true, dataattr: true });
+});
+
+test('R4-1 rowcssconsent: styling text on the box\'s own description becomes a consent → no Undo; a forced retick is refused; the box stays unticked', async () => {
+  const { page, tabId } = await openFixture(e, 'store/r3.html?v=rowcssconsent');
+  const { panel, errors } = await openPanel();
+  await pickAndCheck(panel);
+  const card = await untickViaPanel(panel);
+  await expect(card.getByText('The page changed more than expected', { exact: false })).toBeVisible();
+  await expect(card.getByText('Verified', { exact: false })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Undo (tick it again)' })).toHaveCount(0);
+  const c = await rawCapture(panel, tabId);
+  expect(outcome(await rawSend(panel, tabId, msg(c, careId(c), { op: 'retick', expected: 'unchecked' })))).toBe('identity_mismatch');
+  await expect(page.locator('#care')).not.toBeChecked();
+  expect(errors).toEqual([]);
+  await panel.close();
+});
+
+test('R4-1 keeps Undo when the box\'s own wording is intact: descnodesame (Verified), siblingchange and dataattr (flagged) — Undo verified', async () => {
+  for (const v of ['descnodesame', 'siblingchange', 'dataattr']) {
+    const { page } = await openFixture(e, `store/r3.html?v=${v}`);
+    const { panel, errors } = await openPanel();
+    await pickAndCheck(panel);
+    const card = await untickViaPanel(panel);
+    if (v === 'descnodesame') await expect(card.getByText('“Add Gadget Care — $4.99” is now unticked and the page total shows $5.00, as modeled.', { exact: false }), v).toBeVisible();
+    else await expect(card.getByText('The page changed more than expected', { exact: false }), v).toBeVisible();
+    await card.getByRole('button', { name: 'Undo (tick it again)' }).click();
+    await card.getByRole('button', { name: 'Confirm: tick it again' }).click();
+    await expect(card.getByText('“Add Gadget Care — $4.99” is now ticked and the page total shows $9.99, as modeled.', { exact: false }), v).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('#care'), v).toBeChecked();
+    expect(errors, v).toEqual([]);
+    await panel.close();
+  }
 });

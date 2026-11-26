@@ -46,7 +46,7 @@ async function render(capture: CaptureResult, reply: (m: DisarmRequest) => unkno
 const click = async (b: HTMLButtonElement | undefined) => { expect(b).toBeDefined(); await act(async () => { b!.click(); await new Promise((r) => setTimeout(r, 0)); }); };
 const performed = (m: DisarmRequest, after: CaptureResult, observedState = 'unchecked') => ({
   type: 'sd.actionObserved', requestId: m.requestId, token: m.token, op: m.op, controlId: m.controlId, status: 'performed',
-  observedState, afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, after: { ...after, requestId: m.requestId },
+  observedState, afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, rowPresentationChanged: false, after: { ...after, requestId: m.requestId },
 });
 
 describe('DisarmCard', () => {
