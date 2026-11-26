@@ -1,0 +1,16 @@
+# records-restart.spec.ts — real Chromium run, 2026-11-26T14:41:02Z
+# Playwright 1.63.0, Chromium (Chrome for Testing) 158.0.8127.36, headless, channel 'chromium', Linux container; synthetic data only
+# test build with records-harness wired locally (build.mjs change NOT committed; lead wires it)
+
+Running 1 test using 1 worker
+
+[records] save {"phase":"save","persistence":"encrypted","appended":["appended","appended"],"simulatedEventIntoRealStore":"simulated_rejected","receiptDigest":"3bed7c02aaeff45a079ef395235328cfb149781887bfb18d9032e8b34146ccaf","key":{"type":"secret","extractable":false,"algorithm":"AES-GCM","length":256,"usages":["decrypt","encrypt"]}}
+[records] verify-after-restart {"phase":"verify","decryptOk":true,"receiptDigest":"3bed7c02aaeff45a079ef395235328cfb149781887bfb18d9032e8b34146ccaf","receiptMatchesExpected":true,"eventsMatch":true,"flags":["ACTIVE_OBSERVED","RENEWAL_OBSERVED"]}
+[records] scan {"phase":"scan","sensitivityHits":["heads.ct"],"values":30,"canaryHits":[],"hits":[]}
+[records] tamper {"phase":"tamper","baseline":"accepted","modifiedCiphertext":"decrypt_failed","wrongKey":"decrypt_failed","rightKeyDirect":"accepted","aadSwap":"decrypt_failed","truncatedChain":"integrity","restored":"accepted"}
+[records] cleanup {"phase":"cleanup","privateDbPresent":false}
+[records] verify-after-erase {"phase":"verify","decryptOk":false,"error":"not_found"}
+[records] browser 158.0.8127.36 page errors: 0
+  ✓  1 [records-browser] › packages/records/test/browser/records-restart.spec.ts:41:1 › records survive a real browser restart; tampering, wrong key, AAD swap and truncation are rejected (1.6s)
+
+  1 passed (2.2s)

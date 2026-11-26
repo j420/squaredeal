@@ -18,7 +18,7 @@ Fake IndexedDB (`fake-indexeddb`) is used in unit tests only and is labelled as 
 | `packages/records/src/util.ts`, `index.ts` | canonical JSON, SHA-256, random ids; public exports. |
 | `packages/records/test/*.test.ts`, `status.prop.ts`, `fixtures.ts` | 67 unit + 2 property tests. Fixtures run the **real engine** (`evaluate`) to produce saved decisions; no hand-written worlds. |
 | `packages/records/test/browser/records-restart.spec.ts` | Playwright real-browser restart/tamper proof. |
-| `packages/records/test/browser/proof/2026-11-26-records-restart.log` | Captured output of that run. |
+| `packages/records/test/browser/proof/2026-11-26-records-restart.txt` | Captured output of that run. |
 | `apps/extension/test-pages/records-harness.{html,ts}` | TEST-build-only harness page driven by the spec. |
 
 ## 2. Lead wiring (not done by this lane — files are lead-owned)
