@@ -184,7 +184,7 @@ export function ReceiptPanel({ records, receiptId, clock, recheck }: {
     setDrift({ kind: 'busy' });
     void recheck().then((r) => {
       if (!r.ok) { setDrift({ kind: 'failed', message: r.message }); return; }
-      setDrift({ kind: 'done', view: driftView({ receipt, offer: r.offer, claims: r.claims, merchantKey: r.merchantKey, checkedAt: r.checkedAt, demoStore: r.demoStore }) });
+      setDrift({ kind: 'done', view: driftView({ receipt, capture: r.capture, offer: r.offer, claims: r.claims, merchantKey: r.merchantKey, checkedAt: r.checkedAt, demoStore: r.demoStore }) });
     }, () => setDrift({ kind: 'failed', message: 'the page could not be read' }));
   };
 

@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { CaptureResultSchema, type CaptureResult, type Intent, type SelectionResult } from '@sd/domain';
-import { PanelController, type PanelState, type SelectionPort } from '../src/panel/controller.js';
+import { HUNT_FAILED_COPY, PanelController, type PanelState, type SelectionPort } from '../src/panel/controller.js';
 import { extractPort, merchantKeyFor } from '../src/panel/adapters.js';
 import { selection } from './hunt-fixtures.js';
 
@@ -53,8 +53,14 @@ function setup(pages: CaptureResult[] = [page()]) {
 type Ready = Extract<PanelState, { phase: 'ready' | 'stale' }>;
 const ready = (c: PanelController): Ready => { const s = c.state; if (s.phase !== 'ready' && s.phase !== 'stale') throw new Error(s.phase); return s; };
 const fact = (s: Ready, k: 'effectiveOn') => s.offer.cancellation[k];
+/** "Use selected text" then "Use this text" (the confirm step, review #5). */
+async function use(c: PanelController): Promise<void> {
+  await c.previewSelection();
+  const s = c.state;
+  if ((s.phase === 'ready' || s.phase === 'stale') && s.hunt.pending) await c.applySelection();
+}
 
-describe('PanelController.useSelection (F08)', () => {
+describe('PanelController.previewSelection/applySelection (F08)', () => {
   it('an applicable help-page sentence answers the open effective-time question; decision recomputed; provenance = policy page', async () => {
     const { c, reads } = setup();
     await c.check();
@@ -63,7 +69,7 @@ describe('PanelController.useSelection (F08)', () => {
     expect(fact(before, 'effectiveOn').kind).toBe('unknown');
     expect(before.verify?.nextQuestion?.field).toBe('cancellation.effectiveOn');
     reads.push(help('Cancellation takes effect at the time we receive your request.'));
-    await c.useSelection();
+    await use(c);
     const after = ready(c);
     expect(after.hunt.last).toMatchObject({ kind: 'used', sourceKind: 'policy', field: 'cancellation.effectiveOn', effect: 'answered', conflicts: [] });
     expect(fact(after, 'effectiveOn')).toMatchObject({ kind: 'observed', value: 'request' });
@@ -84,7 +90,7 @@ describe('PanelController.useSelection (F08)', () => {
     await c.check();
     expect(fact(ready(c), 'effectiveOn')).toMatchObject({ kind: 'observed', value: 'completion' });
     reads.push(help('Cancellation takes effect at the time we receive your request.'));
-    await c.useSelection();
+    await use(c);
     const s = ready(c);
     const f = fact(s, 'effectiveOn');
     expect(f.kind).toBe('conflict');
@@ -98,13 +104,13 @@ describe('PanelController.useSelection (F08)', () => {
     c.setCancelAt('2026-12-01T10:00:00Z');
     const before = ready(c);
     reads.push(help('Yes. On the Monthly plan for UK customers, cancellation takes effect immediately.', { heading: 'FAQ' }));
-    await c.useSelection();
+    await use(c);
     const after = ready(c);
     expect(after.hunt.last?.kind).toBe('not_used');
     if (after.hunt.last?.kind === 'not_used') {
       expect(after.hunt.last.reasons).toEqual([
-        'It is about the Monthly plan, but the checkout you checked is for Annual membership.',
-        'It is for customers in the United Kingdom; the checkout doesn’t say it is for that region.',
+        'It is about “Monthly plan”, but the checkout you checked is for Annual membership.',
+        'It is limited to a place or group of customers (“UK”); the checkout doesn’t say it is for them.',
       ]);
     }
     expect(after.offer).toBe(before.offer);
@@ -116,9 +122,9 @@ describe('PanelController.useSelection (F08)', () => {
     const { c, reads } = setup();
     await c.check();
     const before = ready(c);
-    for (const status of ['no_selection', 'too_long', 'not_visible', 'not_page_text'] as const) {
+    for (const status of ['no_selection', 'too_long', 'not_visible', 'not_page_text', 'embedded'] as const) {
       reads.push({ ...help('x'), status, selection: null } as SelectionResult);
-      await c.useSelection();
+      await use(c);
       expect(ready(c).hunt.last).toEqual({ kind: 'no_text', status });
       expect(ready(c).offer).toBe(before.offer);
     }
@@ -129,7 +135,7 @@ describe('PanelController.useSelection (F08)', () => {
     await c.check();
     const before = ready(c);
     reads.push(help('We value every member of our fictional community.'));
-    await c.useSelection();
+    await use(c);
     expect(ready(c).hunt.last).toEqual({ kind: 'no_term', quote: 'We value every member of our fictional community.' });
     expect(ready(c).offer).toBe(before.offer);
   });
@@ -140,38 +146,90 @@ describe('PanelController.useSelection (F08)', () => {
     fireRevision(REV2);
     expect(c.state.phase).toBe('stale');
     reads.push(help('Cancellation takes effect at the time we receive your request.'));
-    await c.useSelection();
+    await use(c);
     const s = ready(c);
     expect(s.phase).toBe('stale');
     expect(s.hunt.last).toMatchObject({ kind: 'failed' });
   });
 
-  it('same page whose revision changed (e.g. an on-page terms section was opened) → the checkout is re-read first, then combined', async () => {
-    const opened = page([...PAGE, { id: 'terms_sec', role: 'terms', text: 'Cancellation takes effect at the time we receive your request.' }], REV2);
-    const { c, reads, capture, fireRevision } = setup([page(), opened]);
+  it('review #2: the same address with a different revision (route/hash change, opened section) is refused, never re-read into a fresh result', async () => {
+    const { c, reads, capture, fireRevision } = setup([page(), page(PAGE, REV2)]);
     await c.check();
     fireRevision(REV2);
-    reads.push(selection('Cancellation takes effect at the time we receive your request.', { url: URL1 }));
-    await c.useSelection();
-    expect(capture).toHaveBeenCalledTimes(2);
+    reads.push(selection('Cancellation takes effect at the time we receive your request.', { url: URL1, revision: REV2 }));
+    await use(c);
+    expect(capture).toHaveBeenCalledTimes(1);
     const s = ready(c);
-    expect(s.phase).toBe('ready');
-    expect(s.hunt.checkout.revision).toBe(REV2);
+    expect(s.phase).toBe('stale');
+    expect(s.hunt.last).toEqual({ kind: 'failed', message: HUNT_FAILED_COPY.checkout_changed });
+    expect(HUNT_FAILED_COPY.checkout_changed).toContain('Check this page');
+    // Even while the result is still "ready" (no change notice yet), a different revision is refused.
+    const t = setup();
+    await t.c.check();
+    t.reads.push(selection('Cancellation takes effect at the time we receive your request.', { url: URL1, revision: REV2 }));
+    await use(t.c);
+    expect(ready(t.c).hunt.last).toEqual({ kind: 'failed', message: HUNT_FAILED_COPY.checkout_changed });
+  });
+
+  it('same page, same revision → combined as checkout text', async () => {
+    const { c, reads, capture } = setup();
+    await c.check();
+    reads.push(selection('Cancellation takes effect at the time we receive your request.', { url: URL1, revision: REV1 }));
+    await use(c);
+    expect(capture).toHaveBeenCalledTimes(1);
+    const s = ready(c);
     expect(s.hunt.last).toMatchObject({ kind: 'used', sourceKind: 'checkout' });
     expect(s.evidence.find((e) => e.id === 'ev_sel_0001')).toMatchObject({ sourceKind: 'checkout', captureMethod: 'selection' });
+  });
+
+  it('review #5: the text is shown first; Cancel applies nothing; Use applies exactly the text shown', async () => {
+    const { c, reads } = setup();
+    await c.check();
+    const before = ready(c);
+    reads.push(help('Cancellation takes effect at the time we receive your request.'));
+    await c.previewSelection();
+    expect(ready(c).hunt.pending?.selection.text).toBe('Cancellation takes effect at the time we receive your request.');
+    expect(ready(c).offer).toBe(before.offer);
+    c.cancelSelection();
+    expect(ready(c).hunt).toMatchObject({ pending: null, last: { kind: 'cancelled' } });
+    expect(ready(c).offer).toBe(before.offer);
+  });
+
+  it('review #4: a selection that disagrees with an earlier note of yours becomes a conflict, never a silent replacement', async () => {
+    const { c, reads } = setup();
+    await c.check();
+    c.setCancelAt('2026-12-01T10:00:00Z');
+    expect(await c.answer('cancellation.effectiveOn', 'completion', 'when processing is complete')).toBe(true);
+    expect(fact(ready(c), 'effectiveOn')).toMatchObject({ kind: 'observed', value: 'completion' });
+    reads.push(help('Cancellation takes effect at the time we receive your request.'));
+    await use(c);
+    const s = ready(c);
+    const f = fact(s, 'effectiveOn');
+    expect(f.kind).toBe('conflict');
+    if (f.kind === 'conflict') expect(f.refs.map((r) => r.evidenceId).sort()).toEqual(['ev_sel_0001', 'ev_user_1']);
+    expect(s.hunt.last).toMatchObject({ kind: 'used', noteConflicts: ['cancellation.effectiveOn'] });
+    expect(s.evidence.some((e) => e.sourceKind === 'user_report')).toBe(true);
+    // An agreeing note is kept as an extra citation, with no conflict.
+    const t = setup();
+    await t.c.check();
+    await t.c.answer('cancellation.effectiveOn', 'request', 'when you submit the request');
+    t.reads.push(help('Cancellation takes effect at the time we receive your request.'));
+    await use(t.c);
+    expect(fact(ready(t.c), 'effectiveOn')).toMatchObject({ kind: 'observed', value: 'request' });
+    expect(ready(t.c).hunt.last).toMatchObject({ kind: 'used', noteConflicts: [] });
   });
 
   it('a new check clears applied selections; a page change during a hunt discards it', async () => {
     const { c, reads, read, fireRevision } = setup([page(), page()]);
     await c.check();
     reads.push(help('Cancellation takes effect at the time we receive your request.'));
-    await c.useSelection();
+    await use(c);
     expect(ready(c).hunt.applied.length).toBe(1);
     await c.check();
     expect(ready(c).hunt.applied).toEqual([]);
     expect(fact(ready(c), 'effectiveOn').kind).toBe('unknown');
     read.mockImplementationOnce(async () => { fireRevision(REV2); return help('Cancellation takes effect at the time we receive your request.'); });
-    await c.useSelection();
+    await use(c);
     expect(c.state.phase).toBe('stale');
     expect(fact(ready(c), 'effectiveOn').kind).toBe('unknown');
   });
@@ -179,7 +237,7 @@ describe('PanelController.useSelection (F08)', () => {
   it('selection port errors are reported as typed copy, never thrown', async () => {
     const { c } = setup();
     await c.check();
-    await c.useSelection(); // nothing queued → the fake port throws
+    await use(c); // nothing queued → the fake port throws
     expect(ready(c).hunt.last).toEqual({ kind: 'failed', message: 'no selection queued' });
     expect(ready(c).hunt.busy).toBe(false);
   });

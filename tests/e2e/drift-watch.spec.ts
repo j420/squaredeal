@@ -79,9 +79,12 @@ test('saved record → store price edit → re-check: price change detected, bot
   const rec = panel.getByRole('region', { name: 'Your record' });
   await expect(rec.getByText('Repeating charge: $119.88 every year')).toBeVisible();
 
-  // Re-check before any change: same plan price → no change found.
+  // Re-check before any change: the renewal price equals the saved one. The saved terms evidence a
+  // $0.00 first payment (free trial), so $119.88/year at the renewal is the change the saved terms
+  // themselves disclosed: consistent, never "price change detected".
   await rec.getByRole('button', { name: 'Check this page again for changes' }).click();
-  await expect(rec.getByText('No change found: the plan price on the page matches the terms you saved.')).toBeVisible({ timeout: 15_000 });
+  await expect(rec.getByText('Consistent with your saved terms: the price differs from your first payment, but the saved terms disclosed this scheduled change.')).toBeVisible({ timeout: 15_000 });
+  await expect(rec.getByText('Price change detected', { exact: false })).toHaveCount(0);
 
   // The merchant page changes its plan price.
   expect(await raisePrice(page)).toBeGreaterThan(0);

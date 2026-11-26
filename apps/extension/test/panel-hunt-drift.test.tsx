@@ -86,6 +86,11 @@ async function check(el: HTMLElement, c: PanelController): Promise<void> {
   await vi.waitFor(async () => { await flush(); expect(c.state.phase).toBe('ready'); }, WAIT);
   await flush();
 }
+/** The confirm step shows exactly the text that will be used; then "Use this text". */
+async function confirm(el: Element, quote: string): Promise<void> {
+  await vi.waitFor(async () => { await flush(); expect(hunt(el).querySelector('.sd-hunt__confirm q')?.textContent).toBe(quote); }, WAIT);
+  await click(button(hunt(el), 'Use this text'));
+}
 const hunt = (el: Element): Element => {
   const s = [...el.querySelectorAll('section')].find((x) => x.querySelector('h2')?.textContent === 'Find it in the merchant’s terms');
   if (!s) throw new Error('no hunter card');
@@ -107,13 +112,22 @@ describe('Evidence Hunter card (F08)', { timeout: 30_000 }, () => {
 
     reads.push(selection('On the Family plan in Canada, cancellation takes effect immediately.', { url: 'https://store.example.test/help/cancel' }));
     await click(button(hunt(el), 'Use selected text'));
+    await confirm(el, 'On the Family plan in Canada, cancellation takes effect immediately.');
     await vi.waitFor(async () => { await flush(); expect(text(hunt(el))).toContain('Not used:'); }, WAIT);
-    expect(text(hunt(el))).toContain('It is about the Family plan, but the checkout you checked is for Annual membership.');
+    expect(text(hunt(el))).toContain('It is about “Family plan”, but the checkout you checked is for Annual membership.');
+    expect(text(hunt(el))).toContain('“Canada”');
     expect(text(hunt(el))).toContain('The result is unchanged.');
 
     reads.push(selection('Cancellation takes effect at the time we receive your request.', { url: 'https://store.example.test/help/cancel' }));
     await click(button(hunt(el), 'Use selected text'));
-    await vi.waitFor(async () => { await flush(); expect(text(hunt(el))).toContain('Used the text you selected (policy page)'); }, WAIT);
+    // Review #5: shown first; Cancel applies nothing.
+    await vi.waitFor(async () => { await flush(); expect(text(hunt(el))).toContain('Use this text?'); }, WAIT);
+    await click(button(hunt(el), 'Cancel'));
+    await vi.waitFor(async () => { await flush(); expect(text(hunt(el))).toContain('Nothing was used.'); }, WAIT);
+    reads.push(selection('Cancellation takes effect at the time we receive your request.', { url: 'https://store.example.test/help/cancel' }));
+    await click(button(hunt(el), 'Use selected text'));
+    await confirm(el, 'Cancellation takes effect at the time we receive your request.');
+    await vi.waitFor(async () => { await flush(); expect(text(hunt(el))).toContain('Used the text shown (from another page on this site)'); }, WAIT);
     // The quote is rendered as text, never markup.
     expect(hunt(el).querySelector('q')?.textContent).toBe('Cancellation takes effect at the time we receive your request.');
   });

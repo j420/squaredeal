@@ -5,7 +5,8 @@
 import { describe, expect, it } from 'vitest';
 import { calendarMonths, money, type Offer, type OfferOption } from '@sd/domain';
 import type { ClaimSet } from '@sd/extract';
-import { driftView, savedRenewalAt, usdFromAmountText } from '../src/panel/drift.js';
+import { CaptureResultSchema, type CaptureResult } from '@sd/domain';
+import { amountMentions, driftView, savedRenewalAt, usdFromAmountText } from '../src/panel/drift.js';
 import { PURCHASE, introOption, offerOf, receiptFor } from '../../../packages/records/test/fixtures.js';
 
 const receipt = receiptFor('intro'); // Fictional Streams: $9.99 now + 2×$9.99 monthly, then $14.99/month from +3 months
@@ -28,7 +29,7 @@ function claimsWith(amounts: string[], periods: ('month' | 'year' | 'one_time')[
   };
 }
 const input = (o: Partial<Parameters<typeof driftView>[0]> = {}) => ({
-  receipt, offer: pageNow(), claims: null, merchantKey: 'fictional-streams', checkedAt: CHECKED, demoStore: false, ...o,
+  receipt, capture: null, offer: pageNow(), claims: null, merchantKey: 'fictional-streams', checkedAt: CHECKED, demoStore: false, ...o,
 });
 
 describe('driftView (F16/F34 narrow)', () => {
@@ -90,5 +91,31 @@ describe('driftView (F16/F34 narrow)', () => {
     expect(usdFromAmountText('1,000.00')).toBeNull();
     expect(PURCHASE).toBe('2026-11-26T10:00:00Z');
     expect(calendarMonths(1)).toEqual({ unit: 'calendar_month', n: 1 });
+  });
+
+  // Review #3: every amount the re-captured page states for the plan is checked, not only the extracted price.
+  const cap = (texts: { text: string; controlId?: string }[], controls: CaptureResult['controls'] = []): CaptureResult => CaptureResultSchema.parse({
+    type: 'sd.captureResult', requestId: 'req_test0001', sanitizedUrl: 'https://fictional-streams/checkout', revision: `sha256:${'9'.repeat(64)}`,
+    capturedAt: CHECKED, language: 'en', title: 'x', controls, coverage: { crossOriginFrames: 0, truncated: false, excludedSensitiveFields: 0 },
+    snippets: [{ evidenceId: 'ev_label', role: 'control_label', text: 'Plus monthly', visibility: 'visible', order: 0, ...(controls.length ? { controlId: 'ctl_plus' } : {}) },
+      ...texts.map((t, i) => ({ evidenceId: `ev_t${i}`, role: 'terms', text: t.text, visibility: 'visible', order: i + 1, ...(t.controlId ? { controlId: t.controlId } : {}) }))],
+  });
+  it('a raised renewal amount only in a terms paragraph naming the plan → price change detected (never consistent)', () => {
+    const c = cap([{ text: 'Unless you cancel, your Plus monthly plan renews: you will be charged $17.99 every month after the intro.' }]);
+    const v = driftView(input({ capture: c }));
+    expect(v.verdict).toBe('price_change_detected');
+    expect(v.now).toEqual([{ words: '$17.99', quote: 'Unless you cancel, your Plus monthly plan renews: you will be charged $17.99 every month after the intro.' }]);
+  });
+  it('an unknown amount not tied to any plan → unresolved; a foreign-currency amount → unresolved; saved amounts are fine', () => {
+    const two = { ...pageNow(), options: [pageNow().options[0] as OfferOption, { ...(pageNow().options[0] as OfferOption), id: 'family', label: 'Family monthly' }] };
+    expect(driftView(input({ offer: two, capture: cap([{ text: 'Renews at $21.00 per month.' }]) })).details).toContain('Reason: the page states an amount that Square Deal can’t tie to a plan or to the saved terms.');
+    expect(driftView(input({ capture: cap([{ text: 'Plus monthly: CA$19.99 per month.' }]) })).verdict).toBe('unresolved');
+    expect(driftView(input({ capture: cap([{ text: 'Plus monthly: $9.99 now, then $14.99 per month.' }]) })).verdict).toBe('disclosed_scheduled_change');
+  });
+  it('another plan\'s card and another plan named in the clause are ignored; the nearest plan before the amount owns it', () => {
+    const two = { ...pageNow(), options: [pageNow().options[0] as OfferOption, { ...(pageNow().options[0] as OfferOption), id: 'family', label: 'Family monthly' }] };
+    const c = cap([{ text: '$29.99 per month', controlId: 'ctl_family' }, { text: 'Family monthly is $29.99 per month; Plus monthly stays $14.99 per month.' }]);
+    expect(amountMentions(c, two, 'plus_monthly').map((m) => ('amount' in m ? [m.amount.minor, m.attribution] : m.foreign))).toEqual([['1499', 'this_plan']]);
+    expect(driftView(input({ offer: two, capture: c })).verdict).toBe('disclosed_scheduled_change');
   });
 });

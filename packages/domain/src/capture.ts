@@ -82,6 +82,7 @@ export type RevisionChanged = z.infer<typeof RevisionChangedSchema>;
 
 export const MAX_SELECTION_CHARS = MAX_SNIPPET_CHARS;
 export const MAX_SELECTION_HEADING_CHARS = 200;
+export const MAX_SELECTION_CONTEXT_CHARS = 400;
 
 /**
  * Panel → content: read the user's CURRENT text selection in the top frame (`want: 'selection'`),
@@ -100,10 +101,11 @@ export type SelectionRequest = z.infer<typeof SelectionRequestSchema>;
  *  no_selection   nothing (or only whitespace) is selected in the top document
  *  too_long       the selection exceeds MAX_SELECTION_CHARS after normalisation (never truncated)
  *  not_visible    part of the selection is not positively visible (ADR-006 verdict) or not rendered
- *  not_page_text  the selection touches form fields, editable text or excluded demo controls
+ *  not_page_text  the selection touches form fields, editable text (or a designMode page) or excluded demo controls
+ *  embedded       the selection is inside an embedded component (shadow DOM) Square Deal does not read
  *  context_only   `want: 'page_context'` — no selection was read
  */
-export const SelectionStatusSchema = z.enum(['ok', 'no_selection', 'too_long', 'not_visible', 'not_page_text', 'context_only']);
+export const SelectionStatusSchema = z.enum(['ok', 'no_selection', 'too_long', 'not_visible', 'not_page_text', 'embedded', 'context_only']);
 export type SelectionStatus = z.infer<typeof SelectionStatusSchema>;
 
 export const SelectedTextSchema = z.strictObject({
@@ -112,6 +114,8 @@ export const SelectedTextSchema = z.strictObject({
   text: z.string().min(1).max(MAX_SELECTION_CHARS),
   /** Nearest visible heading before the selection (redacted), used only to judge scope. */
   heading: z.string().min(1).max(MAX_SELECTION_HEADING_CHARS).nullable(),
+  /** Visible text just before the selection, back to that heading (redacted, ≤400), used only to judge scope. */
+  context: z.string().min(1).max(MAX_SELECTION_CONTEXT_CHARS).nullable(),
   /** Only positively visible selections are ever returned. */
   visibility: z.literal('visible'),
   redactions: z.number().int().min(0),

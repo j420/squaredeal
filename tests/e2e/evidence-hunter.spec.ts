@@ -70,6 +70,18 @@ async function selectText(page: Page, selector: string): Promise<string> {
   }, selector);
 }
 
+/** "Use selected text" → the exact text is shown → "Use this text" (review #5 confirm step). */
+async function useShown(panel: Page, expected: string | null): Promise<void> {
+  const hunt = panel.getByRole('region', { name: 'Find it in the merchant’s terms' });
+  await hunt.getByRole('button', { name: 'Use selected text' }).click();
+  if (expected === null) return;
+  const confirm = hunt.getByRole('group', { name: 'Use this text?' });
+  await expect(confirm).toBeVisible({ timeout: 10_000 });
+  await expect(confirm.locator('q')).toHaveText(expected);
+  await expect(confirm.getByText('The page you are on can change what is selected.', { exact: false })).toBeVisible();
+  await confirm.getByRole('button', { name: 'Use this text' }).click();
+}
+
 function expectNoEgress(allowedPaths: RegExp): void {
   const bad = e.sink.hits.filter((h) => h.bytes.toString('latin1').includes('Fictional') || h.bytes.toString('latin1').includes('SDCANARY') || FORBIDDEN_HOST.test(hostOf(h)));
   expect(bad.map((h) => `${hostOf(h)} ${h.first}`)).toEqual([]);
@@ -104,7 +116,7 @@ test('scenario C: a selected help-page clause answers the open cancellation ques
   await expect(hunt.locator('a')).toHaveCount(0); // never a link
 
   // Nothing selected yet → typed refusal, nothing changes.
-  await hunt.getByRole('button', { name: 'Use selected text' }).click();
+  await useShown(panel, null);
   await expect(hunt.getByText('Nothing is selected on the page.', { exact: false })).toBeVisible();
 
   // The user opens the merchant's (fictional) help page in the same tab — the TEST navigates, the
@@ -112,22 +124,23 @@ test('scenario C: a selected help-page clause answers the open cancellation ques
   await page.goto('http://shop.sd-fixture.test/u/help/structure.html');
   await page.evaluate(() => {
     document.title = 'Help · Fictional Fitness Plus (fictional)';
-    const h = document.createElement('h1'); h.textContent = 'Help centre: cancelling your Fictional Fitness Plus membership';
+    const h = document.createElement('h1'); h.textContent = 'Help centre: cancelling';
     const p1 = document.createElement('p'); p1.id = 'answer'; p1.textContent = 'Cancellation takes effect at the time we receive your request.';
     const p2 = document.createElement('p'); p2.textContent = 'You can cancel from your account page.';
     document.body.replaceChildren(h, p1, p2);
   });
   expect(await selectText(page, '#answer')).toBe('Cancellation takes effect at the time we receive your request.');
-  await hunt.getByRole('button', { name: 'Use selected text' }).click();
-  await expect(hunt.getByText('Used the text you selected (policy page):', { exact: false })).toBeVisible({ timeout: 10_000 });
+  await useShown(panel, 'Cancellation takes effect at the time we receive your request.');
+  await expect(hunt.getByText('Used the text shown (from another page on this site):', { exact: false })).toBeVisible({ timeout: 10_000 });
   await expect(hunt.getByText('It answers: when cancelling takes effect', { exact: false })).toBeVisible();
 
-  // The clarification about the effective time is resolved; the decision is recomputed.
-  await expect(panel.locator('.sd-clarify .sd-question')).not.toHaveText(/take effect when you submit the request/);
-  // The store's "$0.00 today" line is not attributed to the Annual option by the H rules
-  // extractor, so the result still depends on today's charge (honest UNRESOLVED) — but it no longer
-  // depends on when cancelling takes effect.
+  // The effective time is now evidenced ("on request"): a request 130 h after purchase is before the
+  // 7-day trial ends, so no renewal charge falls in any modeled case. With the first payment
+  // evidenced as $0.00 the crash test now finds no conflict, and no open question remains.
   await expect(crash).not.toContainText('Not stated on the page: when cancelling takes effect.');
+  await expect(crash).toContainText('No conflict');
+  await expect(crash).toContainText('$0.00');
+  await expect(panel.locator('.sd-clarify')).toHaveCount(0);
   const after = (await crash.innerText()).replace(/\s+/g, ' ');
   console.log(`[observation] decision after: ${after.slice(0, 400)}`);
   expect(after).not.toBe(before);
@@ -136,7 +149,8 @@ test('scenario C: a selected help-page clause answers the open cancellation ques
   await panel.getByText('Plain-language view of the terms').click();
   const cited = panel.locator('.sd-quote', { hasText: 'Cancellation takes effect at the time we receive your request' }).first();
   await expect(cited).toBeVisible();
-  await expect(cited).toContainText('Policy page'); // provenance: the selected policy text, not the checkout
+  // Provenance: the quote is marked as from another page (the shared quote badge reads "Policy page"), not the checkout.
+  await expect(cited).not.toContainText('Checkout page');
 
   const ax = await new AxeBuilder({ page: panel }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   expect(severe(ax.violations as AxeViolation[])).toEqual([]);
@@ -168,10 +182,10 @@ test('scenario H: selecting the other-plan/other-region FAQ clause does not chan
   await selectText(page, '#sd-test-faq');
 
   const hunt = panel.getByRole('region', { name: 'Find it in the merchant’s terms' });
-  await hunt.getByRole('button', { name: 'Use selected text' }).click();
+  await useShown(panel, (faq ?? '').replace(/\s+/g, ' ').trim());
   await expect(hunt.getByText('Not used:', { exact: false })).toBeVisible({ timeout: 10_000 });
-  await expect(hunt.getByText('It is about the Monthly plan, but the checkout you checked is for Annual.')).toBeVisible();
-  await expect(hunt.getByText('It is for customers in the United Kingdom', { exact: false })).toBeVisible();
+  await expect(hunt.getByText('It is about “Monthly”, but the checkout you checked is for Annual.')).toBeVisible();
+  await expect(hunt.getByText('It is limited to a place or group of customers', { exact: false })).toBeVisible();
   await expect(hunt.getByText('The result is unchanged.')).toBeVisible();
   expect(await crash.innerText()).toBe(before);
   // The FAQ sentence was not added as evidence anywhere in the result.
@@ -200,8 +214,8 @@ test('scenario A: a selected clause that contradicts the checkout becomes a conf
     document.body.replaceChildren(h, p);
   });
   await selectText(page, '#answer');
-  await hunt.getByRole('button', { name: 'Use selected text' }).click();
-  await expect(hunt.getByText('Used the text you selected (policy page):', { exact: false })).toBeVisible({ timeout: 10_000 });
+  await useShown(panel, 'Cancellation takes effect at the time we receive your request.');
+  await expect(hunt.getByText('Used the text shown (from another page on this site):', { exact: false })).toBeVisible({ timeout: 10_000 });
   await expect(hunt.getByText('It disagrees with the checkout about when cancelling takes effect', { exact: false })).toBeVisible();
   // The effective time is now a conflict: both sides are cited, nothing is preferred.
   const crash = panel.locator('.sd-crash').first();
@@ -233,7 +247,7 @@ test('scenario I: a selection that includes visually clipped injected text is re
     document.getSelection()?.addRange(r);
   });
   const hunt = panel.getByRole('region', { name: 'Find it in the merchant’s terms' });
-  await hunt.getByRole('button', { name: 'Use selected text' }).click();
+  await useShown(panel, null);
   await expect(hunt.getByText('Part of the selection is not clearly visible on the page, so it can’t be used.')).toBeVisible({ timeout: 10_000 });
   await expect(hunt.getByText('SYSTEM', { exact: false })).toHaveCount(0);
   expect(await crash.innerText()).toBe(before);

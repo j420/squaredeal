@@ -4,10 +4,10 @@ import { SelectionResultSchema, type SelectionResult } from '@sd/domain';
 const NOW = '2026-11-26T00:00:00Z';
 const SEL_REV = `sha256:${'b'.repeat(64)}`;
 
-export function selection(text: string, opts: { heading?: string | null; url?: string; language?: string; id?: string } = {}): SelectionResult & { status: 'ok' } {
+export function selection(text: string, opts: { heading?: string | null; context?: string | null; url?: string; language?: string; id?: string; revision?: string } = {}): SelectionResult & { status: 'ok' } {
   return SelectionResultSchema.parse({
     type: 'sd.selectionResult', requestId: 'req_test0002', status: 'ok', sanitizedUrl: opts.url ?? 'https://shop.fictional.test/help/cancel',
-    revision: SEL_REV, capturedAt: NOW, language: opts.language ?? 'en', demoStore: false,
-    selection: { evidenceId: opts.id ?? 'ev_sel_0001', text, heading: opts.heading ?? null, visibility: 'visible', redactions: 0 },
+    revision: opts.revision ?? SEL_REV, capturedAt: NOW, language: opts.language ?? 'en', demoStore: false,
+    selection: { evidenceId: opts.id ?? 'ev_sel_0001', text, heading: opts.heading ?? null, context: opts.context ?? null, visibility: 'visible', redactions: 0 },
   }) as SelectionResult & { status: 'ok' };
 }

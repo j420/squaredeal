@@ -53,34 +53,66 @@ export function observedPlaces(capture: CaptureResult): string[] {
 }
 
 // ── scope of a selection ──────────────────────────────────────────────────────────────────────
+//
+// Fail closed (independent review #1): a selection is combined with the checkout ONLY when it is
+// positively in scope — same site, same language, and nothing in the text, its heading or the
+// visible text just before it names another plan, a region/residency, a date or version, another
+// currency, or uses characters outside the Latin script (confusable look-alikes). Anything the
+// rules below cannot positively clear is 'unknown' and is NOT used.
 
-const REGIONS: readonly { code: string; name: string; re: RegExp }[] = [
-  { code: 'GB', name: 'the United Kingdom', re: /\b(?:united kingdom|great britain|britain|england|scotland|wales|northern ireland)\b|\bUK\b|\bU\.K\.?/i },
-  // Case-sensitive on purpose: "US"/"EU" as capitalised abbreviations only ("contact us" is not a region).
-  { code: 'US', name: 'the United States', re: /\b[Uu]nited [Ss]tates\b|\bUSA\b|\bU\.S\.(?:A\.?)?|\bUS (?:customers|residents|only)\b/ },
-  { code: 'EU', name: 'the European Union', re: /\b(?:[Ee]uropean [Uu]nion|[Ee]urope|EEA|EU)\b/ },
-  { code: 'CA', name: 'Canada', re: /\bcanad(?:a|ian)\b/i },
-  { code: 'AU', name: 'Australia', re: /\baustralia(?:n)?\b/i },
-  { code: 'IN', name: 'India', re: /\bindia(?:n)?\b/i },
-  { code: 'IE', name: 'Ireland', re: /\b(?:republic of )?ireland\b/i },
-  { code: 'NZ', name: 'New Zealand', re: /\bnew zealand\b/i },
-  { code: 'DE', name: 'Germany', re: /\bgerman(?:y)?\b/i },
-  { code: 'FR', name: 'France', re: /\bfrance\b/i },
+/** Words that name a plan-like product variant. Any occurrence must be attached to the checkout's own plan label. */
+const PLAN_WORD = /\b(plans?|tiers?|memberships?|subscriptions?|packages?|bundles?|editions?)\b/gi;
+/** A plan word right after one of these is generic ("your plan", "per plan"), not a plan name. */
+const DETERMINERS = new Set(['the', 'this', 'that', 'these', 'those', 'your', 'our', 'any', 'each', 'every', 'a', 'an', 'my', 'all', 'its', 'their', 'no', 'per', 'of', 'on', 'for', 'to', 'with', 'in', 'from', 'by', 'at', 'and', 'or']);
+/** Adjectives allowed between a determiner and a plan word ("your current plan"). */
+const GENERIC_ADJ = new Set(['current', 'same', 'selected', 'chosen', 'paid', 'whole', 'entire', 'existing', 'active']);
+const SELF = '\u0000SELF\u0000';
+
+const COUNTRIES = [
+  'united kingdom', 'great britain', 'britain', 'england', 'scotland', 'wales', 'northern ireland', 'ireland', 'united states', 'america',
+  'canada', 'mexico', 'brazil', 'argentina', 'chile', 'colombia', 'peru', 'australia', 'new zealand', 'india', 'pakistan', 'bangladesh',
+  'sri lanka', 'china', 'hong kong', 'taiwan', 'japan', 'korea', 'singapore', 'malaysia', 'indonesia', 'philippines', 'thailand', 'vietnam',
+  'germany', 'france', 'spain', 'portugal', 'italy', 'netherlands', 'belgium', 'luxembourg', 'switzerland', 'austria', 'sweden', 'norway',
+  'denmark', 'finland', 'iceland', 'poland', 'czech', 'slovakia', 'hungary', 'romania', 'bulgaria', 'greece', 'turkey', 'russia', 'ukraine',
+  'israel', 'egypt', 'south africa', 'nigeria', 'kenya', 'morocco', 'saudi arabia', 'united arab emirates', 'qatar', 'europe', 'european union',
+  'asia', 'africa', 'latin america', 'north america', 'south america', 'oceania', 'middle east', 'scandinavia', 'quebec', 'ontario',
+  'british columbia', 'alberta', 'puerto rico', 'guam',
 ];
-const FOREIGN_CURRENCY = /[£€₹¥]|\b(?:GBP|EUR|INR|JPY|CAD|AUD|NZD)\b/;
-const OUTDATED = /\b(?:previous|prior|old|older|archived|former|superseded|outdated|expired|legacy)\s+(?:version|terms|polic(?:y|ies)|conditions|faqs?)\b|\bno longer (?:applies|apply|valid|in effect)\b|\barchived\b/i;
-const PLAN_NAME = /\b([A-Z][A-Za-z0-9-]*(?: [A-Z][A-Za-z0-9-]*)?) (?:plan|tier)s?\b/g;
-const NOT_A_NAME = new Set(['the', 'this', 'that', 'your', 'our', 'any', 'each', 'every', 'a', 'an', 'my', 'all', 'which', 'what', 'one', 'new', 'current', 'same']);
-const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const US_STATES = [
+  'alabama', 'alaska', 'arizona', 'arkansas', 'california', 'colorado', 'connecticut', 'delaware', 'florida', 'georgia', 'hawaii', 'idaho',
+  'illinois', 'indiana', 'iowa', 'kansas', 'kentucky', 'louisiana', 'maine', 'maryland', 'massachusetts', 'michigan', 'minnesota',
+  'mississippi', 'missouri', 'montana', 'nebraska', 'nevada', 'new hampshire', 'new jersey', 'new mexico', 'new york', 'north carolina',
+  'north dakota', 'ohio', 'oklahoma', 'oregon', 'pennsylvania', 'rhode island', 'south carolina', 'south dakota', 'tennessee', 'texas', 'utah',
+  'vermont', 'virginia', 'washington', 'west virginia', 'wisconsin', 'wyoming', 'district of columbia',
+];
+const PLACE_NAMES = new RegExp(`\\b(?:${[...COUNTRIES, ...US_STATES].map((n) => n.replace(/ /g, '\\s+')).join('|')})(?:n|ns|an|ans|ian|ians|ese|ish)?\\b`, 'i');
+/** Residency / jurisdiction wording, whatever place it names. */
+const RESIDENCY = /\b(?:residents?|resident in|citizens?|nationals?|customers? (?:in|from|based|located|outside)|users? (?:in|from|outside)|members? (?:in|from|outside)|living in|based in|located in|outside (?:of )?(?:the )?[a-z]|countr(?:y|ies)|jurisdictions?|territor(?:y|ies)|provinces?|states? of|state law|regions?|regional|local law|domestic|international|overseas|worldwide)\b/i;
+/** Abbreviations: case-sensitive capitals, or dotted forms in any case ("u.s."). "us" the pronoun is not matched. */
+const REGION_ABBR_CAPS = /\b(?:UK|GB|US|USA|EU|EEA|UAE|NZ|AU|EMEA|APAC|LATAM)\b/;
+const REGION_ABBR_DOTTED = /(?:^|[^A-Za-z])(?:u\.s\.(?:a\.)?|u\.k\.|e\.u\.)/i;
+
+const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+/** Any explicit year, calendar date or numeric date: the text is dated, so it may not be current. */
+const DATED = new RegExp(`\\b(?:19|20)\\d{2}\\b|\\b\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTH}\\b|\\b${MONTH}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\b|\\b\\d{1,2}[/.-]\\d{1,2}[/.-]\\d{2,4}\\b`, 'i');
+/** Version / validity wording. */
+const OUTDATED = /\b(?:previous|prior|old|older|archived?|former(?:ly)?|superseded|outdated|expired?|legacy|deprecated|discontinued|obsolete|historic(?:al)?|replaced|replacement|no longer|valid (?:through|thru|until|till|to)|effective (?:until|till|through|from)|(?:applied|applies|apply|in effect|in force|was valid|were valid) (?:until|till|through|before|from)|until further notice|version|revision|last updated|updated on|as of)\b/i;
+/** Currency tokens. Prefixed dollars (CA$, A$, HK$ …) are other currencies; a bare "$" or "US$" is USD. */
+const PREFIXED_DOLLAR = /\b([A-Z]{1,3})\s?\$/g;
+const CURRENCY_SYMBOLS: Readonly<Record<string, string>> = { '£': 'GBP', '€': 'EUR', '¥': 'JPY', '₹': 'INR', '₩': 'KRW', '₽': 'RUB', '₺': 'TRY', '₪': 'ILS', '₫': 'VND', '฿': 'THB', '₱': 'PHP', '₦': 'NGN', '₴': 'UAH', '₣': 'CHF', '₡': 'CRC', '₲': 'PYG', '₵': 'GHS', '¢': '¢' };
+const ISO_CURRENCY = /\b(USD|EUR|GBP|JPY|INR|CAD|AUD|NZD|CHF|CNY|RMB|HKD|SGD|SEK|NOK|DKK|PLN|CZK|HUF|BRL|MXN|ZAR|KRW|TRY|RUB|AED|SAR|ILS|THB|PHP|IDR|MYR|VND|NGN|EGP|ARS|CLP|COP|PEN|TWD)\b/;
+/** Unambiguous currency words only ("real", "won", "rand" are ordinary English words). */
+const CURRENCY_WORDS = /\b(?:pounds? sterling|sterling|euros?|yen|rupees?|pesos?|reais|brazilian real|francs?|kron(?:a|or|er|e)|zlot(?:y|ys)|south african rand|korean won|lira|shekels?|dirhams?|riyals?|yuan|renminbi|baht|ringgit|rupiah|vietnamese dong|naira)\b/i;
 
 export type ScopeFinding =
   | { kind: 'different_merchant'; selected: string; checkout: string }
   | { kind: 'other_plan'; name: string; checkoutPlan: string }
   | { kind: 'several_plans'; names: string[] }
-  | { kind: 'region'; name: string }
-  | { kind: 'several_regions'; names: string[] }
-  | { kind: 'foreign_currency' }
-  | { kind: 'outdated' }
+  | { kind: 'region'; phrase: string }
+  | { kind: 'foreign_currency'; token: string }
+  | { kind: 'dated'; phrase: string }
+  | { kind: 'outdated'; phrase: string }
+  | { kind: 'unusual_characters' }
   | { kind: 'language' };
 
 export type SelectionJudgement = {
@@ -88,7 +120,7 @@ export type SelectionJudgement = {
   applicability: 'applies' | 'does_not_apply' | 'unknown';
   /** Every reason the text is not combined (empty iff applies). */
   findings: ScopeFinding[];
-  /** The selected option's label when the text names exactly that plan. */
+  /** True when the text names exactly the checkout's selected plan (and nothing else). */
   namesCheckoutPlan: boolean;
 };
 
@@ -99,75 +131,128 @@ export const originOfUrl = (sanitizedUrl: string): string => {
   try { const o = new URL(sanitizedUrl).origin; return o === 'null' ? '' : o; } catch { return ''; }
 };
 
+const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const short = (s: string): string => normalizeText(s).slice(0, 60);
+
+/** Any letter outside the Latin script (Cyrillic/Greek look-alikes, mixed-script words) cannot be cleared. */
+function unusualCharacters(s: string): boolean {
+  const folded = s.normalize('NFKC');
+  const letters = (x: string): string => x.replace(/[^\p{L}\p{N}]/gu, '');
+  if (letters(folded) !== letters(s.normalize('NFC'))) return true; // compatibility letters (fullwidth, ligatures, math letters)
+  return /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(folded);
+}
+
+/** Currency tokens in `text` that are not the checkout currency. */
+export function foreignCurrencyTokens(text: string, checkoutCurrency: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(PREFIXED_DOLLAR)) {
+    const p = (m[1] ?? '').toUpperCase();
+    if (!(checkoutCurrency === 'USD' && p === 'US')) out.push(`${p}$`);
+  }
+  if (checkoutCurrency !== 'USD' && /\$/.test(text)) out.push('$');
+  for (const [sym, code] of Object.entries(CURRENCY_SYMBOLS)) if (text.includes(sym) && code !== checkoutCurrency) out.push(sym);
+  for (const m of text.matchAll(new RegExp(ISO_CURRENCY.source, 'g'))) if (m[1] !== checkoutCurrency) out.push(m[1] ?? '');
+  const w = CURRENCY_WORDS.exec(text);
+  if (w) out.push(w[0]);
+  if (checkoutCurrency === 'USD') { /* "dollars" alone is ambiguous (CAD/AUD …) */ if (/\b(?:canadian|australian|hong kong|singapore|new zealand) dollars?\b/i.test(text)) out.push('non-US dollars'); }
+  return [...new Set(out)];
+}
+
 /**
- * Deterministic scope of the selected text + its heading, judged against the checkout offer.
- * Plan names: the offer's option labels (longest first, so "Standard with intro price" is not also
- * "Standard") plus capitalised "<Name> plan" phrases that are not an option label.
+ * Plan names in the text. Option labels are matched case-insensitively, longest first. Every
+ * plan-like word ("plan", "tier", "membership" …, any case) must then be attached to the checkout's
+ * own plan label or to determiners only; anything else names a plan Square Deal cannot match.
+ * "Plan: Family" / "Plan - Family" forms are read after the colon/dash.
+ */
+function namedPlans(text: string, offer: Offer): { names: Map<string, string>; self: boolean } {
+  const names = new Map<string, string>();
+  let work = text;
+  let self = false;
+  const labels = offer.options.map((o) => ({ id: o.id, label: normalizeText(o.label) }))
+    .filter((o) => o.label.length >= 2 && o.label.length <= 60).sort((a, b) => b.label.length - a.label.length);
+  for (const o of labels) {
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])${esc(o.label)}(?![\\p{L}\\p{N}])`, 'giu');
+    if (!re.test(work)) continue;
+    if (o.id === offer.selectedOptionId) self = true; else names.set(o.id, o.label);
+    work = work.replace(re, ` ${o.id === offer.selectedOptionId ? SELF : '\u0000OTHER\u0000'} `);
+  }
+  for (const m of work.matchAll(PLAN_WORD)) {
+    const at = m.index ?? 0;
+    // After a colon/dash: "Plan: Family", "Tier — Gold".
+    const after = /^\s*[:\-–—]\s*([^\s.,;:!?]+(?:\s+[^\s.,;:!?]+)?)/u.exec(work.slice(at + m[0].length));
+    if (after?.[1] && !after[1].includes(SELF) && !DETERMINERS.has(after[1].toLowerCase())) names.set(`named:${after[1].toLowerCase()}`, short(after[1]));
+    // Before: the word right before (after at most one generic adjective) must be the checkout's own
+    // label or a determiner; any other word names a plan Square Deal cannot match.
+    const before = work.slice(Math.max(0, at - 80), at).split(/[\s,]+/).filter(Boolean);
+    let i = before.length - 1;
+    const clean = (w: string): string => w.toLowerCase().replace(/[^a-z]/g, '');
+    if (i >= 0 && GENERIC_ADJ.has(clean(before[i] ?? ''))) i--;
+    const wd = i >= 0 ? before[i] ?? '' : '';
+    if (wd === '' || wd.includes(SELF) || wd.includes('\u0000OTHER\u0000') || /[.;:!?()"“”]$/.test(wd) || DETERMINERS.has(clean(wd))) continue;
+    names.set(`named:${wd.toLowerCase()}`, short(`${wd} ${m[0]}`));
+  }
+  return { names, self };
+}
+
+/**
+ * Deterministic scope of the selected text + its heading + the visible text just before it,
+ * judged against the checkout offer. Default: NOT used unless positively in scope.
  */
 export function judgeSelection(sel: SelectionResult, offer: Offer): SelectionJudgement {
   if (!sel.selection) throw new RangeError('no selected text');
-  const context = `${sel.selection.heading ?? ''}\n${sel.selection.text}`;
+  // Parts are joined as separate sentences so a word of one part never attaches to a plan word of the next.
+  const context = [sel.selection.heading ?? '', sel.selection.context ?? '', sel.selection.text].join('.\n');
   const findings: ScopeFinding[] = [];
   const selected = offer.options.find((o) => o.id === offer.selectedOptionId);
   const checkoutPlan = normalizeText(selected?.label ?? 'the selected plan');
+  const checkoutCurrency = selected && (selected.dueNow.kind === 'observed' || selected.dueNow.kind === 'derived') ? selected.dueNow.value.currency : 'USD';
 
-  // Named plans.
-  let work = context;
-  const named = new Map<string, string>(); // option id or `unlisted:<name>` → display name
-  const labels = offer.options.map((o) => ({ id: o.id, label: normalizeText(o.label) }))
-    .filter((o) => o.label.length >= 3 && o.label.length <= 40).sort((a, b) => b.label.length - a.label.length);
-  for (const o of labels) {
-    const re = new RegExp(`(?<![A-Za-z0-9])${esc(o.label)}(?![A-Za-z0-9])`, 'gi');
-    if (re.test(work)) { named.set(o.id, o.label); work = work.replace(re, ' '); }
-  }
-  for (const m of work.matchAll(PLAN_NAME)) {
-    const name = (m[1] ?? '').trim();
-    const first = name.split(' ')[0]?.toLowerCase() ?? '';
-    if (!name || NOT_A_NAME.has(first)) continue;
-    named.set(`unlisted:${name.toLowerCase()}`, name);
-  }
+  if (unusualCharacters(context)) findings.push({ kind: 'unusual_characters' });
+  const folded = context.normalize('NFKC');
+  const { names, self } = namedPlans(folded, offer);
   let planId: string | undefined;
-  const namesCheckoutPlan = named.size === 1 && named.has(offer.selectedOptionId);
-  if (named.size === 1) {
-    const [[id, name]] = [...named.entries()] as [[string, string]];
+  if (names.size === 1) {
+    const [[id, name]] = [...names.entries()] as [[string, string]];
     planId = id.slice(0, 120);
-    if (id !== offer.selectedOptionId) findings.push({ kind: 'other_plan', name, checkoutPlan });
-  } else if (named.size > 1) {
-    findings.push({ kind: 'several_plans', names: [...named.values()] });
-  }
+    findings.push(self ? { kind: 'several_plans', names: [checkoutPlan, name] } : { kind: 'other_plan', name, checkoutPlan });
+  } else if (names.size > 1) {
+    findings.push({ kind: 'several_plans', names: [...(self ? [checkoutPlan] : []), ...names.values()] });
+  } else if (self) planId = offer.selectedOptionId;
 
-  // Named regions (the checkout never states a region in H, so any region is unknown applicability).
-  const regions = REGIONS.filter((r) => r.re.test(context));
-  let region: string | undefined;
-  if (regions.length === 1 && regions[0]) { region = regions[0].code; findings.push({ kind: 'region', name: regions[0].name }); }
-  else if (regions.length > 1) findings.push({ kind: 'several_regions', names: regions.map((r) => r.name) });
-  if (FOREIGN_CURRENCY.test(context)) findings.push({ kind: 'foreign_currency' });
-  if (OUTDATED.test(context)) findings.push({ kind: 'outdated' });
+  const place = PLACE_NAMES.exec(folded) ?? RESIDENCY.exec(folded) ?? REGION_ABBR_CAPS.exec(folded) ?? REGION_ABBR_DOTTED.exec(folded);
+  if (place) findings.push({ kind: 'region', phrase: short(place[0]) });
+  const fx = foreignCurrencyTokens(folded, checkoutCurrency);
+  if (fx.length) findings.push({ kind: 'foreign_currency', token: fx.join(', ') });
+  const dated = DATED.exec(folded);
+  if (dated) findings.push({ kind: 'dated', phrase: short(dated[0]) });
+  const old = OUTDATED.exec(folded);
+  if (old) findings.push({ kind: 'outdated', phrase: short(old[0]) });
 
   const scope: SourceScope = {
     merchantKey: hostOf(sel.sanitizedUrl), observedAt: sel.capturedAt, language: sel.language,
     ...(planId !== undefined ? { planId } : {}),
-    ...(region !== undefined ? { region } : {}),
+    ...(findings.some((f) => f.kind === 'region') ? { region: 'named' } : {}),
   };
   const target: SourceScope = { merchantKey: offer.scope.merchantKey, planId: offer.selectedOptionId, observedAt: offer.scope.observedAt, language: offer.scope.language };
   let applicability = scopeApplies(scope, target);
   if (scope.merchantKey !== target.merchantKey) findings.unshift({ kind: 'different_merchant', selected: scope.merchantKey, checkout: target.merchantKey });
   if (scope.language !== target.language) findings.push({ kind: 'language' });
-  // Findings that scopeApplies cannot express (several plans/regions, currency, outdated) also block.
+  // Anything scopeApplies cannot express also blocks: default to NOT used.
   if (applicability === 'applies' && findings.length > 0) applicability = 'unknown';
-  return { scope, applicability, findings, namesCheckoutPlan };
+  return { scope, applicability, findings, namesCheckoutPlan: self && names.size === 0 };
 }
 
 /** Plain, neutral reasons for not using the text. */
 export function findingText(f: ScopeFinding): string {
   switch (f.kind) {
     case 'different_merchant': return `It is from a different website (${f.selected}) than the checkout (${f.checkout}).`;
-    case 'other_plan': return `It is about the ${f.name} plan, but the checkout you checked is for ${f.checkoutPlan}.`;
+    case 'other_plan': return `It is about “${f.name}”, but the checkout you checked is for ${f.checkoutPlan}.`;
     case 'several_plans': return `It mentions more than one plan (${f.names.join(', ')}), so it is not clear which one it applies to.`;
-    case 'region': return `It is for customers in ${f.name}; the checkout doesn’t say it is for that region.`;
-    case 'several_regions': return `It mentions several regions (${f.names.join(', ')}), so it is not clear it applies to this checkout.`;
-    case 'foreign_currency': return 'It states prices in a different currency from the checkout.';
-    case 'outdated': return 'It says it is an older, archived or no-longer-valid version of the terms.';
+    case 'region': return `It is limited to a place or group of customers (“${f.phrase}”); the checkout doesn’t say it is for them.`;
+    case 'foreign_currency': return `It mentions another currency (${f.token}) than the checkout’s.`;
+    case 'dated': return `It mentions a date (“${f.phrase}”), so it may be an older or later version of the terms.`;
+    case 'outdated': return `It has version or validity wording (“${f.phrase}”), so it may not be the current terms.`;
+    case 'unusual_characters': return 'It contains characters from another alphabet or look-alike letters, so its wording can’t be checked reliably.';
     case 'language': return 'It is in a different language from the checkout.';
   }
 }

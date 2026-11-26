@@ -34,6 +34,10 @@ beforeAll(async () => {
   getterless(HTMLElement.prototype, 'innerText', function (this: HTMLElement) { return this.textContent ?? ''; } as never);
   getterless(Text.prototype, 'assignedSlot', function () { return null; } as never);
   getterless(Element.prototype, 'assignedSlot', function () { return null; } as never);
+  if (!Object.getOwnPropertyDescriptor(Document.prototype, 'designMode')?.get) {
+    let mode = 'off';
+    Object.defineProperty(Document.prototype, 'designMode', { get: () => mode, set: (v: string) => { mode = v; }, configurable: true });
+  }
   ({ readSelection } = await import('../src/content/selection.js') as { readSelection: Read });
 });
 
@@ -121,5 +125,46 @@ describe('readSelection (content script, F08)', () => {
     const r = read({ demoStoreOrigins: [location.origin] }, { ...REQ, want: 'page_context' });
     expect(r).toMatchObject({ status: 'context_only', selection: null, demoStore: true });
     expect(JSON.stringify(r)).not.toContain('Secret-looking');
+  });
+
+  it('review #1: the heading must be positively visible; an invisible heading is skipped for the visible one before it', () => {
+    page('<h2>Family plan</h2><h3 data-test-hidden>General</h3><p id="a">Cancellation takes effect at the time we receive your request.</p>');
+    select(document.getElementById('a'));
+    expect(read().selection?.heading).toBe('Family plan');
+  });
+  it('review #1: the visible text just before the selection (a styled non-heading title) is returned as context', () => {
+    page('<h1>Help centre</h1><div class="title">Family plan</div><p id="a">Cancellation takes effect at the time we receive your request.</p>');
+    select(document.getElementById('a'));
+    expect(read().selection).toMatchObject({ heading: 'Help centre', context: 'Family plan' });
+    page('<h1>Help centre</h1><div data-test-hidden>Hidden title</div><p id="a">Cancellation takes effect at the time we receive your request.</p>');
+    select(document.getElementById('a'));
+    expect(read().selection?.context).toBeNull();
+  });
+  it('review #7: a designMode page or an editable root is not page text', () => {
+    page('<p id="a">Cancellation takes effect at the time we receive your request.</p>');
+    document.designMode = 'on';
+    try {
+      select(document.getElementById('a'));
+      expect(read()).toMatchObject({ status: 'not_page_text', selection: null });
+    } finally { document.designMode = 'off'; }
+    page('<div contenteditable="true"><p id="a">typed</p></div>');
+    select(document.getElementById('a'));
+    expect(read().status).toBe('not_page_text');
+  });
+  it('review #8: text inside an embedded component (shadow DOM) is refused as "embedded", never read', () => {
+    page('<div id="host"></div>');
+    const host = document.getElementById('host') as HTMLElement;
+    const sr = host.attachShadow({ mode: 'open' });
+    const p = document.createElement('p'); p.textContent = 'SECRETTEXT shadow'; sr.append(p);
+    const r = document.createRange(); r.selectNodeContents(p);
+    document.getSelection()?.removeAllRanges(); document.getSelection()?.addRange(r);
+    const out = read();
+    expect(['embedded', 'no_selection']).toContain(out.status);
+    expect(JSON.stringify(out)).not.toContain('SECRETTEXT');
+    // A selection around a host that holds shadow content is refused as embedded.
+    page('<div id="wrap"><p>Before.</p><div id="host2"></div><p>After.</p></div>');
+    (document.getElementById('host2') as HTMLElement).attachShadow({ mode: 'open' }).append(Object.assign(document.createElement('p'), { textContent: 'SECRETTEXT' }));
+    select(document.getElementById('wrap'));
+    expect(read()).toMatchObject({ status: 'embedded', selection: null });
   });
 });

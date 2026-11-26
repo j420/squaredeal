@@ -39,7 +39,13 @@ export type SelectionPort = { read(want: 'selection' | 'page_context'): Promise<
 
 /** What happened to the last "Use selected text" (copy is fixed; quotes are the redacted selection). */
 export type HuntOutcome =
-  | { kind: 'used'; quote: string; sourceKind: AppliedSelection['sourceKind']; field: string | null; effect: 'answered' | 'conflict' | 'not_answered'; conflicts: string[] }
+  | {
+    kind: 'used'; quote: string; sourceKind: AppliedSelection['sourceKind']; field: string | null; effect: 'answered' | 'conflict' | 'not_answered';
+    /** Fields where the text disagrees with the checkout. */ conflicts: string[];
+    /** Fields where the text disagrees with an earlier note of yours (now a conflict). */ noteConflicts: string[];
+    /** The previous result used on-device extraction; this one is rules only. */ rulesOnly: boolean;
+  }
+  | { kind: 'cancelled' }
   | { kind: 'not_used'; quote: string; reasons: string[] }
   | { kind: 'no_term'; quote: string }
   | { kind: 'no_text'; status: Exclude<SelectionStatus, 'ok'> }
@@ -50,6 +56,8 @@ export type HuntState = {
   checkout: CaptureResult;
   applied: AppliedSelection[];
   busy: boolean;
+  /** Text read from the page, shown to the user for confirmation before anything is applied. */
+  pending: AppliedSelection['selection'] | null;
   last: HuntOutcome | null;
 };
 
@@ -59,8 +67,7 @@ export type RecheckResult =
 
 export const HUNT_FAILED_COPY = {
   no_selection_port: 'reading a selection is not available here',
-  checkout_changed: 'the checkout page changed since it was checked. Check it again, then select the text',
-  page_changed: 'the page changed while the selection was read. Try again',
+  checkout_changed: 'the page changed since it was checked (or the selection was read from a changed page). Press \u201cCheck this page\u201d on the checkout first, then select the text again',
   combine: 'the selected text couldn\u2019t be added to this check',
   compile: 'the check couldn\u2019t be repeated with the selected text',
 } as const;
@@ -193,7 +200,7 @@ export class PanelController {
     if (!alive() || this.#currentRevision !== capture.revision) return;
     this.#cancelAt = null;
     this.#answers = [];
-    const hunt: HuntState = { checkout: capture, applied: [], busy: false, last: null };
+    const hunt: HuntState = { checkout: capture, applied: [], busy: false, pending: null, last: null };
     const base = { capture, offer: compiled.offer, evidence: compiled.evidence, extraction, intent: this.#intent, cancelAt: null, hunt };
     this.#set({ phase: 'ready', ...base, ...this.#compute(compiled.offer, this.#intent) });
   }
@@ -238,16 +245,53 @@ export class PanelController {
   }
 
   /**
-   * F08 Evidence Hunter: "Use selected text". Reads ONLY the user's current selection on the checked
-   * tab, judges its scope against the checkout, and - only when it applies - re-runs the rules
-   * extractor and compiler on checkout + selected text, then the engine. Never opens a URL; no model.
-   * Same page as the checkout -> the checkout is re-read first if it changed (opening an on-page
-   * terms section changes the page). Another page -> the earlier checkout capture is reused
-   * (refused while that result is STALE).
+   * F08 Evidence Hunter, step 1: "Use selected text". Reads ONLY the current selection of the
+   * checked tab and shows it for confirmation (review #5: the page itself can change or make a
+   * selection, so the user must see the exact text before it is used). Nothing is applied yet.
    */
-  async useSelection(): Promise<void> {
+  async previewSelection(): Promise<void> {
     const s0 = this.#state;
     if (s0.phase !== 'ready' && s0.phase !== 'stale') return;
+    const run = this.#run;
+    const seq = ++this.#huntSeq;
+    const checkout0 = s0.hunt.checkout;
+    const alive = (): boolean => run === this.#run && seq === this.#huntSeq;
+    const finish = (patch: Partial<HuntState>): void => {
+      if (!alive()) return;
+      const s = this.#state;
+      if ((s.phase === 'ready' || s.phase === 'stale') && s.hunt.checkout === checkout0) this.#set({ ...s, hunt: { ...s.hunt, busy: false, ...patch } });
+    };
+    this.#set({ ...s0, hunt: { ...s0.hunt, busy: true, last: null, pending: null } });
+    const port = this.#deps.selection;
+    if (!port) { finish({ last: { kind: 'failed', message: HUNT_FAILED_COPY.no_selection_port } }); return; }
+    let sel: SelectionResult;
+    try { sel = await port.read('selection'); } catch (e) {
+      finish({ last: { kind: 'failed', message: e instanceof Error ? e.message : HUNT_FAILED_COPY.combine } }); return;
+    }
+    if (sel.status === 'ok' && sel.selection) finish({ pending: sel as AppliedSelection['selection'] });
+    else finish({ last: { kind: 'no_text', status: sel.status === 'ok' ? 'no_selection' : sel.status } });
+  }
+
+  /** Step 2a: the user declined the text shown. */
+  cancelSelection(): void {
+    const s = this.#state;
+    if ((s.phase === 'ready' || s.phase === 'stale') && s.hunt.pending) this.#set({ ...s, hunt: { ...s.hunt, pending: null, last: { kind: 'cancelled' } } });
+  }
+
+  /**
+   * Step 2b: the user confirmed the text shown. Judges its scope against the checkout and — only
+   * when it applies — re-runs the rules extractor and compiler on checkout + text, then the engine.
+   * Never opens a URL; no model. Never re-reads the page (review #2):
+   *  - same page revision as the checkout → combined as checkout text;
+   *  - same address but a different revision (the page changed, incl. hash/query route changes or an
+   *    opened terms section) → refused: the user presses "Check this page" first;
+   *  - another address → combined as text from another page of the site, only while the checkout
+   *    result is not STALE.
+   */
+  async applySelection(): Promise<void> {
+    const s0 = this.#state;
+    if ((s0.phase !== 'ready' && s0.phase !== 'stale') || !s0.hunt.pending) return;
+    const picked = s0.hunt.pending;
     const run = this.#run;
     const seq = ++this.#huntSeq;
     const checkout0 = s0.hunt.checkout;
@@ -255,33 +299,13 @@ export class PanelController {
     const finish = (last: HuntOutcome): void => {
       if (!alive()) return;
       const s = this.#state;
-      if ((s.phase === 'ready' || s.phase === 'stale') && s.hunt.checkout === checkout0) this.#set({ ...s, hunt: { ...s.hunt, busy: false, last } });
+      if ((s.phase === 'ready' || s.phase === 'stale') && s.hunt.checkout === checkout0) this.#set({ ...s, hunt: { ...s.hunt, busy: false, pending: null, last } });
     };
-    this.#set({ ...s0, hunt: { ...s0.hunt, busy: true, last: null } });
-    const port = this.#deps.selection;
-    if (!port) { finish({ kind: 'failed', message: HUNT_FAILED_COPY.no_selection_port }); return; }
-    let sel: SelectionResult;
-    try { sel = await port.read('selection'); } catch (e) {
-      finish({ kind: 'failed', message: e instanceof Error ? e.message : HUNT_FAILED_COPY.combine }); return;
-    }
-    if (!alive()) return;
-    if (sel.status === 'ok' && sel.selection) { /* continue */ } else {
-      finish({ kind: 'no_text', status: sel.status === 'ok' ? 'no_selection' : sel.status }); return;
-    }
-    const picked = sel as AppliedSelection['selection'];
+    this.#set({ ...s0, hunt: { ...s0.hunt, busy: true } });
     const quote = picked.selection.text;
-
-    const samePage = sel.sanitizedUrl === checkout0.sanitizedUrl;
-    let base = checkout0;
-    if (samePage && sel.revision !== checkout0.revision) {
-      try { base = await this.#deps.capture.capture(); } catch (e) {
-        finish({ kind: 'failed', message: e instanceof Error ? e.message : HUNT_FAILED_COPY.page_changed }); return;
-      }
-      if (!alive()) return;
-      if (base.sanitizedUrl !== checkout0.sanitizedUrl) { finish({ kind: 'failed', message: HUNT_FAILED_COPY.page_changed }); return; }
-    } else if (!samePage && this.#state.phase === 'stale') {
-      finish({ kind: 'failed', message: HUNT_FAILED_COPY.checkout_changed }); return;
-    }
+    const samePage = picked.revision === checkout0.revision;
+    if (!samePage && (picked.sanitizedUrl === checkout0.sanitizedUrl || s0.phase === 'stale')) { finish({ kind: 'failed', message: HUNT_FAILED_COPY.checkout_changed }); return; }
+    const base = checkout0;
 
     const prior = s0.hunt.applied;
     const before = await this.#compileCombined(base, prior);
@@ -292,9 +316,10 @@ export class PanelController {
       finish({ kind: 'not_used', quote, reasons: judged.findings.length ? judged.findings.map(findingText) : ['It is not clear that it applies to this checkout.'] });
       return;
     }
+    const sourceKind: AppliedSelection['sourceKind'] = samePage ? 'checkout' : 'policy';
     const applied: AppliedSelection[] = [
       ...prior.filter((a) => a.selection.selection.evidenceId !== picked.selection.evidenceId),
-      { selection: picked, sourceKind: samePage ? 'checkout' : 'policy', scope: judged.scope },
+      { selection: picked, sourceKind, scope: judged.scope },
     ];
     const after = await this.#compileCombined(base, applied);
     if (!alive()) return;
@@ -302,13 +327,31 @@ export class PanelController {
     const selId = picked.selection.evidenceId;
     if (!fieldDescriptors(after.offer).some((d) => refsOf(d.fact).includes(selId))) { finish({ kind: 'no_term', quote }); return; }
 
-    // Earlier typed answers (user reports) are kept only where the page still leaves the field open.
+    // Earlier typed answers (user reports, review #4): kept where the page still leaves the field
+    // open; where the page text now states the field, a DIFFERENT note becomes a conflict (never
+    // silently replaced) and an equal note is kept as an extra citation.
     let offer = after.offer;
     const evidence = [...after.evidence];
+    const noteConflicts: string[] = [];
     for (const a of this.#answers) {
       const d = fieldDescriptors(offer).find((x) => x.id === a.fieldId);
-      if (!d || (d.fact.kind !== 'unknown' && d.fact.kind !== 'alternatives')) continue;
-      offer = d.replace(offer, { kind: 'observed', value: a.value, refs: [{ evidenceId: a.evidence.id, quote: a.evidence.normalizedText }] });
+      if (!d) continue;
+      const userRef = { evidenceId: a.evidence.id, quote: a.evidence.normalizedText };
+      const f = d.fact;
+      let next: Fact<unknown> | null = null;
+      if (f.kind === 'unknown' || f.kind === 'alternatives') next = { kind: 'observed', value: a.value, refs: [userRef] };
+      else if ((f.kind === 'observed' || f.kind === 'derived') && JSON.stringify(f.value) !== JSON.stringify(a.value)) {
+        next = { kind: 'conflict', refs: [...f.refs.slice(0, 7), userRef], reason: 'your note and the merchant text disagree' };
+        noteConflicts.push(a.fieldId);
+      } else if (f.kind === 'conflict') {
+        next = { ...f, refs: [...f.refs.slice(0, 7), userRef] };
+        noteConflicts.push(a.fieldId);
+      } else if (f.kind === 'not_applicable') {
+        next = { kind: 'conflict', refs: [...f.refs.slice(0, 7), userRef], reason: 'your note and the merchant text disagree' };
+        noteConflicts.push(a.fieldId);
+      }
+      if (!next) continue;
+      offer = d.replace(offer, next);
       evidence.push({ ...a.evidence, revision: after.capture.revision });
     }
     const s = this.#state;
@@ -317,11 +360,14 @@ export class PanelController {
     const targetFact = target ? fieldDescriptors(offer).find((d) => d.id === target.field)?.fact : undefined;
     const effect = targetFact && refsOf(targetFact).includes(selId) ? (targetFact.kind === 'conflict' ? 'conflict' : 'answered') : 'not_answered';
     const conflicts = fieldDescriptors(offer).filter((d) => d.fact.kind === 'conflict' && refsOf(d.fact).includes(selId)).map((d) => d.id);
-    const last: HuntOutcome = { kind: 'used', quote, sourceKind: samePage ? 'checkout' : 'policy', field: target?.field ?? null, effect, conflicts };
+    const last: HuntOutcome = {
+      kind: 'used', quote, sourceKind, field: target?.field ?? null, effect, conflicts,
+      noteConflicts: [...new Set(noteConflicts)], rulesOnly: s0.extraction.source === 'on_device',
+    };
     this.#currentRevision = after.capture.revision;
     this.#set({
       phase: 'ready', capture: after.capture, offer, evidence, extraction: RULES_ONLY, intent: s.intent, cancelAt: this.#cancelAt,
-      hunt: { checkout: base, applied, busy: false, last }, ...this.#compute(offer, s.intent),
+      hunt: { checkout: base, applied, busy: false, pending: null, last }, ...this.#compute(offer, s.intent),
     });
   }
 

@@ -14,10 +14,10 @@
  * rendered → 'not_visible'; any part inside form fields, editable text or the excluded demo-store
  * controls → 'not_page_text'. A refusal carries no page text at all.
  */
-import { MAX_SELECTION_CHARS, MAX_SELECTION_HEADING_CHARS, SelectionResultSchema, type SelectionRequest, type SelectionResult } from '@sd/domain';
+import { MAX_SELECTION_CHARS, MAX_SELECTION_CONTEXT_CHARS, MAX_SELECTION_HEADING_CHARS, SelectionResultSchema, type SelectionRequest, type SelectionResult } from '@sd/domain';
 import { DEMO_CONTROLS_ATTR, snapshot, type SnapshotOptions } from './collect.js';
 import {
-  clientWidth, closest, contains, docBody, docElement, docURL, firstLineRect, hasAttr, isContentEditable, isDisplayed, isRendered,
+  anyShadowRoot, clientWidth, closest, hasChildren, rootNode, contains, docBody, docElement, docURL, firstLineRect, hasAttr, isContentEditable, isDisplayed, isRendered,
   nodeType, parentElement, qsaDoc, scrollHeight, scrollOffsets, scrollWidth, style, tagName, textAssignedSlot, textData, textRect, treeWalker,
 } from './dom.js';
 import { VisibilityOracle } from './visibility.js';
@@ -47,6 +47,7 @@ const rangeIntersects = Range.prototype.intersectsNode;
 const nodeCompare = Node.prototype.compareDocumentPosition;
 const innerText = getter<HTMLElement, string>(HTMLElement.prototype, 'innerText');
 const textContent = getter<Node, string | null>(Node.prototype, 'textContent');
+const docDesignMode = getter<Document, string>(Document.prototype, 'designMode');
 
 const INVISIBLE_CHARS = /\p{Cf}/gu;
 const normalize = (s: string): string => s.normalize('NFC').replace(INVISIBLE_CHARS, '').replace(/\s+/g, ' ').trim();
@@ -55,25 +56,76 @@ const NOT_PAGE_TEXT = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'OPTGROU
 const NEVER_RENDERED = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE', 'META', 'LINK']);
 const INLINE_DISPLAY = /^(inline|inline-block|inline-flex|inline-grid|contents|ruby|ruby-text)$/;
 
-type Read = { status: 'ok'; text: string; heading: string | null; redactions: number } | { status: Exclude<SelectionResult['status'], 'ok' | 'context_only'> };
+type Read = { status: 'ok'; text: string; heading: string | null; context: string | null; redactions: number } | { status: Exclude<SelectionResult['status'], 'ok' | 'context_only'> };
 
 function blockOf(el: Element): Element {
   for (let e: Element | null = el; e; e = parentElement(e)) if (!INLINE_DISPLAY.test(style(e).display)) return e;
   return el;
 }
 
-/** The nearest rendered heading that precedes `start` in document order (or contains it). */
-function headingBefore(doc: Document, start: Node, excluded: (el: Element) => boolean): string | null {
+type Visible = (t: Text) => boolean;
+
+/**
+ * The nearest heading before `start` (or containing it) whose text is POSITIVELY visible by the
+ * ADR-006 verdict. An invisible heading (opacity 0, clipped, aria-hidden …) is skipped, so a page
+ * cannot place an invisible neutral heading between a visible plan-specific title and the text.
+ */
+function headingBefore(doc: Document, start: Node, excluded: (el: Element) => boolean, visible: Visible): Element | null {
   let best: Element | null = null;
   for (const h of qsaDoc(doc, 'h1, h2, h3, h4, h5, h6, [role="heading"]')) {
     if (!isRendered(h) || excluded(h)) continue;
     const pos = nodeCompare.call(start, h);
     const before = (pos & Node.DOCUMENT_POSITION_PRECEDING) !== 0 || contains(h, start);
-    if (before) best = h; // qsa returns document order: the last match before `start` wins
+    if (!before) continue;
+    const w = treeWalker(doc, h, (n: Node) => (nodeType(n) === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP));
+    let seen = false;
+    for (let n = w.nextNode(); n; n = w.nextNode()) if (normalize(textData(n as Text)) && visible(n as Text)) { seen = true; break; }
+    if (seen) best = h; // qsa returns document order: the last visible match before `start` wins
   }
-  if (!best || !(best instanceof HTMLElement)) return null;
-  const t = redact(normalize(innerText(best))).text.slice(0, MAX_SELECTION_HEADING_CHARS).trim();
+  return best;
+}
+
+const headingText = (h: Element | null): string | null => {
+  if (!h || !(h instanceof HTMLElement)) return null;
+  const t = redact(normalize(innerText(h))).text.slice(0, MAX_SELECTION_HEADING_CHARS).trim();
   return t || null;
+};
+
+/**
+ * The positively visible text just before the selection, back to (not including) the chosen
+ * heading, at most MAX_SELECTION_CONTEXT_CHARS (redacted). A styled title that is not a heading
+ * element ("<div class=title>Family plan</div>") is therefore still seen when judging scope.
+ */
+function contextBefore(doc: Document, start: Node, stopAt: Element | null, excluded: (el: Element) => boolean, visible: Visible): string | null {
+  const body = docBody(doc);
+  if (!body) return null;
+  const w = treeWalker(doc, body, (n: Node) => {
+    if (nodeType(n) === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+    const el = n as Element;
+    const tag = tagName(el).toUpperCase();
+    if (NEVER_RENDERED.has(tag) || NOT_PAGE_TEXT.has(tag) || excluded(el) || (el instanceof HTMLElement && isContentEditable(el))) return NodeFilter.FILTER_REJECT;
+    return NodeFilter.FILTER_SKIP;
+  });
+  const parts: string[] = [];
+  let len = 0;
+  let lastBlock: Element | null = null;
+  w.currentNode = start;
+  for (let n = w.previousNode(); n && len < MAX_SELECTION_CONTEXT_CHARS; n = w.previousNode()) {
+    if (stopAt && contains(stopAt, n)) break;
+    const t = n as Text;
+    const piece = normalize(textData(t));
+    if (!piece || !visible(t)) continue;
+    const parent = parentElement(t);
+    const block = parent ? blockOf(parent) : null;
+    if (lastBlock !== null && block !== lastBlock) parts.unshift('.');
+    lastBlock = block;
+    parts.unshift(piece);
+    len += piece.length + 1;
+  }
+  const joined = normalize(parts.join(' ')).replace(/^\.\s*/, '');
+  const t = redact(joined).text;
+  const out = t.length > MAX_SELECTION_CONTEXT_CHARS ? t.slice(t.length - MAX_SELECTION_CONTEXT_CHARS).trim() : t.trim();
+  return out || null;
 }
 
 function readRange(doc: Document, range: Range, excluded: (el: Element) => boolean): Read {
@@ -81,6 +133,7 @@ function readRange(doc: Document, range: Range, excluded: (el: Element) => boole
   const body = docBody(doc);
   if (!body || !html) return { status: 'no_selection' };
   const common = rangeCommon(range);
+  if (rootNode(common) instanceof ShadowRoot) return { status: 'embedded' }; // inside an embedded component
   if (!contains(body, common)) return { status: 'not_page_text' }; // e.g. selection in <head> or outside the body
   const roots = new Set<Element>([html, body]);
   let docW = Math.max(scrollWidth(html), scrollWidth(body));
@@ -89,14 +142,25 @@ function readRange(doc: Document, range: Range, excluded: (el: Element) => boole
   if (clipsX(html) || clipsX(body)) docW = Math.min(docW, clientWidth(html));
   const oracle = new VisibilityOracle(doc, { left: 0, top: 0, right: docW, bottom: docH }, roots);
   const scroll = scrollOffsets();
+  const visible: Visible = (t) => {
+    const parent = parentElement(t);
+    if (!parent) return false;
+    const styleParent = textAssignedSlot(t) ?? parent;
+    return style(styleParent).visibility === 'visible' && oracle.verdict(styleParent, parent, textRect(doc, t), firstLineRect(doc, t), scroll) === 'visible';
+  };
 
   const sc = rangeStartContainer(range), so = rangeStartOffset(range);
   const ec = rangeEndContainer(range), eo = rangeEndOffset(range);
-  // A selection boundary inside a form field / editable / excluded node is never page text.
-  for (const n of [sc, ec]) {
+  // A whole page in designMode is editable text, never merchant text (review #7).
+  if (docDesignMode(doc).toLowerCase() === 'on') return { status: 'not_page_text' };
+  // Inside an embedded component (shadow DOM): not read (capture does not read it either).
+  for (const n of [sc, ec, common]) if (rootNode(n) instanceof ShadowRoot) return { status: 'embedded' };
+  // A selection boundary (or the common root) inside a form field / editable / excluded node is never page text.
+  for (const n of [sc, ec, common]) {
     const el = nodeType(n) === Node.ELEMENT_NODE ? n as Element : parentElement(n);
     if (!el) continue;
     if (closest(el, 'input, textarea, select, option, button, [contenteditable]') || excluded(el)) return { status: 'not_page_text' };
+    if (el instanceof HTMLElement && isContentEditable(el)) return { status: 'not_page_text' };
   }
   let bad: Read['status'] | null = null;
   const root = nodeType(common) === Node.TEXT_NODE ? (parentElement(common) ?? body) : common;
@@ -109,6 +173,8 @@ function readRange(doc: Document, range: Range, excluded: (el: Element) => boole
     if (NOT_PAGE_TEXT.has(tag) || (el instanceof HTMLElement && isContentEditable(el)) || hasAttr(el, 'contenteditable') || excluded(el)) {
       bad ??= 'not_page_text'; return NodeFilter.FILTER_REJECT;
     }
+    const sr = anyShadowRoot(el);
+    if (sr && hasChildren(sr)) { bad ??= 'embedded'; return NodeFilter.FILTER_REJECT; }
     if (!isDisplayed(el) && style(el).display !== 'contents') {
       // Not rendered: if it holds any text the selection would silently differ from what is seen.
       if (normalize(textContent(el) ?? '')) bad ??= 'not_visible';
@@ -130,7 +196,7 @@ function readRange(doc: Document, range: Range, excluded: (el: Element) => boole
     if (!parent) continue;
     const styleParent = textAssignedSlot(t) ?? parent;
     if (style(styleParent).visibility !== 'visible') { bad ??= 'not_visible'; continue; }
-    if (oracle.verdict(styleParent, parent, textRect(doc, t), firstLineRect(doc, t), scroll) !== 'visible') { bad ??= 'not_visible'; continue; }
+    if (!visible(t)) { bad ??= 'not_visible'; continue; }
     const block = blockOf(parent);
     if (lastBlock !== null && block !== lastBlock) parts.push(' ');
     lastBlock = block;
@@ -144,7 +210,8 @@ function readRange(doc: Document, range: Range, excluded: (el: Element) => boole
   if (text.length > MAX_SELECTION_CHARS) return { status: 'too_long' };
   if (!text) return { status: 'no_selection' };
   const redactions = r.counts.email + r.counts.card + r.counts.phone + r.counts.address + r.counts.iban;
-  return { status: 'ok', text, heading: headingBefore(doc, sc, excluded), redactions };
+  const h = headingBefore(doc, sc, excluded, visible);
+  return { status: 'ok', text, heading: headingText(h), context: contextBefore(doc, sc, h, excluded, visible), redactions };
 }
 
 function instantNow(): string {
@@ -175,7 +242,7 @@ export function readSelection(doc: Document, req: SelectionRequest, opts: Snapsh
     out = read.status === 'ok'
       ? { ...base, status: 'ok', selection: {
           evidenceId: `ev_sel_${sha256Hex(`${snap.sanitizedUrl}\u0000${read.text}`).slice(0, 20)}`, text: read.text,
-          heading: read.heading, visibility: 'visible', redactions: read.redactions,
+          heading: read.heading, context: read.context, visibility: 'visible', redactions: read.redactions,
         } }
       : { ...base, status: read.status, selection: null };
   }

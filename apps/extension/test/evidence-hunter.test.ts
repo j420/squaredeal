@@ -90,50 +90,67 @@ describe('huntTarget / observedPlaces', () => {
   });
 });
 
-describe('judgeSelection: scope rules (REVIEW §7 F08)', () => {
+describe('judgeSelection: scope rules (REVIEW §7 F08; independent review #1 fail-closed)', () => {
+  const ANSWER = 'Cancellation takes effect at the time we receive your request.';
   it('unscoped clause on the same merchant applies', async () => {
-    const j = judgeSelection(selection('Cancellation takes effect at the time we receive your request.'), await offerFor());
+    const j = judgeSelection(selection(ANSWER, { heading: 'Help centre', context: 'Cancelling' }), await offerFor());
     expect(j.applicability).toBe('applies');
     expect(j.findings).toEqual([]);
     expect(j.scope).toMatchObject({ merchantKey: 'shop.fictional.test', language: 'en' });
     expect(j.scope.planId).toBeUndefined();
   });
-  it('a clause naming the checked plan applies (planId = selected option)', async () => {
+  it('a clause naming only the checked plan applies (planId = selected option); determiners are fine', async () => {
     const offer = await offerFor();
-    const j = judgeSelection(selection('On the Annual plan, cancellation takes effect at the time we receive your request.'), offer);
+    const j = judgeSelection(selection('On your Annual plan, cancellation takes effect at the time we receive your request.'), offer);
     expect([j.applicability, j.scope.planId, j.namesCheckoutPlan]).toEqual(['applies', offer.selectedOptionId, true]);
+    expect(judgeSelection(selection('You can cancel your plan at any time. Cancellation takes effect at the time we receive your request.'), offer).applicability).toBe('applies');
   });
-  it('another plan of the same checkout → does_not_apply, with a reason naming both plans', async () => {
+  it('another option of the same checkout → does_not_apply, with a reason naming both plans', async () => {
     const j = judgeSelection(selection('On the Monthly plan, cancellation takes effect immediately.'), await offerFor());
     expect(j.applicability).toBe('does_not_apply');
-    expect(j.findings.map(findingText)).toEqual(['It is about the Monthly plan, but the checkout you checked is for Annual.']);
+    expect(j.findings.map(findingText)).toEqual(['It is about “Monthly”, but the checkout you checked is for Annual.']);
   });
-  it('the heading alone can scope the text to another plan/region (FAQ section)', async () => {
-    const j = judgeSelection(selection('Cancellation takes effect immediately.', { heading: 'Frequently asked questions — Monthly plan for customers in the United Kingdom' }), await offerFor());
-    expect(j.applicability).toBe('does_not_apply');
-    expect(j.findings.map((f) => f.kind)).toEqual(['other_plan', 'region']);
+
+  // Every case the independent review found USED must now be NOT used.
+  const ATTACKS: [string, Parameters<typeof selection>[1], string][] = [
+    ['Plan: Family. ' + ANSWER, {}, 'other_plan'],
+    ['FAMILY PLAN: ' + ANSWER, {}, 'other_plan'],
+    ['On the family plan, ' + ANSWER, {}, 'other_plan'],
+    ['On the monthly plan, ' + ANSWER, {}, 'other_plan'],
+    ['On the Mоnthly plan, ' + ANSWER, {}, 'unusual_characters'], // Cyrillic "о"
+    ['On the Ｍonthly plan, ' + ANSWER, {}, 'unusual_characters'], // fullwidth "Ｍ"
+    ['For Family memberships, ' + ANSWER, {}, 'other_plan'],
+    ['Premium tier: ' + ANSWER, {}, 'other_plan'],
+    ['California residents: ' + ANSWER, {}, 'region'],
+    ['For u.s. customers, ' + ANSWER, {}, 'region'],
+    ['For customers in Brazil, ' + ANSWER, {}, 'region'],
+    ['For UK customers, ' + ANSWER, {}, 'region'],
+    ['Customers outside the EU: ' + ANSWER, {}, 'region'],
+    ['These terms applied until 31 December 2019. ' + ANSWER, {}, 'dated'],
+    ['This page has been replaced by our new terms. ' + ANSWER, {}, 'outdated'],
+    ['Valid through the end of the promotion. ' + ANSWER, {}, 'outdated'],
+    [ANSWER, { heading: 'Archived terms (previous version)' }, 'outdated'],
+    [ANSWER, { heading: 'Help centre', context: 'Family plan' }, 'other_plan'], // a styled non-heading title just before
+    [ANSWER, { heading: 'Frequently asked questions — Monthly plan for customers in the United Kingdom' }, 'other_plan'],
+    ['Cancellation costs £5. ' + ANSWER, {}, 'foreign_currency'],
+    ['Cancellation costs CA$5. ' + ANSWER, {}, 'foreign_currency'],
+    ['Cancellation costs A$5 or HK$40. ' + ANSWER, {}, 'foreign_currency'],
+    ['On the Annual and Monthly plans, ' + ANSWER, {}, 'several_plans'],
+  ];
+  it.each(ATTACKS)('not used: %s', async (text, o, kind) => {
+    const j = judgeSelection(selection(text, o), await offerFor());
+    expect(j.applicability).not.toBe('applies');
+    // A plan named in two ways ("FAMILY PLAN: Cancellation …") is reported as several plans: also not used.
+    expect(j.findings.map((f) => (f.kind === 'several_plans' && kind === 'other_plan' ? 'other_plan' : f.kind))).toContain(kind);
+    expect(j.findings.map(findingText).every((t) => t.length > 0)).toBe(true);
   });
-  it('a named region the checkout does not state → unknown applicability, not used', async () => {
-    for (const t of ['For UK customers, cancellation takes effect immediately.', 'Customers in the European Union: cancellation takes effect immediately.', 'In Canada, cancellation takes effect immediately.']) {
-      const j = judgeSelection(selection(t), await offerFor());
-      expect(j.applicability, t).toBe('unknown');
-      expect(j.findings[0]?.kind, t).toBe('region');
-    }
-    // "us" as a pronoun is not a region.
-    expect(judgeSelection(selection('Contact us and cancellation takes effect at the time we receive your request.'), await offerFor()).applicability).toBe('applies');
+  it('"us" the pronoun and "US$" are not scope signals', async () => {
+    expect(judgeSelection(selection('Contact us and ' + ANSWER.toLowerCase()), await offerFor()).applicability).toBe('applies');
+    expect(judgeSelection(selection('There is no fee (US$0). ' + ANSWER), await offerFor()).findings.map((f) => f.kind)).not.toContain('foreign_currency');
   });
-  it('an unlisted named plan, several plans, a foreign currency, an archived version or another language are not used', async () => {
-    const offer = await offerFor();
-    const kinds = (t: string, o: Parameters<typeof selection>[1] = {}) => { const j = judgeSelection(selection(t, o), offer); return [j.applicability, j.findings.map((f) => f.kind)]; };
-    expect(kinds('On the Family plan, cancellation takes effect immediately.')).toEqual(['does_not_apply', ['other_plan']]);
-    expect(kinds('On the Annual and Monthly plans, cancellation takes effect immediately.')).toEqual(['unknown', ['several_plans']]);
-    expect(kinds('Cancellation costs £5.')).toEqual(['unknown', ['foreign_currency']]);
-    expect(kinds('Cancellation takes effect immediately.', { heading: 'Archived terms (previous version)' })).toEqual(['unknown', ['outdated']]);
-    expect(kinds('These terms no longer apply. Cancellation takes effect immediately.')).toEqual(['unknown', ['outdated']]);
-    expect(kinds('La cancelación es inmediata.', { language: 'es' })).toEqual(['unknown', ['language']]);
-  });
-  it('another website → does_not_apply', async () => {
-    const j = judgeSelection(selection('Cancellation takes effect immediately.', { url: 'https://other.fictional.test/help' }), await offerFor());
+  it('another language or another website → not used', async () => {
+    expect(judgeSelection(selection('La cancelación es inmediata.', { language: 'es' }), await offerFor()).findings.map((f) => f.kind)).toContain('language');
+    const j = judgeSelection(selection(ANSWER, { url: 'https://other.fictional.test/help' }), await offerFor());
     expect(j.applicability).toBe('does_not_apply');
     expect(findingText(j.findings[0] as never)).toBe('It is from a different website (other.fictional.test) than the checkout (shop.fictional.test).');
   });
