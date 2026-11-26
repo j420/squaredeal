@@ -38,6 +38,7 @@ export function buildScopes(capture: CaptureResult, idx: CaptureIndex): Scopes {
     const t = (idx.byId.get(r.labelEvidenceId)?.norm ?? '').toLowerCase();
     names.set(r.labelEvidenceId, t.length >= 3 && t.length <= 40 ? new RegExp(`(?<![a-z0-9])${esc(t)}(?![a-z0-9])`) : null);
   }
+  const anyBoxChecked = capture.controls.some((c) => c.kind === 'checkbox' && c.state === 'checked');
   const scopes = new Map<string, Set<string>>();
   for (const r of radios) {
     const set = new Set<string>([r.labelEvidenceId]);
@@ -54,6 +55,9 @@ export function buildScopes(capture: CaptureResult, idx: CaptureIndex): Scopes {
         }
       }
     }
+    // The page's "Due today" total is the selected plan's due-now amount only when nothing else is in
+    // it: the radio is checked and no add-on checkbox is checked (fee lines are separate snippets).
+    if (radios.length > 1 && r.state === 'checked' && !anyBoxChecked) for (const s of pageLevel) if (s.role === 'total') set.add(s.evidenceId);
     scopes.set(r.labelEvidenceId, set);
   }
   const boxes = capture.controls.filter((c) => c.kind === 'checkbox');

@@ -26,7 +26,7 @@ const CANCEL = {
 } as const;
 const ACCESS = { w1: 'You keep access until the end of your trial or billing period.', w2: 'Access ends as soon as you submit a cancellation request.' } as const;
 
-export type TrialOpts = { cancel?: keyof typeof CANCEL; processing?: keyof typeof PROCESSING; access?: keyof typeof ACCESS; faq?: boolean; extraNode?: boolean; selected?: 'annual' | 'monthly' };
+export type TrialOpts = { cancel?: keyof typeof CANCEL; processing?: keyof typeof PROCESSING; access?: keyof typeof ACCESS; faq?: boolean; extraNode?: boolean; selected?: 'annual' | 'monthly'; absences?: boolean; addOnChecked?: boolean };
 export function storeTrial(o: TrialOpts = {}) {
   const sel = o.selected ?? 'annual';
   const name = sel === 'annual' ? 'Annual' : 'Monthly';
@@ -54,6 +54,11 @@ export function storeTrial(o: TrialOpts = {}) {
     { id: 'terms_renewal', role: 'terms', text: renewal },
     { id: 'terms_cancel_note', role: 'terms', text: 'You can cancel from your account page or by contacting support.' },
     { id: 'terms_prices', role: 'terms', text: 'Prices are in US dollars (USD): Annual $119.88 per year; Monthly $12.99 per month; Priority Support $4.99 per month.' },
+    ...(o.absences ? [
+      { id: 'no_other', role: 'terms', text: 'There are no other charges.' } as Sc,
+      { id: 'no_term', role: 'terms', text: 'There is no minimum term.' } as Sc,
+      { id: 'no_fee', role: 'terms', text: 'There is no cancellation fee.' } as Sc,
+    ] : []),
     ...(o.faq ? [
       { id: 'faq_h', role: 'heading', text: 'Frequently asked questions — Monthly plan for customers in the United Kingdom' } as Sc,
       { id: 'faq_a1', role: 'other', text: 'Yes. On the Monthly plan for UK customers, cancellation takes effect immediately and unused days are refunded pro rata.' } as Sc,
@@ -64,7 +69,7 @@ export function storeTrial(o: TrialOpts = {}) {
   return build(snips, [
     ctl('plan-annual', 'radio', 'annual', sel === 'annual', 'plan'),
     ctl('plan-monthly', 'radio', 'monthly', sel === 'monthly', 'plan'),
-    ctl('addon', 'checkbox', 'addon', false, null),
+    ctl('addon', 'checkbox', 'addon', o.addOnChecked ?? false, null),
   ]);
 }
 

@@ -356,3 +356,18 @@ export function sameValue(field: FieldId, a: FieldValue, b: FieldValue): boolean
 
 /** Fields whose value itself can be a negation ("does not renew", "not included", "not optional"). */
 export const NEGATION_IN_VALUE: ReadonlySet<FieldId> = new Set<FieldId>(['recurringPeriod', 'extraFeesIncluded', 'addOnOptional', 'effectiveOn']);
+
+/**
+ * Evidenced absence from an explicit WHOLE sentence (lead request; contract gap). The quote must be
+ * the entire sentence and match exactly one of these forms, so any qualifier, condition or scope
+ * ("for annual plans", "unless …", "after the first year", "other than …") breaks the match.
+ * Absence is never inferred from silence.
+ */
+export type Absence = 'fixedCharges' | 'extraFees' | 'minimumTermPeriods' | 'exitFee';
+export function deriveAbsence(sentence: string): Absence[] {
+  const t = lc(sentence).replace(/[.!]+$/, '').trim();
+  if (/^(?:there are no other charges(?: or fees)?|no other charges(?: or fees)?)$/.test(t)) return ['fixedCharges', 'extraFees'];
+  if (/^(?:there is no minimum term|no minimum term)$/.test(t)) return ['minimumTermPeriods'];
+  if (/^(?:there is no cancellation fee|there are no cancellation fees|no cancellation fees?)$/.test(t)) return ['exitFee'];
+  return [];
+}

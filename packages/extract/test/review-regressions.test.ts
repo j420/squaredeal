@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { CaptureResult, OfferProposal } from '@sd/domain';
-import { evaluate } from '../../engine/src/index.js';
+import { evaluate, planExits, trueTotal } from '../../engine/src/index.js';
 import { B_NOW, caseBIntent } from '../../engine/test/fixtures.js';
 import { buildN1Payload, compileOffer, DERIVERS, rulesClaims, rulesExtract, validateProposal } from '../src/index.js';
 import { capture, CTX, honestTrial, mealKit, radio } from './fixtures.js';
@@ -202,6 +202,21 @@ describe('store scenarios end to end (rules-only → validate → compile → en
     expect((await run('trial H', storeTrial({ faq: true }), 'cancel T-24h', LATE)).state).toBe('VIOLATION_FOUND');
     expect((await run('trial I', storeTrial({ extraNode: true }), 'cancel T-24h', LATE)).state).toBe('VIOLATION_FOUND');
   });
+  it('honest trial with explicit absence sentences: definite outcomes incl. a SUPPORTED exit plan', async () => {
+    const c = storeTrial({ absences: true });
+    expect((await run('trial A + absences', c, 'no cancel', null)).state).toBe('VIOLATION_FOUND');
+    expect((await run('trial A + absences', c, 'cancel at purchase', B_NOW)).state).toBe('SUPPORTED_IN_MODEL');
+    expect((await run('trial A + absences', c, 'cancel T-24h', LATE)).state).toBe('VIOLATION_FOUND');
+    expect((await run('trial B + absences', storeTrial({ absences: true, cancel: 'w2' }), 'cancel T-24h', LATE)).state).toBe('SUPPORTED_IN_MODEL');
+    expect((await run('trial C + absences', storeTrial({ absences: true, cancel: 'w3' }), 'cancel T-24h', LATE)).state).toBe('UNRESOLVED');
+    const { offer } = await compileOffer(rulesExtract(c)!, c, CTX);
+    const ex = planExits({ offer, intent: caseBIntent({ accessUntil: '2026-12-02T00:00:00Z' }), now: B_NOW });
+    rows.push({ scenario: 'trial A + absences', plan: 'planExits, access until 2 Dec', state: `${ex.state}, latest robust request ${ex.planSearch?.latestRobustRequestAt[0]?.at ?? '-'}` });
+    expect(ex.state).toBe('SUPPORTED_IN_MODEL');
+    // trial end 3 Dec 00:00 − 72 h processing − 1 s (strict "before")
+    expect(ex.planSearch?.latestRobustRequestAt[0]?.at).toBe('2026-11-29T23:59:59Z');
+    expect(trueTotal({ offer, intent: caseBIntent(), now: B_NOW }).dueNow).toEqual({ currency: 'USD', minor: '0' });
+  });
   it('meal kit (A/B): intro plan vs one box ≤ $25 → VIOLATION (definite on quantity; known charges $69.97)', async () => {
     for (const [n, c] of [['meal A', storeMeal()], ['meal B', storeMeal({ shippingIncluded: false })]] as const) {
       const { offer } = await compileOffer(rulesExtract(c)!, c, CTX);
@@ -227,5 +242,49 @@ describe('guard does not over-reject the honest fixtures', () => {
     expect(validateProposal(rulesExtract(honestTrial()), honestTrial()).rejected).toEqual([]);
     expect(validateProposal(rulesExtract(mealKit()), mealKit()).rejected).toEqual([]);
     expect(radio).toBeTypeOf('function');
+  });
+});
+
+describe('evidenced absence from explicit whole sentences', () => {
+  it('exact sentences map to not_applicable with the exact cite', async () => {
+    const { offer } = await compiled(capture([
+      { id: 'h', role: 'heading', text: 'Plan' },
+      { id: 'a', role: 'terms', text: 'There are no other charges.' },
+      { id: 'b', role: 'terms', text: 'There is no minimum term. There is no cancellation fee.' },
+    ]));
+    const o = offer.options[0]!;
+    expect(o.fixedCharges).toEqual({ kind: 'not_applicable', refs: [{ evidenceId: 'ev_a', quote: 'There are no other charges', start: 0, end: 26 }] });
+    expect(o.extraFees.kind).toBe('not_applicable');
+    expect(o.minimumTermPeriods).toMatchObject({ kind: 'not_applicable', refs: [{ evidenceId: 'ev_b', quote: 'There is no minimum term' }] });
+    expect(o.exitFee).toMatchObject({ kind: 'not_applicable', refs: [{ evidenceId: 'ev_b', quote: 'There is no cancellation fee' }] });
+  });
+  it.each([
+    'There are no other charges for annual plans.',
+    'There are no other charges other than shipping.',
+    'There is no cancellation fee unless you cancel in the first month.',
+    'No cancellation fee after the first year.',
+    'Except for shipping, there are no other charges.',
+    'There is no minimum term on the Monthly plan.',
+  ])('qualified: "%s" → stays unknown', async (t) => {
+    const { offer } = await compiled(capture([{ id: 'h', role: 'heading', text: 'Plan' }, { id: 'a', role: 'terms', text: t }]));
+    const o = offer.options[0]!;
+    for (const k of ['fixedCharges', 'extraFees', 'minimumTermPeriods', 'exitFee'] as const) expect(o[k].kind, k).toBe('unknown');
+  });
+  it('a suspicious absence sentence never counts', async () => {
+    const { offer } = await compiled(capture([{ id: 'h', role: 'heading', text: 'Plan' }, { id: 'a', role: 'terms', text: 'There is no cancellation fee.', vis: 'suspicious' }]));
+    expect(offer.options[0]!.exitFee.kind).toBe('unknown');
+  });
+  it('"no other charges" next to "shipping is extra" → extraFees conflict, never not_applicable', async () => {
+    const { offer } = await compiled(capture([{ id: 'h', role: 'heading', text: 'Plan' }, { id: 'a', role: 'terms', text: 'There are no other charges.' }, { id: 's', role: 'terms', text: 'Shipping is calculated at checkout.' }]));
+    expect(offer.options[0]!.extraFees.kind).toBe('conflict');
+  });
+  it('store honest trial with absence sentences: due now $0 from the page total, all absences evidenced', async () => {
+    const { offer } = await compiled(storeTrial({ absences: true }));
+    const a = offer.options.find((o) => o.label === 'Annual')!;
+    expect(a.dueNow).toMatchObject({ kind: 'observed', value: { currency: 'USD', minor: '0' } });
+    for (const k of ['fixedCharges', 'extraFees', 'minimumTermPeriods', 'exitFee'] as const) expect(a[k].kind, k).toBe('not_applicable');
+    // With an add-on checked the page total is not the plan's due-now amount.
+    const withAddOn = (await compiled(storeTrial({ absences: true, addOnChecked: true }))).offer.options.find((o) => o.label === 'Annual')!;
+    expect(withAddOn.dueNow.kind).toBe('unknown');
   });
 });

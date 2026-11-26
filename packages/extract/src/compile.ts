@@ -28,11 +28,12 @@ import {
 } from '@sd/domain';
 import { asClaims, distinctValues, valueKey, type ClaimSet, type Claims, type OptionClaims } from './claims.js';
 import {
-  deriveAddOnAppliesTo, deriveProcessingMaxHours, deriveZone, hasUnparsedRecurrence, type Cadence, deriveSeriesCadence, isOneTimePurchaseQuote, sameValue,
+  deriveAbsence, deriveAddOnAppliesTo, deriveProcessingMaxHours, deriveZone, hasUnparsedRecurrence, type Absence, type Cadence, deriveSeriesCadence, isOneTimePurchaseQuote, sameValue,
   type FieldId, type FieldValue, type Period,
 } from './derive.js';
 import { checkCite, groundValue, indexCapture, type CaptureIndex } from './evidence-index.js';
-import { candidateQuotes, hasForeignCurrency, lc, moneyTokens, qualifierReason } from './text.js';
+import { buildScopes } from './scope.js';
+import { candidateQuotes, clauseContext, hasForeignCurrency, lc, moneyTokens, qualifierReason } from './text.js';
 import type { Rejection } from './validate.js';
 
 export type CompileContext = { now: Instant; merchantKey: string; zone: 'UTC' };
@@ -134,7 +135,35 @@ function seriesCadence(cites: Claims<FieldValue>, idx: CaptureIndex): { cadence:
   return f ? { cadence: f.cadence, extra: [f.claim] } : 'none';
 }
 
-function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string>, recurrenceUnparsed: boolean): BuiltOption {
+type AbsenceCites = ReadonlyMap<Absence, Claims<FieldValue>>;
+
+/** Whole-sentence absence statements in the given snippets (exact cite, no surrounding clause text). */
+function absenceCites(snippetIds: Iterable<string>, idx: CaptureIndex): Map<Absence, Claims<FieldValue>> {
+  const out = new Map<Absence, Claims<FieldValue>>();
+  for (const ev of snippetIds) {
+    const e = idx.byId.get(ev);
+    if (!e || e.snippet.visibility !== 'visible') continue;
+    for (const q of candidateQuotes(e.snippet.text)) {
+      const kinds = deriveAbsence(q);
+      if (kinds.length === 0) continue;
+      const quote = normalizeText(q);
+      const ctx = clauseContext(e.norm, quote);
+      // Whole sentence only: nothing else in its clause, and the quote occurs exactly once.
+      if (!ctx || ctx.prefix.trim() !== '' || ctx.suffix.replace(/[.!]/g, '').trim() !== '' || !checkCite({ evidenceId: ev, quote }, idx).ok) continue;
+      for (const k of kinds) {
+        const list = out.get(k) ?? [];
+        // One cite per sentence: "…charges." and "…charges" are the same statement; keep the shorter.
+        const same = list.findIndex((c) => c.cite.evidenceId === ev && (c.cite.quote.startsWith(quote) || quote.startsWith(c.cite.quote)));
+        if (same < 0) list.push({ value: true, cite: { evidenceId: ev, quote }, source: 'rules' });
+        else if (quote.length < (list[same]?.cite.quote.length ?? 0)) list[same] = { value: true, cite: { evidenceId: ev, quote }, source: 'rules' };
+        out.set(k, list);
+      }
+    }
+  }
+  return out;
+}
+
+function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string>, recurrenceUnparsed: boolean, absent: AbsenceCites): BuiltOption {
   const oneTimeCites = o.recurringPeriod.filter((c) => c.value === 'one_time' && isOneTimePurchaseQuote(c.cite.quote));
   const periods = distinctValues(o.recurringPeriod);
   const onlyOneTime = periods.length === 1 && periods[0] === 'one_time';
@@ -149,7 +178,8 @@ function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string
   let fixedCharges: Fact<ChargeSeries>;
   const counts = distinctValues(o.fixedChargeCount);
   const amts = distinctValues(o.fixedChargeAmount);
-  if (!hasSeries) fixedCharges = oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : unknownF('fixedCharges');
+  const absentFixed = absent.get('fixedCharges');
+  if (!hasSeries) fixedCharges = oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : absentFixed ? { kind: 'not_applicable', refs: refsOfClaims(idx, absentFixed) } : unknownF('fixedCharges');
   else if (counts.length > 1 || amts.length > 1) fixedCharges = conflictF(conflictRefs(idx, [...o.fixedChargeCount, ...o.fixedChargeAmount] as Claims<FieldValue>));
   else if (counts.length === 1 && counts[0] === 0) fixedCharges = { kind: 'not_applicable', refs: refsOfClaims(idx, o.fixedChargeCount) };
   else if (counts.length === 0) fixedCharges = unknownF('fixedCharges.count');
@@ -206,10 +236,13 @@ function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string
 
   // extra fees
   const fees = distinctValues(o.extraFeesIncluded);
-  const extraFees: Fact<OfferOption['extraFees'] extends Fact<infer M> ? M : never> = fees.length > 1
-    ? conflictF(conflictRefs(idx, o.extraFeesIncluded as Claims<FieldValue>))
-    : fees[0] === true ? { kind: 'not_applicable', refs: refsOfClaims(idx, o.extraFeesIncluded) }
-      : fees[0] === false ? unknownF('extraFees', 'stated as extra; amount not stated') : unknownF('extraFees');
+  const absentExtra = absent.get('extraFees');
+  type FeeFact = Fact<OfferOption['extraFees'] extends Fact<infer M> ? M : never>;
+  let extraFees: FeeFact;
+  if (fees.length > 1) extraFees = conflictF(conflictRefs(idx, o.extraFeesIncluded as Claims<FieldValue>));
+  else if (fees[0] === true) extraFees = { kind: 'not_applicable', refs: refsOfClaims(idx, o.extraFeesIncluded, absentExtra ?? []) };
+  else if (fees[0] === false) extraFees = absentExtra ? conflictF(refsOfClaims(idx, o.extraFeesIncluded, absentExtra), 'extra charges stated alongside "no other charges"') : unknownF('extraFees', 'stated as extra; amount not stated');
+  else extraFees = absentExtra ? { kind: 'not_applicable', refs: refsOfClaims(idx, absentExtra) } : unknownF('extraFees');
 
   const option: OfferOption = {
     id: o.optionKey,
@@ -219,8 +252,8 @@ function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string
     fixedCharges,
     recurring,
     extraFees,
-    minimumTermPeriods: oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : unknownF('minimumTermPeriods'),
-    exitFee: oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : unknownF('exitFee'),
+    minimumTermPeriods: oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : absent.get('minimumTermPeriods') ? { kind: 'not_applicable', refs: refsOfClaims(idx, absent.get('minimumTermPeriods') ?? []) } : unknownF('minimumTermPeriods'),
+    exitFee: oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : absent.get('exitFee') ? { kind: 'not_applicable', refs: refsOfClaims(idx, absent.get('exitFee') ?? []) } : unknownF('exitFee'),
   };
   return { option, trial: o.trialDays, recurringFromTrial };
 }
@@ -305,7 +338,17 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
 
   scanUnsupported(capture, idx, ctx, unsupported);
   const recurrenceUnparsed = idx.visible.some((s) => hasUnparsedRecurrence(s.text));
-  const built = uniqueOptions.map((o) => buildOption(o, idx, unsupported, recurrenceUnparsed));
+  // Absence sentences: an option's own scope (label, controlId group, name-scoped text) plus page-level
+  // text, which applies to every option (an unqualified whole sentence has no plan scope).
+  const sc = buildScopes(capture, idx);
+  const boxIds = new Set(capture.controls.filter((c) => c.kind === 'checkbox').map((c) => c.controlId));
+  const addOnText = new Set(idx.visible.filter((x) => capture.controls.some((c) => c.kind === 'checkbox' && c.labelEvidenceId === x.evidenceId) || (x.controlId !== undefined && boxIds.has(x.controlId))).map((x) => x.evidenceId));
+  const pageIds = sc.pageLevel.map((x) => x.evidenceId).filter((ev) => !addOnText.has(ev));
+  const built = uniqueOptions.map((o) => {
+    const own = sc.optionScope(o.labelCite.evidenceId);
+    const ids = sc.radios.length === 0 ? idx.visible.map((x) => x.evidenceId).filter((ev) => !addOnText.has(ev)) : [...(own ?? []), ...pageIds];
+    return buildOption(o, idx, unsupported, recurrenceUnparsed, absenceCites(new Set(ids), idx));
+  });
 
   // selected option: the checked radio whose label is the option's label evidence.
   const radios = capture.controls.filter((c) => c.kind === 'radio');

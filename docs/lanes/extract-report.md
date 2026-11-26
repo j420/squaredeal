@@ -208,6 +208,30 @@ Fixed-series timing is now flagged honestly. The first further charge is still p
 
 **Checks after these fixes:** tsc 0, eslint 0, depcruise ✔ (148 modules, 430 deps), `pnpm test:unit` 541/541, `pnpm test:property` 17/17.
 
+## Evidenced absence from explicit sentences + page total (lead addendum)
+
+**What changed:**
+- Absence of fixed charges, extra fees, minimum term and exit fee is now evidenced from these exact whole sentences: "There are no other charges." / "No other charges (or fees)." → fixedCharges **and** extraFees `not_applicable`; "There is no minimum term." → minimumTermPeriods; "There is no cancellation fee." / "No cancellation fee(s)." → exitFee.
+- The sentence must be its entire clause. Any qualifier, condition, plan scope or exception breaks the match ("for annual plans", "other than shipping", "unless …", "after the first year", "on the Monthly plan").
+- Suspicious snippets never count. Silence never counts.
+- "No other charges" next to "shipping is calculated at checkout" makes extraFees a `conflict`.
+- Scope: the option's own scope plus page-level text (an unqualified whole sentence has no plan scope).
+- No domain change was needed; this lives in `deriveAbsence` + `compileOffer`.
+- The page's "Due today" **total** grounds the selected plan's `dueNow`, but only when its radio is checked and no add-on is checked. With an add-on checked, dueNow stays unknown (tested).
+
+**Store scenarios with the absence sentences** (lane D adds them where true; my store fixture adds them to the honest trial). These are real engine outputs from the test run:
+
+| Scenario | Plan | Decision |
+|---|---|---|
+| trial A + absences | no cancel | VIOLATION_FOUND (due now $0 from the page total) |
+| trial A + absences | cancel at purchase | **SUPPORTED_IN_MODEL** |
+| trial A + absences | cancel T-24h | VIOLATION_FOUND |
+| trial B + absences (request-effective) | cancel T-24h | **SUPPORTED_IN_MODEL** |
+| trial C + absences (ambiguous) | cancel T-24h | UNRESOLVED |
+| trial A + absences | planExits, access needed until 2 Dec | SUPPORTED_IN_MODEL; latest robust request 2026-11-29T23:59:59Z (= trial end − 72 h − 1 s) |
+
+**Checks:** tsc 0, eslint 0, depcruise ✔ (148 modules, 431 deps), unit 552/552, property 17/17.
+
 ## Privacy / architecture impact
 No network, DOM, storage, clock or randomness in `src` (lint-enforced). The only dependencies are `@sd/domain` and `zod`
 (depcruise `extract-pure` passes). The N1 payload excludes suspicious snippets, the URL, title and control state.
