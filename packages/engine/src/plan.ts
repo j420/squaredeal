@@ -1,0 +1,190 @@
+/**
+ * Plan query (F07 Exit Before Entry, F09 Decision Rescue, F12/F13 option matching): candidate
+ * generation, robust-plan selection and ranking. The intent (budget etc.) is never modified.
+ */
+import {
+  CONSTRAINT_IDS, epochSec, isDeterminate, minorOf, nthOccurrence,
+  type ConstraintId, type CoverageGap, type DecisionState, type Fact, type Money, type Offer, type Plan, type Witness,
+} from '@sd/domain';
+import { evalPlan, missingOf, planEdits, type Env, type PlanEval } from './aggregate.js';
+import { resolveTimeRef } from './cashflow.js';
+import { addOnField } from './fields.js';
+import type { Breakpoint, PlanCandidate, PlanSearch } from './types.js';
+import { at, cmpBig, cmpMoneyNullable, cmpStr, normalizePlan, planId, sortGaps, uniqSorted } from './util.js';
+
+export function baselinePlan(offer: Offer, purchaseAt: string): Plan {
+  return normalizePlan({ optionId: offer.selectedOptionId, addOnIds: offer.addOns.filter((a) => a.initiallySelected).map((a) => a.id), purchaseAt, cancelRequestAt: null });
+}
+
+/** Values a fact may take across its readings; unknown/conflict/not_applicable → []. */
+function readings<T>(f: Fact<T>): T[] {
+  if (isDeterminate(f)) return [f.value];
+  if (f.kind === 'alternatives') return f.candidates.map((c) => c.value);
+  return [];
+}
+
+/** Boundary-derived cancel-request candidates (README "Candidate cancel times"). */
+function cancelCandidates(env: Env, optionId: string, P: bigint, H: bigint): bigint[] {
+  const { offer, zone, limits } = env;
+  const option = offer.options.find((o) => o.id === optionId);
+  if (!option || option.recurring.kind === 'not_applicable') return [];
+  const out = new Set<bigint>([P]);
+  const c = offer.cancellation;
+  const eff = readings(c.effectiveOn);
+  const effs: ('request' | 'completion')[] = eff.length > 0 ? eff : ['request', 'completion'];
+  const incls = readings(c.inclusivity);
+  const incl: ('before' | 'at_or_before')[] = incls.length > 0 ? incls : ['before'];
+  const dmaxes = readings(c.processing).map((p) => (p.maxClosed ? BigInt(p.maxSec) : BigInt(p.maxSec) - 1n)).filter((d) => d >= 0n);
+  const cuts = readings(c.cutoff).map((t) => resolveTimeRef(t, P, zone));
+  for (const rec of readings(option.recurring)) {
+    const first = at(resolveTimeRef(rec.first, P, zone));
+    for (let k = 0; k < limits.maxEventsPerWorld; k++) {
+      const ck = epochSec(nthOccurrence(first, rec.period, k, zone));
+      const cutoffs = new Set<bigint>([ck]);
+      if (k === 0) { for (const x of cuts) if (x <= ck) cutoffs.add(x); }
+      for (const cut of cutoffs) for (const e of effs) for (const i of incl) {
+        const ds = e === 'completion' ? (dmaxes.length > 0 ? dmaxes : [0n]) : [0n];
+        for (const d of ds) {
+          const latest = cut - d - (i === 'before' ? 1n : 0n);
+          for (const x of [latest, latest + 1n]) if (x >= P && x < H) out.add(x);
+        }
+      }
+      if (ck >= H) break;
+    }
+  }
+  return [...out].sort(cmpBig);
+}
+
+export type Candidates = { plans: Plan[]; gaps: CoverageGap[]; blockedToggleGaps: CoverageGap[] };
+
+export function generateCandidates(env: Env, now: string, searchOptions: boolean): Candidates {
+  const { offer, intent, limits } = env;
+  const base = baselinePlan(offer, now);
+  const gaps: CoverageGap[] = [];
+  const blockedToggleGaps: CoverageGap[] = [];
+  const toggleable: string[] = [];
+  for (const a of [...offer.addOns].sort((x, y) => cmpStr(x.id, y.id))) {
+    if (isDeterminate(a.optional)) { if (a.optional.value) toggleable.push(a.id); }
+    else if (a.initiallySelected) blockedToggleGaps.push({ kind: 'missing_field', field: addOnField(a.id, 'optional') });
+  }
+  if (toggleable.length > limits.maxToggleableAddOns) {
+    gaps.push({ kind: 'cap', factor: 'toggleable_add_ons', limit: limits.maxToggleableAddOns, actual: toggleable.length });
+    toggleable.length = limits.maxToggleableAddOns;
+  }
+  const fixed = base.addOnIds.filter((id) => !toggleable.includes(id));
+  const addOnSets: string[][] = [];
+  for (let mask = 0; mask < 1 << toggleable.length; mask++) addOnSets.push(uniqSorted([...fixed, ...toggleable.filter((_, i) => (mask >> i) & 1)]));
+  const options = searchOptions ? [...offer.options].map((o) => o.id).sort(cmpStr) : [offer.selectedOptionId];
+  const P = epochSec(now);
+  const H = epochSec(intent.horizonEnd);
+  const all: Plan[] = [];
+  for (const o of options) {
+    const rs = cancelCandidates(env, o, P, H);
+    for (const adds of addOnSets) {
+      all.push({ optionId: o, addOnIds: adds, purchaseAt: now, cancelRequestAt: null });
+      for (const r of rs) all.push({ optionId: o, addOnIds: adds, purchaseAt: now, cancelRequestAt: at(r) });
+    }
+  }
+  // Deterministic order: fewest edits first, then plan id; cap reported, never silent.
+  const ordered = all.map(normalizePlan).sort((a, b) => planEdits(a, base) - planEdits(b, base) || cmpStr(planId(a), planId(b)));
+  if (ordered.length > limits.maxCandidatePlans) {
+    gaps.push({ kind: 'cap', factor: 'candidate_plans', limit: limits.maxCandidatePlans, actual: ordered.length });
+    ordered.length = limits.maxCandidatePlans;
+  }
+  return { plans: ordered, gaps, blockedToggleGaps };
+}
+
+function worstTotal(pe: PlanEval): Money | null {
+  let worst: Money | null = null;
+  for (const w of pe.worlds) {
+    if (w.total === null) return null;
+    if (worst !== null && worst.currency !== w.total.currency) return null;
+    if (worst === null || minorOf(w.total) > minorOf(worst)) worst = w.total;
+  }
+  return worst;
+}
+
+const cancelKey = (p: Plan): bigint => (p.cancelRequestAt === null ? 1n << 62n : epochSec(p.cancelRequestAt));
+
+export type PlanRun = {
+  state: DecisionState;
+  evals: PlanEval[];
+  coverageGaps: CoverageGap[];
+  witnesses: Witness[];
+  search: PlanSearch;
+  recommended: PlanEval | null;
+  requestBreakpoints: Breakpoint[];
+};
+
+export function runPlans(env: Env, plans: Plan[], base: Plan, extraGaps: CoverageGap[], blockedToggleGaps: CoverageGap[]): PlanRun {
+  const { offer } = env;
+  const evals = plans.map((p) => evalPlan(env, p, base));
+  const multiOption = new Set(plans.map((p) => p.optionId)).size > 1 || plans.some((p) => p.optionId !== base.optionId);
+  const cands: (PlanCandidate & { pe: PlanEval })[] = evals.map((pe) => {
+    const changesOption = pe.plan.optionId !== base.optionId;
+    const robust = pe.allSat && pe.coverage.complete && (!changesOption || offer.optionsComplete);
+    const verdicts = (v: 'VIOL' | 'UNK'): ConstraintId[] => CONSTRAINT_IDS.filter((c) => pe.worlds.some((w) => w.constraints[c].verdict === v));
+    return {
+      pe, planId: pe.planId, plan: pe.plan, edits: planEdits(pe.plan, base), robust, worstTotal: worstTotal(pe),
+      violated: verdicts('VIOL'), unresolved: verdicts('UNK'), coverageComplete: pe.coverage.complete, worldIds: pe.worlds.map((w) => w.worldId),
+    };
+  });
+  const robust = cands.filter((c) => c.robust).sort((a, b) =>
+    a.edits - b.edits || cmpMoneyNullable(a.worstTotal, b.worstTotal) || cmpBig(cancelKey(a.plan), cancelKey(b.plan)) || cmpStr(a.planId, b.planId));
+  const best = robust[0] ?? null;
+  const ties = best ? robust.slice(1).filter((c) => c.edits === best.edits && cmpMoneyNullable(c.worstTotal, best.worstTotal) === 0).map((c) => c.plan) : [];
+
+  const optionsGap: CoverageGap[] = multiOption && !offer.optionsComplete ? [{ kind: 'options_incomplete' }] : [];
+  let state: DecisionState;
+  let coverageGaps: CoverageGap[];
+  if (best) { state = 'SUPPORTED_IN_MODEL'; coverageGaps = best.pe.coverage.gaps; }
+  else {
+    coverageGaps = sortGaps([...evals.flatMap((e) => e.coverage.gaps), ...extraGaps, ...blockedToggleGaps, ...optionsGap]);
+    state = coverageGaps.length === 0 && evals.length > 0 ? 'NO_SUPPORTED_PLAN' : 'UNRESOLVED';
+  }
+
+  // Latest robust request time per (option, add-ons), and the first failing candidate after it.
+  const groups = new Map<string, typeof cands>();
+  for (const c of cands) { const k = `${c.plan.optionId}+[${c.plan.addOnIds.join(',')}]`; groups.set(k, [...(groups.get(k) ?? []), c]); }
+  const latestRobustRequestAt: PlanSearch['latestRobustRequestAt'] = [];
+  const requestBreakpoints: Breakpoint[] = [];
+  for (const k of [...groups.keys()].sort(cmpStr)) {
+    const g = (groups.get(k) ?? []).filter((c) => c.plan.cancelRequestAt !== null).sort((a, b) => cmpBig(cancelKey(a.plan), cancelKey(b.plan)));
+    const g0 = groups.get(k)?.[0];
+    if (!g0 || g.length === 0) continue;
+    const rob = g.filter((c) => c.robust);
+    const latest = rob[rob.length - 1] ?? null;
+    const latestR = latest ? cancelKey(latest.plan) : null;
+    const fail = latestR === null ? null : g.find((c) => !c.robust && cancelKey(c.plan) > latestR) ?? null;
+    latestRobustRequestAt.push({
+      optionId: g0.plan.optionId, addOnIds: g0.plan.addOnIds,
+      at: latest?.plan.cancelRequestAt ?? null, firstFailingAfter: fail?.plan.cancelRequestAt ?? null,
+    });
+    if (latest && fail && latestR !== null && cancelKey(fail.plan) === latestR + 1n && fail.plan.cancelRequestAt !== null) {
+      requestBreakpoints.push({ planId: fail.planId, interpretation: {}, param: 'cancelRequestAt', constraintId: 'robust', threshold: fail.plan.cancelRequestAt, at: fail.plan.cancelRequestAt, side: 'closed', below: 'SAT', above: fail.violated.length > 0 ? 'VIOL' : 'UNK' });
+    }
+  }
+
+  let message: string | null = null;
+  if (!best && optionsGap.length > 0) message = 'no matching option among inspected choices';
+  else if (state === 'NO_SUPPORTED_PLAN') message = 'no candidate plan satisfies the confirmed intent in the covered model';
+  else if (!best) message = `no robust plan; unresolved: ${missingOf(coverageGaps).join(', ') || 'see coverage'}`;
+
+  return {
+    state, evals, coverageGaps,
+    witnesses: evals.flatMap((e) => e.witnesses),
+    recommended: best?.pe ?? null,
+    requestBreakpoints,
+    search: {
+      baseline: base,
+      candidates: cands.map((c): PlanCandidate => ({
+        planId: c.planId, plan: c.plan, edits: c.edits, robust: c.robust, worstTotal: c.worstTotal,
+        violated: c.violated, unresolved: c.unresolved, coverageComplete: c.coverageComplete, worldIds: c.worldIds,
+      })),
+      recommended: best?.plan ?? null,
+      ties,
+      latestRobustRequestAt,
+      message,
+    },
+  };
+}

@@ -1,0 +1,212 @@
+/** Property invariants (REVIEW §3, task I1–I8). Fixed seeds; synthetic generated offers only. */
+import { describe, expect, it } from 'vitest';
+import fc from 'fast-check';
+import { addDuration, calendarDays, calendarMonths, epochSec, instantFromEpochSec, minorOf, type Cancellation, type Fact, type Intent, type Offer, type OfferAddOn, type OfferOption, type Plan } from '@sd/domain';
+import { evaluate, planExits, type EngineDecision } from '../src/index.js';
+import { obs, unk, usd } from './fixtures.js';
+
+const NOW = '2026-11-26T00:00:00Z';
+const P = epochSec(NOW);
+const SEED = 20261126;
+const ref = (q: string) => [{ evidenceId: 'ev_gen', quote: q }];
+
+const amount = fc.integer({ min: 0, max: 50000 }).map((n) => usd(n));
+const days = (lo: number, hi: number) => fc.integer({ min: lo, max: hi });
+const factOf = <T>(v: fc.Arbitrary<T>, opts: { na?: boolean; unk?: boolean } = {}): fc.Arbitrary<Fact<T>> => fc.oneof(
+  { weight: 4, arbitrary: v.map((x): Fact<T> => ({ kind: 'observed', value: x, refs: ref('gen observed') })) },
+  ...(opts.na === false ? [] : [{ weight: 2, arbitrary: fc.constant<Fact<T>>({ kind: 'not_applicable', refs: ref('gen na') }) }]),
+  ...(opts.unk === false ? [] : [{ weight: 1, arbitrary: fc.constant<Fact<T>>(unk('gen')) }]),
+);
+const altsOf = <T>(a: T, b: T): fc.Arbitrary<Fact<T>> => fc.record({ src: fc.constantFrom<'wording' | 'hypothesis'>('wording', 'hypothesis'), ex: fc.boolean() })
+  .map(({ src, ex }) => ({ kind: 'alternatives', exhaustive: ex, candidates: [{ altId: 'a', value: a, refs: ref('alt a'), source: 'wording' }, { altId: 'b', value: b, refs: src === 'wording' ? ref('alt b') : [], source: src }] }));
+
+const recurringArb = fc.record({
+  amount, unit: fc.constantFrom('day', 'month'), n: days(1, 3), firstDays: days(0, 20),
+}).map(({ amount: a, unit, n, firstDays }) => ({ amount: a, period: unit === 'day' ? calendarDays(n * 7) : calendarMonths(n), first: { kind: 'after_purchase' as const, offset: calendarDays(firstDays) } }));
+
+const optionArb = (id: string): fc.Arbitrary<OfferOption> => fc.record({
+  quantity: factOf(fc.integer({ min: 0, max: 4 }), { na: false }),
+  dueNow: factOf(amount),
+  fixedCharges: factOf(fc.record({ amount, count: fc.integer({ min: 0, max: 3 }), n: days(1, 14), f: days(0, 14) })
+    .map((x) => ({ amount: x.amount, count: x.count, period: calendarDays(x.n), first: { kind: 'after_purchase' as const, offset: calendarDays(x.f) } }))),
+  recurring: factOf(recurringArb),
+  extraFees: factOf(amount),
+  minimumTermPeriods: factOf(fc.integer({ min: 0, max: 4 })),
+  exitFee: factOf(fc.oneof(amount.map((a) => ({ kind: 'fixed' as const, amount: a })), fc.record({ num: fc.integer({ min: 0, max: 4 }), den: fc.integer({ min: 4, max: 8 }) }).map((x) => ({ kind: 'remaining_fraction' as const, ...x })))),
+}).map((o) => ({ id, label: id, ...o }));
+
+const cancellationArb: fc.Arbitrary<Cancellation> = fc.record({
+  effectiveOn: fc.oneof(factOf(fc.constantFrom<'request' | 'completion'>('request', 'completion'), { na: false }), altsOf<'request' | 'completion'>('request', 'completion')),
+  processing: factOf(fc.record({ maxSec: fc.integer({ min: 0, max: 300000 }).map(String), maxClosed: fc.boolean() }), { na: false }),
+  cutoff: factOf(days(0, 20).map((d) => ({ kind: 'after_purchase' as const, offset: calendarDays(d) })), { na: false }),
+  inclusivity: fc.oneof(factOf(fc.constantFrom<'before' | 'at_or_before'>('before', 'at_or_before'), { na: false }), altsOf<'before' | 'at_or_before'>('before', 'at_or_before')),
+  accessEnd: factOf(fc.constantFrom<'on_request' | 'on_completion' | 'at_period_end'>('on_request', 'on_completion', 'at_period_end'), { na: false }),
+});
+
+const addOnArb = (id: string): fc.Arbitrary<OfferAddOn> => fc.record({
+  amount: factOf(amount), appliesTo: fc.constantFrom<'due_now' | 'each_charge'>('due_now', 'each_charge'),
+  optional: factOf(fc.boolean(), { na: false }), initiallySelected: fc.boolean(),
+}).map((a) => ({ id, label: id, ...a }));
+
+const offerArb: fc.Arbitrary<Offer> = fc.record({
+  o1: optionArb('o1'), o2: optionArb('o2'), two: fc.boolean(), sel2: fc.boolean(), c: cancellationArb,
+  adds: fc.array(fc.constantFrom('g', 'w'), { maxLength: 2 }).map((xs) => [...new Set(xs)]), addArbs: fc.tuple(addOnArb('g'), addOnArb('w')),
+  complete: fc.boolean(),
+}).map(({ o1, o2, two, sel2, c, adds, addArbs, complete }) => ({
+  id: 'gen', revision: 'g1', scope: { merchantKey: 'gen-store', observedAt: NOW, language: 'en' },
+  options: two ? [o1, o2] : [o1], selectedOptionId: two && sel2 ? 'o2' : 'o1', optionsComplete: complete,
+  addOns: addArbs.filter((a) => (adds as string[]).includes(a.id)), cancellation: c, unsupported: [], evidenceIds: ['ev_gen'],
+}));
+
+const intentArb: fc.Arbitrary<Intent> = fc.record({
+  max: fc.option(fc.integer({ min: 0, max: 60000 }), { nil: undefined }),
+  maxExit: fc.option(fc.integer({ min: 0, max: 20000 }), { nil: undefined }),
+  policy: fc.constantFrom<Intent['recurrencePolicy']>('recurring_ok', 'no_renewal_charge', 'no_auto_enrolment'),
+  q: fc.option(fc.record({ op: fc.constantFrom<'eq' | 'le' | 'ge'>('eq', 'le', 'ge'), n: fc.integer({ min: 0, max: 4 }) }), { nil: undefined }),
+  access: fc.option(days(0, 40), { nil: undefined }),
+  horizonDays: days(10, 400),
+}).map(({ max, maxExit, policy, q, access, horizonDays }) => {
+  const i: Intent = { id: 'gi', revision: 'gi1', currency: 'USD', horizonEnd: addDuration(NOW, calendarDays(horizonDays), 'UTC'), recurrencePolicy: policy, explicitlyConfirmed: true, confirmedAt: NOW };
+  if (max !== undefined) i.maxTotal = usd(max);
+  if (maxExit !== undefined) i.maxExitFee = usd(maxExit);
+  if (q !== undefined) i.quantity = q;
+  if (access !== undefined) i.accessUntil = addDuration(NOW, calendarDays(access), 'UTC');
+  return i;
+});
+
+const cancelArb = fc.option(fc.integer({ min: 0, max: 40 * 86400 }), { nil: null });
+const caseArb = fc.record({ offer: offerArb, intent: intentArb, cancel: cancelArb });
+const planOf = (o: Offer, cancel: number | null): Plan => ({ optionId: o.selectedOptionId, addOnIds: o.addOns.filter((a) => a.initiallySelected).map((a) => a.id).sort(), purchaseAt: NOW, cancelRequestAt: cancel === null ? null : instantFromEpochSec(P + BigInt(cancel)) });
+const verify = (o: Offer, i: Intent, cancel: number | null, limits = {}): EngineDecision => evaluate({ offer: o, intent: i, now: NOW, plans: [planOf(o, cancel)], limits });
+
+type Key = 'quantity' | 'dueNow' | 'fixedCharges' | 'recurring' | 'extraFees' | 'minimumTermPeriods' | 'exitFee';
+const withOptionFact = (o: Offer, k: Key, f: Fact<unknown>): Offer => ({ ...o, options: o.options.map((x) => (x.id === o.selectedOptionId ? { ...x, [k]: f } : x)) });
+const withCancelFact = (o: Offer, k: keyof Cancellation, f: Fact<unknown>): Offer => ({ ...o, cancellation: { ...o.cancellation, [k]: f } });
+const DECISIVE = new Set(['SUPPORTED_IN_MODEL', 'VIOLATION_FOUND', 'NO_SUPPORTED_PLAN']);
+const runs = (n: number) => ({ seed: SEED, numRuns: n });
+
+describe('engine properties', () => {
+  it('I1: replacing a determinate amount with unknown never yields SUPPORTED nor a non-null total', () => {
+    fc.assert(fc.property(caseArb, fc.constantFrom<Key>('dueNow', 'fixedCharges', 'recurring', 'extraFees'), ({ offer, intent, cancel }, k) => {
+      const sel = offer.options.find((x) => x.id === offer.selectedOptionId);
+      fc.pre(sel !== undefined && (sel[k].kind === 'observed'));
+      const d = verify(withOptionFact(offer, k, unk('gen')), intent, cancel);
+      expect(d.state).not.toBe('SUPPORTED_IN_MODEL');
+      for (const w of d.worlds) expect(w.total).toBeNull();
+    }), runs(1000));
+  }, 600_000);
+
+  it('I2: replacing evidence with unknown never strengthens the decision (verify)', () => {
+    const keys = ['quantity', 'dueNow', 'fixedCharges', 'recurring', 'extraFees', 'minimumTermPeriods', 'exitFee', 'effectiveOn', 'processing', 'cutoff', 'inclusivity', 'accessEnd'] as const;
+    fc.assert(fc.property(caseArb, fc.constantFrom(...keys), ({ offer, intent, cancel }, k) => {
+      const before = verify(offer, intent, cancel).state;
+      const o2 = (['effectiveOn', 'processing', 'cutoff', 'inclusivity', 'accessEnd'] as string[]).includes(k)
+        ? withCancelFact(offer, k as keyof Cancellation, unk('gen')) : withOptionFact(offer, k as Key, unk('gen'));
+      const after = verify(o2, intent, cancel).state;
+      if (DECISIVE.has(after)) expect(after).toBe(before);
+    }), runs(1000));
+  }, 600_000);
+
+  it('I2b: replacing evidence with unknown never strengthens the decision (plan query)', () => {
+    const keys = ['recurring', 'extraFees', 'effectiveOn', 'processing', 'cutoff', 'inclusivity', 'accessEnd'] as const;
+    fc.assert(fc.property(caseArb, fc.constantFrom(...keys), ({ offer, intent }, k) => {
+      const before = planExits({ offer, intent, now: NOW, searchOptions: true, clarify: false }).state;
+      const o2 = k === 'recurring' || k === 'extraFees' ? withOptionFact(offer, k, unk('gen')) : withCancelFact(offer, k, unk('gen'));
+      const after = planExits({ offer: o2, intent, now: NOW, searchOptions: true, clarify: false }).state;
+      if (DECISIVE.has(after)) expect(after).toBe(before);
+    }), runs(150));
+  }, 600_000);
+
+  it('I3: determinism — identical input gives byte-identical JSON', () => {
+    fc.assert(fc.property(caseArb, ({ offer, intent, cancel }) => {
+      expect(JSON.stringify(verify(offer, intent, cancel))).toBe(JSON.stringify(verify(offer, intent, cancel)));
+    }), runs(1000));
+  }, 600_000);
+
+  it('I4: boundary ± tick consistency at the cutoff', () => {
+    fc.assert(fc.property(days(1, 30), amount.filter((a) => a.minor !== '0'), fc.constantFrom('before', 'at_or_before', 'unknown'), fc.integer({ min: -1, max: 1 }), (cutDays, amt, incl, delta) => {
+      const T = epochSec(addDuration(NOW, calendarDays(cutDays), 'UTC'));
+      const o: Offer = {
+        id: 'b', revision: 'b1', scope: { merchantKey: 'gen-store', observedAt: NOW, language: 'en' }, selectedOptionId: 'o', optionsComplete: true, addOns: [], unsupported: [], evidenceIds: [],
+        options: [{ id: 'o', label: 'o', quantity: obs(1), dueNow: obs(usd(0)), fixedCharges: { kind: 'not_applicable', refs: ref('na') }, extraFees: { kind: 'not_applicable', refs: ref('na') }, minimumTermPeriods: { kind: 'not_applicable', refs: ref('na') }, exitFee: { kind: 'not_applicable', refs: ref('na') },
+          recurring: obs({ amount: amt, period: calendarMonths(12), first: { kind: 'absolute', at: instantFromEpochSec(T) } }) }],
+        cancellation: { effectiveOn: obs('request'), processing: unk(), cutoff: obs({ kind: 'absolute', at: instantFromEpochSec(T) }), inclusivity: incl === 'unknown' ? unk() : obs(incl as 'before' | 'at_or_before'), accessEnd: unk() },
+      };
+      const i: Intent = { id: 'i', revision: 'i', currency: 'USD', horizonEnd: addDuration(NOW, calendarDays(60), 'UTC'), recurrencePolicy: 'recurring_ok', explicitlyConfirmed: true, confirmedAt: NOW };
+      const d = evaluate({ offer: o, intent: i, now: NOW, plans: [{ optionId: 'o', addOnIds: [], purchaseAt: NOW, cancelRequestAt: instantFromEpochSec(T + BigInt(delta)) }] });
+      const total = d.worlds[0]?.total ?? null;
+      if (delta < 0) expect(total?.minor).toBe('0');
+      else if (delta > 0) expect(total?.minor).toBe(amt.minor);
+      else if (incl === 'before') expect(total?.minor).toBe(amt.minor);
+      else if (incl === 'at_or_before') expect(total?.minor).toBe('0');
+      else expect(total).toBeNull();
+    }), runs(1000));
+  }, 600_000);
+
+  it('I5: totals equal the exact sum of cashflows; no double count; cashflows inside the horizon', () => {
+    fc.assert(fc.property(caseArb, ({ offer, intent, cancel }) => {
+      const d = verify(offer, intent, cancel);
+      const H = epochSec(intent.horizonEnd);
+      for (const w of d.worlds) {
+        const ids = w.cashflows.map((c) => c.id);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(ids.filter((x) => x.endsWith('/due_now')).length).toBeLessThanOrEqual(1);
+        expect(ids.filter((x) => x.endsWith('/recurring#0')).length).toBeLessThanOrEqual(1);
+        for (const c of w.cashflows) { expect(epochSec(c.at) >= P && epochSec(c.at) < H).toBe(true); expect(c.kind).not.toBe('refund'); }
+        if (w.total !== null) {
+          expect(minorOf(w.total)).toBe(w.cashflows.reduce((a, c) => a + minorOf(c.amount), 0n));
+          expect(w.totalUnknowns).toEqual([]);
+        } else expect(w.totalUnknowns.length).toBeGreaterThan(0);
+      }
+    }), runs(1000));
+  }, 600_000);
+
+  it('I6: decision invariant under permutation of options, add-ons and evidence order', () => {
+    const rev = <T>(f: Fact<T>): Fact<T> => (f.kind === 'observed' || f.kind === 'derived' || f.kind === 'not_applicable' || f.kind === 'conflict' ? { ...f, refs: [...f.refs, { evidenceId: 'ev_extra', quote: 'extra' }].reverse() } : f);
+    const permute = (o: Offer): Offer => ({
+      ...o, options: [...o.options].reverse().map((x) => ({ ...x, dueNow: rev(x.dueNow), recurring: rev(x.recurring) })), addOns: [...o.addOns].reverse(), evidenceIds: [...o.evidenceIds].reverse(),
+    });
+    const addRef = (o: Offer): Offer => ({ ...o, options: o.options.map((x) => ({ ...x, dueNow: x.dueNow.kind === 'observed' || x.dueNow.kind === 'derived' || x.dueNow.kind === 'not_applicable' || x.dueNow.kind === 'conflict' ? { ...x.dueNow, refs: [...x.dueNow.refs, { evidenceId: 'ev_extra', quote: 'extra' }] } as Fact<typeof x.dueNow extends Fact<infer T> ? T : never> : x.dueNow,
+      recurring: x.recurring.kind === 'observed' || x.recurring.kind === 'derived' || x.recurring.kind === 'not_applicable' || x.recurring.kind === 'conflict' ? { ...x.recurring, refs: [...x.recurring.refs, { evidenceId: 'ev_extra', quote: 'extra' }] } : x.recurring })) });
+    fc.assert(fc.property(caseArb, ({ offer, intent, cancel }) => {
+      const a = addRef(offer);
+      expect(JSON.stringify(verify(permute(offer), intent, cancel))).toBe(JSON.stringify(verify(a, intent, cancel)));
+    }), runs(500));
+    fc.assert(fc.property(caseArb, ({ offer, intent }) => {
+      const a = addRef(offer);
+      expect(JSON.stringify(planExits({ offer: permute(offer), intent, now: NOW, searchOptions: true, clarify: false }))).toBe(JSON.stringify(planExits({ offer: a, intent, now: NOW, searchOptions: true, clarify: false })));
+    }), runs(100));
+  }, 600_000);
+
+  it('I7: a cap trip never yields SUPPORTED; SUPPORTED implies complete coverage', () => {
+    const limitsArb = fc.record({ maxWorldsPerPlan: fc.integer({ min: 1, max: 6 }), maxEventsPerWorld: fc.integer({ min: 1, max: 12 }), maxSteps: fc.integer({ min: 1, max: 400 }) });
+    fc.assert(fc.property(caseArb, limitsArb, ({ offer, intent, cancel }, limits) => {
+      const d = verify(offer, intent, cancel, limits);
+      if (d.coverage.gaps.some((g) => g.kind === 'cap')) expect(d.state).not.toBe('SUPPORTED_IN_MODEL');
+      if (d.state === 'SUPPORTED_IN_MODEL') expect(d.coverage).toEqual({ complete: true, gaps: [] });
+      const p = planExits({ offer, intent, now: NOW, searchOptions: true, limits, clarify: false });
+      if (p.state === 'SUPPORTED_IN_MODEL') expect(p.coverage.complete).toBe(true);
+      if (p.state === 'NO_SUPPORTED_PLAN') expect(p.coverage.gaps).toEqual([]);
+    }), runs(500));
+  }, 600_000);
+
+  it('I8: plan search never relaxes the budget or any intent field', () => {
+    const deepFreeze = <T>(x: T): T => { if (x && typeof x === 'object') { Object.values(x).forEach(deepFreeze); Object.freeze(x); } return x; };
+    fc.assert(fc.property(caseArb, ({ offer, intent }) => {
+      const i = deepFreeze(structuredClone(intent));
+      const snapshot = JSON.stringify(i);
+      const d = planExits({ offer, intent: i, now: NOW, searchOptions: true, clarify: false });
+      expect(JSON.stringify(i)).toBe(snapshot);
+      const rec = d.planSearch?.recommended;
+      if (d.state === 'SUPPORTED_IN_MODEL' && rec) {
+        const ws = d.worlds.filter((w) => JSON.stringify(w.plan) === JSON.stringify(rec));
+        expect(ws.length).toBeGreaterThan(0);
+        for (const w of ws) {
+          for (const c of Object.values(w.constraints)) expect(c.verdict).toBe('SAT');
+          if (i.maxTotal) { expect(w.total).not.toBeNull(); expect(minorOf(w.total ?? usd(0)) <= minorOf(i.maxTotal)).toBe(true); }
+        }
+      }
+    }), runs(300));
+  }, 600_000);
+});
+

@@ -1,0 +1,91 @@
+/**
+ * Minimum Clarification Engine (F06, REVIEW §3.9). Fields are ranked lexicographically by
+ * (gating, decisive answers, same-currency spread reduction, worlds resolved, field id). Questions
+ * are fixed templates per field kind; no model, no probabilities.
+ */
+import { minorOf, type Clarification, type DecisionState, type Fact, type Offer } from '@sd/domain';
+import { fieldDescriptors, fieldKind } from './fields.js';
+import type { EngineWorld } from './types.js';
+import { cmpBig, cmpStr } from './util.js';
+
+export const QUESTION_TEMPLATES: Readonly<Record<string, string>> = {
+  effectiveOn: 'Does cancellation take effect when you submit the request, or only when the merchant completes it?',
+  processing: 'What is the longest time the merchant says a cancellation request can take to process?',
+  cutoff: 'By what exact time must cancellation be effective to avoid the next charge?',
+  inclusivity: 'Is cancelling at exactly the cutoff time early enough, or must it be strictly before?',
+  accessEnd: 'After cancelling, does access end immediately, when cancellation completes, or at the end of the current paid or trial period?',
+  quantity: 'How many units (for example boxes or deliveries) does this option include?',
+  dueNow: 'What amount is charged today?',
+  fixedCharges: 'Are there mandatory follow-on charges, and how much and when?',
+  recurring: 'Does this option renew automatically, and if so at what price and how often?',
+  extraFees: 'Are shipping, taxes or other mandatory fees included in the shown price, and if not how much are they?',
+  minimumTermPeriods: 'Is there a minimum term, and how many billing periods does it last?',
+  exitFee: 'Is there a fee for cancelling during the minimum term, and how is it calculated?',
+  amount: 'What is the price of this add-on?',
+  optional: 'Can this add-on be removed without affecting the rest of the order?',
+};
+
+const DECISIVE: ReadonlySet<DecisionState> = new Set(['SUPPORTED_IN_MODEL', 'VIOLATION_FOUND', 'NO_SUPPORTED_PLAN']);
+
+/** Max over plans of the same-currency total spread within the plan; null if any total unknown. */
+export function spreadOf(worlds: readonly EngineWorld[]): bigint | null {
+  const byPlan = new Map<string, EngineWorld[]>();
+  for (const w of worlds) byPlan.set(w.planId, [...(byPlan.get(w.planId) ?? []), w]);
+  let spread = 0n;
+  for (const ws of byPlan.values()) {
+    const ts = ws.map((w) => w.total);
+    if (ts.some((t) => t === null)) return null;
+    const cur = new Set(ts.map((t) => t?.currency));
+    if (cur.size > 1) return null;
+    const ms = ts.map((t) => (t ? minorOf(t) : 0n)).sort(cmpBig);
+    const d = (ms[ms.length - 1] ?? 0n) - (ms[0] ?? 0n);
+    if (d > spread) spread = d;
+  }
+  return spread;
+}
+
+export type Rerun = (offer: Offer) => { state: DecisionState; worlds: EngineWorld[] };
+
+export function rankClarifications(offer: Offer, worlds: readonly EngineWorld[], rerun: Rerun): Clarification[] {
+  const consulted = new Map<string, number>();
+  for (const w of worlds) for (const o of w.openFields) consulted.set(o.field, (consulted.get(o.field) ?? 0) + 1);
+  if (consulted.size === 0) return [];
+  const gatingSet = new Set<string>();
+  for (const w of worlds) {
+    for (const u of w.totalUnknowns) gatingSet.add(u);
+    for (const c of Object.values(w.constraints)) if (c.verdict === 'UNK') for (const d of c.dependsOnUnknown) gatingSet.add(d);
+    if (Object.values(w.constraints).some((c) => c.verdict === 'VIOL')) for (const k of Object.keys(w.interpretation)) gatingSet.add(k);
+  }
+  const current = spreadOf(worlds);
+  const descs = new Map(fieldDescriptors(offer).map((d) => [d.id, d]));
+  const out: (Clarification & { spread: bigint | null })[] = [];
+  for (const field of [...consulted.keys()].sort(cmpStr)) {
+    const d = descs.get(field);
+    if (!d) continue;
+    const answers: Fact<unknown>[] = d.fact.kind === 'alternatives'
+      ? d.fact.candidates.map((c) => ({ kind: 'observed', value: c.value, refs: c.refs }))
+      : (d.domain ?? []).map((v) => ({ kind: 'observed', value: v, refs: [] }));
+    let decisive = 0;
+    let residual: bigint | null = answers.length > 0 ? 0n : null;
+    for (const a of answers) {
+      const res = rerun(d.replace(offer, a));
+      if (DECISIVE.has(res.state)) decisive++;
+      const s = spreadOf(res.worlds);
+      residual = residual === null || s === null ? null : s > residual ? s : residual;
+    }
+    const spread = current !== null && residual !== null ? current - residual : null;
+    out.push({
+      field,
+      question: QUESTION_TEMPLATES[fieldKind(field)] ?? 'Please provide evidence for this term.',
+      keys: { gating: gatingSet.has(field), decisiveAnswers: decisive, spreadMinor: spread === null ? null : spread.toString(), worldsResolved: consulted.get(field) ?? 0 },
+      spread,
+    });
+  }
+  out.sort((a, b) =>
+    Number(b.keys.gating) - Number(a.keys.gating)
+    || b.keys.decisiveAnswers - a.keys.decisiveAnswers
+    || (a.spread === null ? (b.spread === null ? 0 : 1) : b.spread === null ? -1 : cmpBig(b.spread, a.spread))
+    || b.keys.worldsResolved - a.keys.worldsResolved
+    || cmpStr(a.field, b.field));
+  return out.map((c): Clarification => ({ field: c.field, question: c.question, keys: c.keys }));
+}
