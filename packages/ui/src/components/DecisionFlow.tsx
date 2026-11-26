@@ -1,0 +1,133 @@
+/**
+ * The H flow: 1 Check page → 2 Crash test → 3 Fill the gap → 4 Keep a record. Pure composition:
+ * the host passes engine outputs, the evidence registry, the actual inference source and callbacks.
+ * No data leaves this component except through those callbacks.
+ */
+import { useId, useState, type ReactNode } from 'react';
+import type { Evidence, EvidenceRef, Instant, Intent, Offer } from '@sd/domain';
+import type { EngineDecision, TrueTotal as TrueTotalData } from '@sd/engine';
+import type { FormatOptions } from '../format.js';
+import type { LocalLaneInput, PackInput, PrivacyEvent } from '../provenance.js';
+import { BeforeYouPay } from './BeforeYouPay.js';
+import { Clarification } from './Clarification.js';
+import { CrashTestCard } from './CrashTestCard.js';
+import { ExitPlan } from './ExitPlan.js';
+import { FutureLab } from './FutureLab.js';
+import { IntentForm, intentSummary } from './IntentForm.js';
+import { PlainLanguageView } from './PlainLanguageView.js';
+import { PrivacyMeter } from './PrivacyMeter.js';
+import { ProvenanceStrip } from './ProvenanceStrip.js';
+import { TrueTotal } from './TrueTotal.js';
+import { FormatContext, Notice, StatePill } from './primitives.js';
+
+export type CaptureStatus =
+  | { kind: 'none' }
+  | { kind: 'capturing' }
+  | { kind: 'captured'; title: string; capturedAt: Instant }
+  | { kind: 'changed'; title: string; capturedAt: Instant }
+  | { kind: 'failed'; reason: string };
+
+export type DecisionFlowProps = {
+  capture: CaptureStatus;
+  offer?: Offer | null | undefined;
+  intent?: Intent | null | undefined;
+  /** evaluate() for the as-selected plan (or the plan the user is trying in FutureLab). */
+  decision?: EngineDecision | null | undefined;
+  /** planExits() for the same offer and intent. */
+  exitPlan?: EngineDecision | null | undefined;
+  total?: TrueTotalData | null | undefined;
+  registry?: ReadonlyMap<string, Evidence> | undefined;
+  currentRevision?: string | null | undefined;
+  local: LocalLaneInput | null | undefined;
+  pack: PackInput;
+  privacyEvents: readonly PrivacyEvent[];
+  clock: () => Instant;
+  format?: FormatOptions | undefined;
+  /** FutureLab: current cancellation request time and its setter (host re-runs the engine). */
+  cancelAt?: Instant | null | undefined;
+  onCancelAtChange?: ((next: Instant | null) => void) | undefined;
+  onCheckPage?: (() => void) | undefined;
+  onShowOnPage?: ((ref: EvidenceRef) => void) | undefined;
+  onAnswer?: ((field: string, value: unknown) => void) | undefined;
+  onIntentConfirmed?: ((intent: Intent) => void) | undefined;
+  onSaveRecord?: (() => void) | undefined;
+};
+
+function Step({ n, title, children }: { n: number; title: string; children: ReactNode }): ReactNode {
+  const id = useId();
+  return (
+    <li className="sd-step">
+      <section aria-labelledby={`${id}-t`}>
+        <h2 className="sd-step__title" id={`${id}-t`}><span className="sd-step__n" aria-hidden="true">{n}</span> {title}</h2>
+        <div className="sd-step__body">{children}</div>
+      </section>
+    </li>
+  );
+}
+
+function CaptureLine({ c }: { c: CaptureStatus }): ReactNode {
+  switch (c.kind) {
+    case 'none': return <p className="sd-muted">Nothing read yet. Square Deal only reads a page when you ask it to.</p>;
+    case 'capturing': return <p className="sd-muted" role="status">Reading the visible page text on this device…</p>;
+    case 'captured': return <p className="sd-muted">Read: {c.title}</p>;
+    case 'changed': return <div role="status"><Notice tone="stale">The page changed since it was read ({c.title}). Check it again before relying on the result.</Notice></div>;
+    case 'failed': return <div role="status"><Notice tone="warning">Couldn&rsquo;t read the page: {c.reason}</Notice></div>;
+  }
+}
+
+export function DecisionFlow(p: DecisionFlowProps): ReactNode {
+  const [editingIntent, setEditingIntent] = useState(false);
+  const stale = p.capture.kind === 'changed';
+  const offer = p.offer ?? undefined;
+  const intent = p.intent ?? undefined;
+  const shared = { registry: p.registry, currentRevision: p.currentRevision, onShowOnPage: p.onShowOnPage };
+  const showIntentForm = !intent || editingIntent;
+  return (
+    <FormatContext.Provider value={p.format ?? {}}>
+      <div className="sd-root">
+        <ol className="sd-flow">
+          <Step n={1} title="Check page">
+            {p.onCheckPage ? <button type="button" className="sd-button sd-button--primary" onClick={p.onCheckPage}>Check this page</button> : null}
+            <CaptureLine c={p.capture} />
+            <ProvenanceStrip local={p.local} pack={p.pack} />
+            {showIntentForm ? (
+              <IntentForm clock={p.clock} onConfirm={(i) => { setEditingIntent(false); p.onIntentConfirmed?.(i); }} />
+            ) : intent ? (
+              <section className="sd-card" aria-label="Your requirements">
+                <ul className="sd-list">{intentSummary(intent).map((s) => <li key={s}>{s}</li>)}</ul>
+                <button type="button" className="sd-button sd-button--secondary" onClick={() => setEditingIntent(true)}>Change requirements</button>
+              </section>
+            ) : null}
+            {p.total ? <TrueTotal total={p.total} offer={offer} /> : null}
+            {offer ? (
+              <details className="sd-details">
+                <summary>Plain-language view of the terms</summary>
+                <PlainLanguageView offer={offer} optionId={p.total?.optionId} {...shared} />
+              </details>
+            ) : null}
+          </Step>
+          <Step n={2} title="Crash test">
+            {p.decision ? (
+              <CrashTestCard decision={stale ? { ...p.decision, state: 'STALE' } : p.decision} offer={offer} intent={intent} exitPlan={stale ? null : p.exitPlan} {...shared} />
+            ) : <p className="sd-muted">Check a page and confirm what you want to see the crash test.</p>}
+            {p.decision && p.onCancelAtChange && intent && p.decision.worlds[0] ? (
+              <FutureLab purchaseAt={p.decision.worlds[0].plan.purchaseAt} horizonEnd={intent.horizonEnd} value={p.cancelAt ?? null}
+                onChange={p.onCancelAtChange} result={p.decision} offer={offer} intent={intent} />
+            ) : null}
+          </Step>
+          <Step n={3} title="Fill the gap">
+            {p.decision ? <Clarification decision={p.decision} offer={offer} intent={intent} onAnswer={p.onAnswer} /> : null}
+            {p.exitPlan && !stale ? <ExitPlan decision={p.exitPlan} offer={offer} /> : null}
+            {!p.decision && !p.exitPlan ? <p className="sd-muted">Nothing to fill in yet.</p> : null}
+            {p.decision && !p.decision.nextQuestion && !p.exitPlan ? <p className="sd-muted"><StatePill state={p.decision.state} /> No open questions for this check.</p> : null}
+          </Step>
+          <Step n={4} title="Keep a record">
+            {p.total && offer ? <BeforeYouPay total={p.total} offer={offer} decision={p.decision} exitPlan={p.exitPlan} stale={stale} {...shared} /> : null}
+            {p.onSaveRecord ? <button type="button" className="sd-button" onClick={p.onSaveRecord} disabled={!p.decision || stale}>Save a record on this device</button> : null}
+            <PrivacyMeter events={p.privacyEvents} />
+          </Step>
+        </ol>
+      </div>
+    </FormatContext.Provider>
+  );
+}

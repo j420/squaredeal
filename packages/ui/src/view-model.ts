@@ -1,0 +1,647 @@
+/**
+ * Pure mapping from engine outputs to display models. No AI, no IO, no clock: every sentence is a
+ * fixed template filled from typed engine/offer/intent data. Unknown amounts render as "unknown"
+ * (never $0); raw enum names, field ids and engine reason strings are never surfaced.
+ */
+import {
+  isDeterminate, refsOf,
+  type ConstraintId, type DecisionState, type EvidenceRef, type Fact, type Instant, type Intent, type Money, type Offer,
+  type OfferOption, type Plan, type TimeRef,
+} from '@sd/domain';
+import {
+  fieldDescriptors,
+  type Breakpoint, type EngineDecision, type EngineWorld, type PlanCandidate, type TrueTotal, type UncertaintyGroup,
+} from '@sd/engine';
+import {
+  CONSTRAINT_LABELS, DISCLAIMER, STATE_COPY, fieldLabel, readingPhrase,
+  type StateCopy,
+} from './copy.js';
+import { fmtInstantUTC, fmtMoney, fmtOffset, fmtPeriod, fmtSeconds } from './format.js';
+
+// ── small helpers ─────────────────────────────────────────────────────────────────────────────
+
+export type Pill = StateCopy & { state: DecisionState };
+export const pillFor = (state: DecisionState): Pill => ({ state, ...STATE_COPY[state] });
+
+const fieldKindOf = (field: string): string => {
+  const i = field.lastIndexOf('.');
+  return i < 0 ? field : field.slice(i + 1);
+};
+const choicesKey = (c: Readonly<Record<string, string>>): string =>
+  Object.keys(c).sort().map((k) => `${k}=${c[k] ?? ''}`).join(';');
+const uniq = <T>(xs: Iterable<T>): T[] => [...new Set(xs)];
+const capitalise = (s: string): string => (s.length === 0 ? s : s[0]?.toUpperCase() + s.slice(1));
+const joinAnd = (xs: string[]): string =>
+  xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1] ?? ''}`;
+const cmpMinor = (a: Money | null, b: Money | null): number => {
+  // unknown sorts as "worst" (first in descending order)
+  if (a === null) return b === null ? 0 : -1;
+  if (b === null) return 1;
+  const d = BigInt(b.minor) - BigInt(a.minor);
+  return d > 0n ? 1 : d < 0n ? -1 : 0;
+};
+
+export function fmtTimeRef(t: TimeRef): string {
+  return t.kind === 'absolute' ? fmtInstantUTC(t.at) : fmtOffset(t.offset);
+}
+
+/** Plain label for a reading (interpretation choice) of an ambiguous field, using the offer's alternatives. */
+export function readingText(field: string, altId: string, offer?: Offer): string {
+  const label = fieldLabel(field, offer);
+  if (altId === '~unlisted') return `${label} works in a way the page doesn’t list`;
+  const d = offer ? fieldDescriptors(offer).find((x) => x.id === field) : undefined;
+  const cand = d?.fact.kind === 'alternatives' ? d.fact.candidates.find((c) => c.altId === altId) : undefined;
+  const value: unknown = cand ? cand.value : altId;
+  return readingPhrase(fieldKindOf(field), value) ?? `${label} is read as “${String(value)}”`;
+}
+
+function causeText(cause: Readonly<Record<string, string>>, offer?: Offer): string | null {
+  const keys = Object.keys(cause).sort();
+  if (keys.length === 0) return null;
+  return joinAnd(keys.map((k) => readingText(k, cause[k] ?? '', offer)));
+}
+
+function optionOf(offer: Offer | undefined, optionId: string): OfferOption | undefined {
+  return offer?.options.find((o) => o.id === optionId);
+}
+const optionLabel = (offer: Offer | undefined, optionId: string): string => optionOf(offer, optionId)?.label ?? 'the selected option';
+
+const hasRenewal = (w: EngineWorld): boolean => w.cashflows.some((c) => c.id.includes('/recurring#'));
+
+// ── evidence ──────────────────────────────────────────────────────────────────────────────────
+
+export type QuoteRef = EvidenceRef & { field: string | null; fieldLabel: string | null };
+
+/** Exact evidence refs carried by the offer's facts for the given fields (never invented). */
+export function quotesForFields(offer: Offer, fields: Iterable<string>): QuoteRef[] {
+  const want = new Set(fields);
+  const out: QuoteRef[] = [];
+  for (const d of fieldDescriptors(offer)) {
+    if (!want.has(d.id)) continue;
+    for (const r of refsOf(d.fact)) out.push({ ...r, field: d.id, fieldLabel: fieldLabel(d.id, offer) });
+  }
+  return dedupeQuotes(out);
+}
+
+function dedupeQuotes(xs: QuoteRef[]): QuoteRef[] {
+  const seen = new Set<string>();
+  return xs.filter((q) => {
+    const k = `${q.evidenceId}\u0000${q.quote}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+// ── decision view (hero / crash test) ─────────────────────────────────────────────────────────
+
+export type ScenarioLine = {
+  key: string;
+  /** "If … and processing takes 24 h or longer: modeled total $119.88, including a renewal charge." */
+  sentence: string;
+  total: Money | null;
+  adverse: boolean;
+};
+
+export type OutcomeGroupView = {
+  key: string;
+  /** "If cancelling only counts once …" or "As the page reads". */
+  cause: string;
+  lines: ScenarioLine[];
+  /** "$0.00 to $119.88" — only when the engine reports a bounded, complete range. */
+  range: string | null;
+  note: string;
+};
+
+export type Chip = { key: string; text: string };
+
+export type LatestRequest = {
+  at: Instant | null;
+  firstFailingAfter: Instant | null;
+  worstTotal: Money | null;
+  text: string;
+};
+
+export type DecisionView = {
+  state: DecisionState;
+  pill: Pill;
+  headline: string;
+  /** Hero conditional sentence built from the actual outcome groups and breakpoint (empty if none). */
+  conditional: string[];
+  groups: OutcomeGroupView[];
+  overallRange: string | null;
+  breakpoint: string | null;
+  latestRequest: LatestRequest | null;
+  conflicts: string[];
+  possibleConflicts: string[];
+  chips: Chip[];
+  unknowns: string[];
+  coverageNote: string;
+  quotes: QuoteRef[];
+  modelNotes: string[];
+  disclaimer: string;
+};
+
+export type DecisionViewInput = {
+  decision: EngineDecision;
+  offer?: Offer;
+  intent?: Intent;
+  /** Optional plan query (planExits) for the same offer/intent: supplies the latest workable request time. */
+  exitPlan?: EngineDecision | null;
+};
+
+function delayCondition(ps: string[], bp: Breakpoint): string | null {
+  const T = BigInt(bp.threshold);
+  const cls = new Set(ps.map((p) => (BigInt(p) < T ? 'lt' : BigInt(p) === T ? 'eq' : 'gt')));
+  const t = fmtSeconds(bp.threshold);
+  const only = (...k: string[]): boolean => [...cls].every((c) => k.includes(c)) && cls.size > 0;
+  if (bp.side === 'closed') {
+    if (only('eq', 'gt')) return `processing takes ${t} or longer`;
+    if (only('lt')) return `processing takes less than ${t}`;
+  } else if (bp.side === 'open') {
+    if (only('gt')) return `processing takes longer than ${t}`;
+    if (only('lt', 'eq')) return `processing takes ${t} or less`;
+  } else {
+    if (only('eq')) return `processing takes exactly ${t}`;
+    if (only('gt')) return `processing takes longer than ${t}`;
+    if (only('lt')) return `processing takes less than ${t}`;
+  }
+  return null;
+}
+
+function totalPhrase(total: Money | null, ws: EngineWorld[], offer?: Offer): string {
+  if (total === null) {
+    const unk = uniq(ws.flatMap((w) => w.totalUnknowns)).map((f) => fieldLabel(f, offer));
+    return unk.length > 0 ? `modeled total unknown — it depends on ${joinAnd(unk)}` : 'modeled total unknown';
+  }
+  return `modeled total ${fmtMoney(total)}${ws.some(hasRenewal) ? ', including a renewal charge' : ''}`;
+}
+
+const isAdverse = (ws: EngineWorld[]): boolean => ws.some((w) => Object.values(w.constraints).some((c) => c.verdict === 'VIOL'));
+
+function groupView(g: UncertaintyGroup, d: EngineDecision, offer?: Offer): OutcomeGroupView {
+  const cause = causeText(g.cause, offer);
+  const prefix = cause ? `If ${cause}` : 'As the page reads';
+  const worldsById = new Map(d.worlds.map((w) => [w.worldId, w]));
+  const bps = d.breakpoints.filter((b) => b.param === 'processingSec' && b.planId === g.planId && choicesKey(b.interpretation) === choicesKey(g.cause));
+  const thresholds = uniq(bps.map((b) => `${b.threshold}/${b.side}`));
+  const bp = thresholds.length === 1 ? bps[0] : undefined;
+
+  // Each engine outcome (distinct total) gets a condition; outcomes sharing a condition are merged.
+  const byCond = new Map<string, { totals: (Money | null)[]; ws: EngineWorld[] }>();
+  for (const o of g.outcomes) {
+    const ws = o.worldIds.map((id) => worldsById.get(id)).filter((w): w is EngineWorld => w !== undefined);
+    let cond = '';
+    if (g.outcomes.length > 1) {
+      cond = (bp && o.processingSec.length > 0 ? delayCondition(o.processingSec, bp) : null)
+        ?? (o.processingSec.length > 0 ? `for some processing times we modeled (such as ${fmtSeconds(o.processingSec[o.processingSec.length - 1] ?? '0')})` : 'in some modeled cases');
+    }
+    const e = byCond.get(cond) ?? { totals: [], ws: [] };
+    e.totals.push(o.total);
+    e.ws.push(...ws);
+    byCond.set(cond, e);
+  }
+  const lines: ScenarioLine[] = [];
+  for (const [cond, e] of byCond) {
+    const known = e.totals.filter((t): t is Money => t !== null);
+    let total: Money | null = null;
+    let phrase: string;
+    if (known.length === e.totals.length && new Set(known.map((t) => `${t.currency}:${t.minor}`)).size === 1) {
+      total = known[0] ?? null;
+      phrase = totalPhrase(total, e.ws, offer);
+    } else if (known.length === e.totals.length && new Set(known.map((t) => t.currency)).size === 1) {
+      const sorted = [...known].sort((a, b) => -cmpMinor(a, b));
+      total = sorted[sorted.length - 1] ?? null; // worst for ordering
+      phrase = `modeled total between ${fmtMoney(sorted[0])} and ${fmtMoney(sorted[sorted.length - 1])}`;
+    } else {
+      phrase = totalPhrase(null, e.ws, offer);
+    }
+    const head = cause ? (cond ? `If ${cause} and ${cond}` : `If ${cause}`) : cond ? `If ${cond}` : prefix;
+    lines.push({ key: `${choicesKey(g.cause)}|${cond}`, sentence: `${head}: ${phrase}.`, total, adverse: isAdverse(e.ws) });
+  }
+  lines.sort((a, b) => Number(b.adverse) - Number(a.adverse) || cmpMinor(a.total, b.total));
+  return {
+    key: `${g.planId}|${choicesKey(g.cause)}`,
+    cause: capitalise(cause ? `if ${cause}` : 'as the page reads'),
+    lines,
+    range: g.range ? `${fmtMoney(g.range.min)} to ${fmtMoney(g.range.max)}` : null,
+    note: g.range ? 'Range across every modeled case for this reading.'
+      : g.outcomes.some((o) => o.total === null) ? 'Some amounts are unknown, so no maximum is shown.'
+        : 'Examples only: these cases don’t cover every possibility, so no range is shown.',
+  };
+}
+
+function verdictPhrase(v: 'SAT' | 'VIOL' | 'UNK', constraints: string[]): string {
+  if (v === 'VIOL') return `it conflicts with ${joinAnd(constraints)}`;
+  if (v === 'UNK') return 'the result is unknown';
+  return 'nothing conflicts';
+}
+
+function breakpointText(d: EngineDecision, planId: string | undefined): string | null {
+  const bps = d.breakpoints.filter((b) => b.param === 'processingSec' && (planId === undefined || b.planId === planId));
+  if (d.nonMonotone.some((n) => planId === undefined || n.planId === planId)) {
+    return 'The outcome changes more than once as processing time grows, so no single turning point is claimed.';
+  }
+  if (bps.length === 0) return null;
+  const keys = uniq(bps.map((b) => `${b.threshold}/${b.side}/${b.below}/${b.above}`));
+  if (keys.length !== 1) return 'The outcome depends on processing time at more than one point; see each case below.';
+  const b = bps[0];
+  if (!b) return null;
+  const constraints = uniq(bps.map((x) => (x.constraintId === 'robust' ? 'your requirements' : CONSTRAINT_LABELS[x.constraintId])));
+  const t = fmtSeconds(b.threshold);
+  const cause = causeText(b.interpretation);
+  const at = fmtInstantUTC(b.at);
+  const above = b.side === 'closed' ? `${t} or longer` : `longer than ${t}`;
+  const below = b.side === 'open' ? `${t} or less` : `less than ${t}`;
+  const effective = b.side === 'closed' ? `effective at ${at} or later` : `effective after ${at}`;
+  const exact = b.side === 'unknown' ? ` At exactly ${t} the page doesn’t say which way it goes.` : '';
+  return `Turning point${cause ? ` (if ${cause})` : ''}: if processing takes ${above} (cancellation ${effective}), ${verdictPhrase(b.above, constraints)}; if it takes ${below}, ${verdictPhrase(b.below, constraints)}.${exact}`;
+}
+
+function latestRequestOf(plan: EngineDecision | null | undefined, ref: Plan | undefined): LatestRequest | null {
+  const ps = plan?.planSearch;
+  if (!ps || plan.state === 'STALE' || plan.state === 'UNAVAILABLE') return null;
+  const optionId = ref?.optionId ?? ps.baseline.optionId;
+  const addOns = (ref?.addOnIds ?? ps.baseline.addOnIds).join(',');
+  const lr = ps.latestRobustRequestAt.find((x) => x.optionId === optionId && x.addOnIds.join(',') === addOns);
+  if (!lr) return null;
+  if (lr.at === null) {
+    const text = plan.state === 'NO_SUPPORTED_PLAN' ? 'No cancellation time we checked works in every modeled case.'
+      : 'No cancellation time can be shown to work in every modeled case, because some terms are unclear or the result conflicts.';
+    return { at: null, firstFailingAfter: null, worstTotal: null, text };
+  }
+  const cand: PlanCandidate | undefined = ps.candidates.find((c) => c.plan.optionId === optionId && c.plan.addOnIds.join(',') === addOns && c.plan.cancelRequestAt === lr.at);
+  const worst = cand?.worstTotal ?? null;
+  const by = lr.firstFailingAfter ? `before ${fmtInstantUTC(lr.firstFailingAfter)}` : `by ${fmtInstantUTC(lr.at)}`;
+  const totalTxt = worst ? `the modeled total is at most ${fmtMoney(worst)}` : 'your requirements hold';
+  return {
+    at: lr.at, firstFailingAfter: lr.firstFailingAfter, worstTotal: worst,
+    text: `Request cancellation ${by} and ${totalTxt} in every modeled case.`,
+  };
+}
+
+function quantityText(q: NonNullable<Intent['quantity']>): string {
+  return q.op === 'eq' ? `exactly ${q.n}` : q.op === 'le' ? `at most ${q.n}` : `at least ${q.n}`;
+}
+
+/** A plain sentence for one violated constraint in one world, built from typed data only. */
+export function conflictSentence(c: ConstraintId, w: EngineWorld, offer?: Offer, intent?: Intent): string {
+  switch (c) {
+    case 'max_total':
+      return `Modeled total ${fmtMoney(w.total ?? w.lowerBound)}${w.total === null ? ' or more' : ''} is over your budget of ${fmtMoney(intent?.maxTotal ?? null)}.`;
+    case 'quantity': {
+      const q = optionOf(offer, w.plan.optionId)?.quantity;
+      const has = q && isDeterminate(q) ? `${q.value}` : 'a different number of units';
+      return `This option includes ${has}; you asked for ${intent?.quantity ? quantityText(intent.quantity) : 'a different quantity'}.`;
+    }
+    case 'recurrence': {
+      if (intent?.recurrencePolicy === 'no_auto_enrolment') return 'The offer signs you up for automatic renewal.';
+      const r = w.cashflows.find((x) => x.id.includes('/recurring#'));
+      return r ? `A renewal charge of ${fmtMoney(r.amount)} falls on ${fmtInstantUTC(r.at)}, inside the period you’re checking.`
+        : 'A renewal charge falls inside the period you’re checking.';
+    }
+    case 'access': {
+      const end = w.accessUntil === 'unknown' || w.accessUntil === 'not_applicable' ? 'earlier than you need' : fmtInstantUTC(w.accessUntil);
+      return `Access ends ${end}${intent?.accessUntil ? `, before ${fmtInstantUTC(intent.accessUntil)}` : ''}.`;
+    }
+    case 'currency':
+      return `Prices aren’t in ${intent?.currency ?? 'your currency'}; nothing is converted.`;
+    case 'max_exit_fee':
+      return `The early-exit fee${w.exitFee.kind === 'known' ? ` of ${fmtMoney(w.exitFee.amount)}` : ''} is over your limit of ${fmtMoney(intent?.maxExitFee ?? null)}.`;
+  }
+}
+
+function coverageChips(d: EngineDecision, offer?: Offer): Chip[] {
+  const chips: Chip[] = [];
+  const interp = uniq(d.worlds.flatMap((w) => Object.keys(w.interpretation))).sort();
+  for (const f of interp) {
+    const unlisted = d.worlds.some((w) => w.interpretation[f] === '~unlisted');
+    chips.push({ key: `interp:${f}`, text: `Assumption: the page’s wording allows more than one reading of ${fieldLabel(f, offer)} — each reading is shown separately${unlisted ? ', including readings it doesn’t list' : ''}.` });
+  }
+  if (d.worlds.some((w) => w.processingSec !== null) && offer && isDeterminate(offer.cancellation.processing)) {
+    const p = offer.cancellation.processing.value;
+    chips.push({ key: 'processing', text: `Assumption: the merchant may take anywhere from 0 to ${fmtSeconds(p.maxSec)}${p.maxClosed ? '' : ' (not quite)'} to process a cancellation, as the page states.` });
+  }
+  for (const g of d.coverage.gaps) {
+    switch (g.kind) {
+      case 'missing_field': chips.push({ key: `missing:${g.field}`, text: `Not stated on the page: ${fieldLabel(g.field, offer)}.` }); break;
+      case 'conflict': chips.push({ key: `conflict:${g.field}`, text: `The page contradicts itself about ${fieldLabel(g.field, offer)}.` }); break;
+      case 'non_exhaustive': if (!interp.includes(g.field)) chips.push({ key: `nonex:${g.field}`, text: `The page may allow other readings of ${fieldLabel(g.field, offer)}.` }); break;
+      case 'options_incomplete': chips.push({ key: 'options', text: 'We may not have seen every option on the page.' }); break;
+      case 'cap': chips.push({ key: `cap:${g.factor}`, text: 'The check hit a size limit, so a match can’t be shown.' }); break;
+      case 'unsupported': chips.push({ key: `unsupported:${g.id}`, text: 'The page has a term we can’t model yet.' }); break;
+    }
+  }
+  const seen = new Set<string>();
+  return chips.filter((c) => (seen.has(c.key) ? false : (seen.add(c.key), true)));
+}
+
+function unknownFields(d: EngineDecision): string[] {
+  const fs = new Set<string>();
+  for (const w of d.worlds) {
+    for (const u of w.totalUnknowns) fs.add(u);
+    for (const c of Object.values(w.constraints)) if (c.verdict === 'UNK') for (const f of c.dependsOnUnknown) fs.add(f);
+  }
+  for (const g of d.coverage.gaps) if (g.kind === 'missing_field' || g.kind === 'conflict') fs.add(g.field);
+  return [...fs].sort();
+}
+
+export function decisionView({ decision: d, offer, intent, exitPlan }: DecisionViewInput): DecisionView {
+  const pill = pillFor(d.state);
+  const checkedPlan = d.planSearch?.recommended ?? d.worlds[0]?.plan;
+  const planIdOf = (p: Plan | undefined): string | undefined => d.worlds.find((w) => p && w.plan.cancelRequestAt === p.cancelRequestAt && w.plan.optionId === p.optionId)?.planId;
+  const planId = d.query === 'verify' ? d.worlds[0]?.planId : planIdOf(checkedPlan);
+  const groupsSrc = (d.uncertainty?.groups ?? []).filter((g) => planId === undefined || g.planId === planId);
+  const groups = d.state === 'STALE' || d.state === 'UNAVAILABLE' ? [] : groupsSrc.map((g) => groupView(g, d, offer));
+  // Hero: the most consequential line of each reading, adverse readings first.
+  const heads = groups.map((g) => g.lines[0]).filter((l): l is ScenarioLine => l !== undefined);
+  heads.sort((a, b) => Number(b.adverse) - Number(a.adverse) || cmpMinor(a.total, b.total));
+  const conditional = groups.length > 1 || (groups[0]?.lines.length ?? 0) > 1 ? heads.map((l) => l.sentence) : heads.slice(0, 1).map((l) => l.sentence);
+
+  const worldById = new Map(d.worlds.map((w) => [w.worldId, w]));
+  const witnessSentences = (definite: boolean): string[] => uniq(d.witnesses.filter((x) => x.definite === definite).flatMap((x) => {
+    const w = worldById.get(x.worldId);
+    return w ? [conflictSentence(x.constraintId, w, offer, intent)] : [];
+  }));
+  const unknowns = unknownFields(d).map((f) => fieldLabel(f, offer));
+
+  let coverageNote: string;
+  if (d.state === 'STALE') coverageNote = 'The page or policy changed after this was checked. Check the page again before relying on any earlier result.';
+  else if (d.state === 'UNAVAILABLE') coverageNote = 'We couldn’t run the check (permission, model or capability problem). Nothing here is a result.';
+  else if (d.coverage.complete) {
+    const n = d.worlds.length;
+    const opt = checkedPlan ? optionLabel(offer, checkedPlan.optionId) : 'the selected option';
+    const from = checkedPlan ? fmtInstantUTC(checkedPlan.purchaseAt) : null;
+    const to = intent ? fmtInstantUTC(intent.horizonEnd) : null;
+    coverageNote = `Checked ${n} modeled case${n === 1 ? '' : 's'} for ${opt}${from && to ? `, from ${from} up to ${to}` : ''}, using only the terms shown on the page.`;
+  } else coverageNote = 'Some terms couldn’t be checked, so this can’t be a match. See what’s missing below.';
+
+  const relevantFields = new Set<string>([
+    ...d.worlds.flatMap((w) => Object.keys(w.interpretation)),
+    ...unknownFields(d),
+    ...d.coverage.gaps.flatMap((g) => ('field' in g ? [g.field] : [])),
+  ]);
+  if (d.breakpoints.length > 0) { relevantFields.add('cancellation.processing'); relevantFields.add('cancellation.cutoff'); }
+  const witnessRefs: QuoteRef[] = d.witnesses.flatMap((x) => worldById.get(x.worldId)?.cashflows.flatMap((c) => c.refs.map((r) => ({ ...r, field: null, fieldLabel: c.label }))) ?? []);
+  const quotes = dedupeQuotes([...(offer ? quotesForFields(offer, relevantFields) : []), ...witnessRefs]);
+
+  return {
+    state: d.state,
+    pill,
+    headline: pill.headline,
+    conditional,
+    groups,
+    overallRange: d.uncertainty?.overallRange ? `${fmtMoney(d.uncertainty.overallRange.min)} to ${fmtMoney(d.uncertainty.overallRange.max)}` : null,
+    breakpoint: d.state === 'STALE' || d.state === 'UNAVAILABLE' ? null : breakpointText(d, planId),
+    latestRequest: d.state === 'STALE' || d.state === 'UNAVAILABLE' ? null : latestRequestOf(exitPlan ?? (d.query === 'plan' ? d : null), checkedPlan),
+    conflicts: witnessSentences(true),
+    possibleConflicts: witnessSentences(false),
+    chips: d.state === 'STALE' || d.state === 'UNAVAILABLE' ? [] : coverageChips(d, offer),
+    unknowns,
+    coverageNote,
+    quotes,
+    modelNotes: d.assumptions,
+    disclaimer: DISCLAIMER,
+  };
+}
+
+// ── True Total (F31) ──────────────────────────────────────────────────────────────────────────
+
+export type TrueTotalView = {
+  dueNow: string;
+  minimum: string;
+  projected: string;
+  projectedLabel: string;
+  horizonLabel: string;
+  currencyNote: string | null;
+  components: { key: string; label: string; amount: string; detail: string }[];
+  unknowns: string[];
+};
+
+function componentLabel(field: string, offer?: Offer): string {
+  const k = fieldKindOf(field);
+  if (field.startsWith('addon:')) {
+    const id = /^addon:([^.]+)\./.exec(field)?.[1];
+    return `Add-on: ${offer?.addOns.find((a) => a.id === id)?.label ?? 'selected add-on'}`;
+  }
+  return ({ dueNow: 'Due now', extraFees: 'Mandatory extra fees', fixedCharges: 'Mandatory follow-on charges', recurring: 'Renewal charge (avoidable only by cancelling in time)' } as Record<string, string>)[k] ?? 'Charge';
+}
+
+export function trueTotalView(t: TrueTotal, offer?: Offer): TrueTotalView {
+  const projected = t.projectedToHorizon ? fmtMoney(t.projectedToHorizon)
+    : t.projectedRange ? `${fmtMoney(t.projectedRange.min)} to ${fmtMoney(t.projectedRange.max)}` : 'unknown';
+  return {
+    dueNow: fmtMoney(t.dueNow),
+    minimum: fmtMoney(t.minimumCommitted),
+    projected,
+    projectedLabel: `If you don’t cancel, up to ${fmtInstantUTC(t.horizon.to)}`,
+    horizonLabel: `Counted from ${fmtInstantUTC(t.horizon.from)} up to ${fmtInstantUTC(t.horizon.to)} (that moment not included).`,
+    currencyNote: t.currencyMismatch ? 'Some prices are in a different currency from yours. Nothing is converted, so totals across currencies are not shown.' : null,
+    components: t.components.map((c) => ({
+      key: c.field,
+      label: componentLabel(c.field, offer),
+      amount: fmtMoney(c.amount),
+      detail: [
+        c.occurrences > 1 ? `${c.occurrences} times` : null,
+        c.inDueNow ? 'in today’s charge' : null,
+        c.inMinimum ? 'in the minimum' : 'not in the minimum',
+        c.field.startsWith('addon:') ? (c.mandatory === 'unknown' ? 'unclear if optional' : c.mandatory ? 'required' : 'optional') : null,
+      ].filter((x): x is string => x !== null).join(' · '),
+    })),
+    unknowns: t.unknowns.map((f) => fieldLabel(f, offer)),
+  };
+}
+
+// ── Exit plan (F07 / F09) ─────────────────────────────────────────────────────────────────────
+
+export type PlanLine = { key: string; text: string; cancelAt: Instant | null };
+export type ExitPlanView = {
+  state: DecisionState;
+  pill: Pill;
+  headline: string;
+  plan: PlanLine | null;
+  ties: PlanLine[];
+  latest: LatestRequest | null;
+  reasons: string[];
+  candidates: { key: string; text: string; result: string; worst: string }[];
+  note: string;
+};
+
+function planLine(p: Plan, offer?: Offer): PlanLine {
+  const opt = offer?.selectedOptionId === p.optionId ? 'Buy the option shown' : `Switch to ${optionLabel(offer, p.optionId)}`;
+  const adds = p.addOnIds.length > 0 ? ` with ${p.addOnIds.map((id) => offer?.addOns.find((a) => a.id === id)?.label ?? 'an add-on').join(', ')}` : '';
+  const when = p.cancelRequestAt === null ? 'and don’t cancel'
+    : p.cancelRequestAt === p.purchaseAt ? `and request cancellation right after buying (${fmtInstantUTC(p.cancelRequestAt)})`
+      : `and request cancellation at ${fmtInstantUTC(p.cancelRequestAt)}`;
+  return { key: `${p.optionId}|${p.addOnIds.join(',')}|${p.cancelRequestAt ?? 'never'}`, text: `${opt}${adds} ${when}.`, cancelAt: p.cancelRequestAt };
+}
+
+export function exitPlanView(d: EngineDecision, offer?: Offer): ExitPlanView {
+  const pill = pillFor(d.state);
+  const ps = d.planSearch;
+  const reasons: string[] = [];
+  if (ps && d.state === 'NO_SUPPORTED_PLAN') {
+    const v = uniq(ps.candidates.flatMap((c) => c.violated)).map((c) => CONSTRAINT_LABELS[c]);
+    if (v.length > 0) reasons.push(`Every plan we checked conflicts with ${joinAnd(v)}.`);
+  }
+  if (ps?.message === 'no matching option among inspected choices') reasons.push('No option we could see on the page fits, and the page may have options we didn’t see.');
+  if (d.state === 'UNRESOLVED' && reasons.length === 0) reasons.push('Some plans may work, but it depends on terms the page doesn’t state clearly.');
+  const resultWord = (c: PlanCandidate): string => (c.robust ? 'Works in every modeled case' : c.violated.length > 0 ? `Conflicts with ${joinAnd(c.violated.map((x) => CONSTRAINT_LABELS[x]))}` : 'Depends on unclear terms');
+  return {
+    state: d.state,
+    pill,
+    headline: d.state === 'SUPPORTED_IN_MODEL' ? 'A plan that works in every modeled case' : pill.headline,
+    plan: ps?.recommended ? planLine(ps.recommended, offer) : null,
+    ties: (ps?.ties ?? []).map((p) => planLine(p, offer)),
+    latest: latestRequestOf(d, ps?.recommended ?? undefined),
+    reasons,
+    candidates: (ps?.candidates ?? []).map((c) => ({ key: c.planId, text: planLine(c.plan, offer).text, result: resultWord(c), worst: fmtMoney(c.worstTotal) })),
+    note: 'Square Deal never cancels, buys or changes anything for you. Your requirements, including your budget, are kept exactly as you set them.',
+  };
+}
+
+// ── Clarification (F06) ───────────────────────────────────────────────────────────────────────
+
+export type ClarificationView = {
+  field: string;
+  topic: string;
+  question: string;
+  why: string[];
+  answers: { key: string; value: unknown; label: string }[];
+  more: { field: string; topic: string; question: string }[];
+};
+
+export function clarificationView(d: EngineDecision, offer?: Offer, intent?: Intent): ClarificationView | null {
+  const q = d.nextQuestion;
+  if (!q || d.state === 'STALE' || d.state === 'UNAVAILABLE') return null;
+  const why: string[] = [];
+  if (q.keys.gating) why.push('Your result depends on this.');
+  if (q.keys.decisiveAnswers > 0) why.push(`${q.keys.decisiveAnswers === 1 ? 'One possible answer' : `${q.keys.decisiveAnswers} possible answers`} would settle the result.`);
+  if (q.keys.spreadMinor !== null && q.keys.spreadMinor !== '0' && intent) why.push(`It accounts for up to ${fmtMoney({ currency: intent.currency, minor: q.keys.spreadMinor })} of difference between modeled cases.`);
+  why.push(`It affects ${q.keys.worldsResolved} modeled case${q.keys.worldsResolved === 1 ? '' : 's'}.`);
+  const desc = offer ? fieldDescriptors(offer).find((x) => x.id === q.field) : undefined;
+  const values: unknown[] = desc ? (desc.fact.kind === 'alternatives' ? desc.fact.candidates.map((c) => c.value) : [...(desc.domain ?? [])]) : [];
+  const answers = uniq(values.map((v) => JSON.stringify(v))).map((k) => {
+    const value: unknown = JSON.parse(k);
+    return { key: k, value, label: capitalise(readingPhrase(fieldKindOf(q.field), value) ?? String(value)) };
+  }).filter((a) => readingPhrase(fieldKindOf(q.field), a.value) !== null);
+  return {
+    field: q.field,
+    topic: capitalise(fieldLabel(q.field, offer)),
+    question: q.question,
+    why,
+    answers,
+    more: d.clarifications.slice(1).map((c) => ({ field: c.field, topic: capitalise(fieldLabel(c.field, offer)), question: c.question })),
+  };
+}
+
+// ── Plain-language view (F30) ─────────────────────────────────────────────────────────────────
+
+export type PlainItem = {
+  key: string;
+  topic: string;
+  quotes: EvidenceRef[];
+  /** Template restatement of the typed fact, or null when there is any doubt (quote only). */
+  paraphrase: string | null;
+  doubt: string | null;
+};
+
+const NEGATION = /\b(no|not|never|without|none|non|cannot|can't|won't|doesn't|isn't)\b|n['’]t\b/i;
+const numbersIn = (s: string): string[] => (s.replace(/,(?=\d{3})/g, '').match(/\d+(?:\.\d+)?/g) ?? []);
+
+function paraphraseOf(kind: string, f: Fact<unknown>): string | null {
+  if (f.kind === 'not_applicable') {
+    return ({ recurring: 'Does not renew.', fixedCharges: 'No mandatory follow-on charges.', extraFees: 'Shipping, tax and other fees are included in the shown price.', minimumTermPeriods: 'No minimum term.', exitFee: 'No fee for leaving early.', dueNow: 'Nothing is charged today.' } as Record<string, string>)[kind] ?? null;
+  }
+  if (!isDeterminate(f)) return null;
+  const v = f.value as never;
+  switch (kind) {
+    case 'dueNow': return `Charged today: ${fmtMoney(v)}.`;
+    case 'extraFees': return `Extra mandatory fees: ${fmtMoney(v)}.`;
+    case 'quantity': return `Includes ${String(v)} unit${v === 1 ? '' : 's'}.`;
+    case 'recurring': { const r = f.value as { amount: Money; period: Parameters<typeof fmtPeriod>[0] }; return `Renews automatically at ${fmtMoney(r.amount)} ${fmtPeriod(r.period)}.`; }
+    case 'fixedCharges': { const c = f.value as { amount: Money; count: number; period: Parameters<typeof fmtPeriod>[0] }; return `${c.count} more mandatory charge${c.count === 1 ? '' : 's'} of ${fmtMoney(c.amount)}, ${fmtPeriod(c.period)}.`; }
+    case 'minimumTermPeriods': return `Minimum term: ${String(v)} billing periods.`;
+    case 'exitFee': { const e = f.value as { kind: 'fixed'; amount: Money } | { kind: 'remaining_fraction'; num: number; den: number }; return e.kind === 'fixed' ? `Fee for leaving early: ${fmtMoney(e.amount)}.` : `Fee for leaving early: ${e.num}/${e.den} of the remaining charges in the minimum term.`; }
+    case 'processing': { const p = f.value as { maxSec: string; maxClosed: boolean }; return `A cancellation can take up to ${fmtSeconds(p.maxSec)} to process.`; }
+    case 'cutoff': return `Deadline to cancel: ${fmtTimeRef(f.value as TimeRef)}.`;
+    case 'effectiveOn': case 'inclusivity': case 'accessEnd': { const p = readingPhrase(kind, f.value); return p ? `${capitalise(p)}.` : null; }
+    default: return null;
+  }
+}
+
+/** Deterministic restatement with doubt checks: negation parity and every number traceable to a quote. */
+export function plainLanguageView(offer: Offer, optionId?: string): PlainItem[] {
+  const opt = optionId ?? offer.selectedOptionId;
+  const items: PlainItem[] = [];
+  for (const d of fieldDescriptors(offer)) {
+    if (d.id.startsWith('option:') && !d.id.startsWith(`option:${opt}.`)) continue;
+    if (d.id.startsWith('addon:')) continue;
+    const kind = fieldKindOf(d.id);
+    const quotes = refsOf(d.fact);
+    if (quotes.length === 0) {
+      if (d.fact.kind === 'unknown') items.push({ key: d.id, topic: capitalise(fieldLabel(d.id, offer)), quotes, paraphrase: null, doubt: 'Not stated on the page.' });
+      continue;
+    }
+    let para = paraphraseOf(kind, d.fact);
+    let doubt: string | null = null;
+    if (d.fact.kind === 'alternatives') doubt = 'The wording allows more than one reading, so only the original text is shown.';
+    else if (d.fact.kind === 'conflict') doubt = 'The page says different things here, so only the original text is shown.';
+    else if (para === null) doubt = 'Shown as written.';
+    else {
+      const qt = quotes.map((q) => q.quote).join(' ‖ ');
+      const qNums = new Set(numbersIn(qt));
+      if (NEGATION.test(qt) !== NEGATION.test(para)) doubt = 'Our restatement could flip the meaning, so only the original text is shown.';
+      else if (!numbersIn(para).every((n) => qNums.has(n))) doubt = 'Some numbers in our restatement aren’t in the quoted text, so only the original text is shown.';
+    }
+    if (doubt) para = null;
+    items.push({ key: d.id, topic: capitalise(fieldLabel(d.id, offer)), quotes, paraphrase: para, doubt });
+  }
+  return items;
+}
+
+// ── Before you pay (F35) ──────────────────────────────────────────────────────────────────────
+
+export type BeforeYouPayView = {
+  statements: string[];
+  cost: string;
+  unknowns: string[];
+  stale: boolean;
+  staleText: string | null;
+};
+
+export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decision?: EngineDecision | null; exitPlan?: EngineDecision | null; stale?: boolean }): BeforeYouPayView {
+  const { total: t, offer, decision, exitPlan } = args;
+  const opt = optionOf(offer, t.optionId);
+  const s1 = t.dueNow ? `Today you pay ${fmtMoney(t.dueNow)}.` : 'Today’s charge is unknown: part of it isn’t stated on the page.';
+  let s2: string;
+  const rec = opt?.recurring;
+  const fx = opt?.fixedCharges;
+  if (rec && isDeterminate(rec)) s2 = `Then it renews automatically at ${fmtMoney(rec.value.amount)} ${fmtPeriod(rec.value.period)}, first ${fmtTimeRef(rec.value.first)}, unless cancellation takes effect in time.`;
+  else if (fx && isDeterminate(fx)) s2 = `You also commit to ${fx.value.count} more charge${fx.value.count === 1 ? '' : 's'} of ${fmtMoney(fx.value.amount)}, ${fmtPeriod(fx.value.period)}.`;
+  else if (rec?.kind === 'not_applicable') s2 = 'It doesn’t renew.';
+  else s2 = 'Whether it renews isn’t stated clearly on the page.';
+  const stale = args.stale === true || decision?.state === 'STALE';
+  const latest = stale ? null : latestRequestOf(exitPlan, undefined);
+  let s3: string;
+  if (latest) s3 = latest.text;
+  else {
+    const c = offer.cancellation;
+    const eff = isDeterminate(c.effectiveOn) ? readingPhrase('effectiveOn', c.effectiveOn.value) : null;
+    const cut = isDeterminate(c.cutoff) ? fmtTimeRef(c.cutoff.value) : null;
+    const mandatoryFollowOn = fx !== undefined && isDeterminate(fx);
+    s3 = mandatoryFollowOn ? 'The follow-on charges are mandatory; cancelling isn’t modeled as avoiding them.'
+      : eff || cut ? `To get out: ${[eff ? capitalise(eff) : null, cut ? `the deadline is ${cut}` : null].filter(Boolean).join('; ')}.`
+        : rec?.kind === 'not_applicable' ? 'Nothing renews, so there’s nothing to cancel, as the page shows it.' : 'How cancelling works isn’t stated clearly on the page.';
+  }
+  const fromDecision = decision ? unknownFields(decision) : [];
+  return {
+    statements: [s1, s2, s3],
+    cost: t.projectedToHorizon ? `${fmtMoney(t.projectedToHorizon)} if you don’t cancel, up to ${fmtInstantUTC(t.horizon.to)}.`
+      : t.projectedRange ? `${fmtMoney(t.projectedRange.min)} to ${fmtMoney(t.projectedRange.max)} if you don’t cancel, up to ${fmtInstantUTC(t.horizon.to)}.`
+        : `Unknown — some charges aren’t stated clearly. Known minimum: ${fmtMoney(t.minimumCommitted)}.`,
+    unknowns: uniq([...t.unknowns, ...fromDecision]).sort().map((f) => fieldLabel(f, offer)),
+    stale,
+    staleText: stale ? 'The page changed since this summary was made. Check the page again before paying.' : null,
+  };
+}

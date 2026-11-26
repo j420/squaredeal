@@ -1,0 +1,90 @@
+/**
+ * Hero card (F01/F04/F05): the conditional headline is built from the engine's actual outcome
+ * groups, breakpoint and witnesses. Outcomes are grouped by reading and never summed across
+ * readings; unknown amounts render as "unknown".
+ */
+import { useId, type ReactNode } from 'react';
+import type { Evidence, EvidenceRef, Intent, Offer } from '@sd/domain';
+import type { EngineDecision } from '@sd/engine';
+import { decisionView } from '../view-model.js';
+import { QuoteList } from './EvidenceQuote.js';
+import { Notice, StatePill, TimeText } from './primitives.js';
+
+export type CrashTestCardProps = {
+  decision: EngineDecision;
+  offer?: Offer | undefined;
+  intent?: Intent | undefined;
+  /** planExits() for the same offer and intent; supplies the latest request time that works in every modeled case. */
+  exitPlan?: EngineDecision | null | undefined;
+  registry?: ReadonlyMap<string, Evidence> | undefined;
+  currentRevision?: string | null | undefined;
+  onShowOnPage?: ((ref: EvidenceRef) => void) | undefined;
+};
+
+export function CrashTestCard(p: CrashTestCardProps): ReactNode {
+  const v = decisionView({ decision: p.decision, ...(p.offer ? { offer: p.offer } : {}), ...(p.intent ? { intent: p.intent } : {}), exitPlan: p.exitPlan ?? null });
+  const id = useId();
+  return (
+    <section className={`sd-card sd-crash sd-crash--${v.pill.tone}`} aria-labelledby={`${id}-t`}>
+      <header className="sd-card__head">
+        <h3 className="sd-card__title" id={`${id}-t`}>Crash test result</h3>
+        <StatePill state={v.state} />
+      </header>
+      <div className="sd-live" aria-live="polite" aria-atomic="true">
+        <p className="sd-headline">{v.headline}</p>
+        {v.conditional.length > 0 ? (
+          <ul className="sd-scenarios" aria-label="What happens in each case">
+            {v.conditional.map((s) => <li key={s} className="sd-scenario">{s}</li>)}
+          </ul>
+        ) : null}
+      </div>
+      {v.state === 'STALE' ? <div role="status"><Notice tone="stale">{v.coverageNote}</Notice></div> : null}
+      {v.latestRequest ? (
+        <p className="sd-latest">
+          <span className="sd-latest__label">Latest request that works in every modeled case: </span>
+          {v.latestRequest.at ? <TimeText at={v.latestRequest.at} /> : <span>none found</span>}
+          <span className="sd-latest__text"> {v.latestRequest.text}</span>
+        </p>
+      ) : null}
+      {v.chips.length > 0 ? (
+        <ul className="sd-chips" aria-label="Assumptions and gaps">
+          {v.chips.map((c) => <li key={c.key} className="sd-chip">{c.text}</li>)}
+        </ul>
+      ) : null}
+      {v.breakpoint ? <p className="sd-breakpoint">{v.breakpoint}</p> : null}
+      {v.conflicts.length > 0 ? (
+        <>
+          <h4 className="sd-subhead">What conflicts</h4>
+          <ul className="sd-list">{v.conflicts.map((c) => <li key={c}>{c}</li>)}</ul>
+        </>
+      ) : null}
+      {v.groups.length > 0 ? (
+        <details className="sd-details" open={v.groups.length > 1}>
+          <summary>Every modeled outcome, by reading</summary>
+          {v.groups.map((g) => (
+            <div key={g.key} className="sd-group">
+              <h4 className="sd-subhead">{g.cause}</h4>
+              <ul className="sd-list">{g.lines.map((l) => <li key={l.key}>{l.sentence}</li>)}</ul>
+              <p className="sd-muted">{g.range ? `Range: ${g.range}. ` : ''}{g.note}</p>
+            </div>
+          ))}
+        </details>
+      ) : null}
+      {v.unknowns.length > 0 ? <p className="sd-unknowns"><strong>Unknown:</strong> {v.unknowns.join('; ')}.</p> : null}
+      {v.quotes.length > 0 ? (
+        <>
+          <h4 className="sd-subhead">From the page</h4>
+          <QuoteList quotes={v.quotes} registry={p.registry} currentRevision={p.currentRevision} onShowOnPage={p.onShowOnPage} />
+        </>
+      ) : null}
+      {v.state !== 'STALE' ? <p className="sd-muted">{v.coverageNote}</p> : null}
+      <p className="sd-muted sd-disclaimer">{v.disclaimer}</p>
+      {v.modelNotes.length > 0 ? (
+        <details className="sd-details">
+          <summary>How this was modeled</summary>
+          <ul className="sd-list">{v.modelNotes.map((n) => <li key={n}>{n}</li>)}</ul>
+        </details>
+      ) : null}
+    </section>
+  );
+}
