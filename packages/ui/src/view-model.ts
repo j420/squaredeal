@@ -542,14 +542,19 @@ export function trueTotalView(t: TrueTotal, offer?: Offer): TrueTotalView {
     projectedLabel: `If you don’t cancel, up to ${fmtInstantUTC(t.horizon.to)}`,
     horizonLabel: `Counted from ${fmtInstantUTC(t.horizon.from)} up to ${fmtInstantUTC(t.horizon.to)} (that moment not included).`,
     currencyNote: t.currencyMismatch ? 'Some prices are in a different currency from yours. Nothing is converted, so totals across currencies are not shown.' : null,
+    // Engine semantics (packages/engine/src/total.ts): for an UNKNOWN component (amount null) `inDueNow`
+    // / `inMinimum` mean "may be part of it" (MT-4: an unknown series could start at purchase), never
+    // that it is. A component is definitely in today's charge only when its amount is known AND the
+    // engine could compute today's charge; definitely in the minimum only when its amount and whether
+    // it is mandatory are known (SP-6).
     components: t.components.map((c) => ({
       key: c.field,
       label: componentLabel(c.field, offer),
       amount: fmtMoney(c.amount),
       detail: [
         c.occurrences > 1 ? `${c.occurrences} times` : null,
-        c.inDueNow ? 'in today’s charge' : null,
-        c.inMinimum ? 'in the minimum' : 'not in the minimum',
+        c.inDueNow ? (c.amount !== null && (t.dueNow !== null || ['dueNow', 'extraFees'].includes(fieldKindOf(c.field))) ? 'in today’s charge' : 'may be part of today’s charge') : null,
+        c.inMinimum ? (c.amount !== null && c.mandatory !== 'unknown' ? 'in the minimum' : 'may be part of the minimum') : 'not in the minimum',
         c.field.startsWith('addon:') ? (c.mandatory === 'unknown' ? 'unclear if optional' : c.mandatory ? 'required' : 'optional') : null,
       ].filter((x): x is string => x !== null).join(' · '),
     })),

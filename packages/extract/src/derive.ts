@@ -11,6 +11,7 @@
  *
  * Keyword tables are English-only (H scope: English USD checkouts). Anything else → not_stated.
  */
+import { Temporal } from '@sd/domain';
 import { amountText, lc, moneyTokens, NUM, parseCount } from './text.js';
 
 export type Derived<T> = { ok: true; value: T } | { ok: false; reason: string };
@@ -172,8 +173,8 @@ export function deriveSeriesCadence(q: string): Derived<Cadence> {
   const add = (c: Cadence): void => { found.set(`${c.unit}:${c.n}`, c); };
   if (/\bweekly\b|\b(?:every|each|per|a) week\b/.test(t)) add({ unit: 'day', n: 7 });
   if (/\bmonthly\b|\b(?:every|each|per|a) month\b/.test(t)) add({ unit: 'month', n: 1 });
-  for (const m of t.matchAll(new RegExp(`\\bevery ${NUM} weeks\\b|\\b${NUM} weeks apart\\b`, 'g'))) {
-    const n = parseCount(m[1] ?? m[2] ?? '');
+  for (const m of t.matchAll(new RegExp(`\\bevery ${NUM} weeks\\b|\\b${NUM} weeks apart\\b|\\b${NUM}[- ]week intervals?\\b`, 'g'))) {
+    const n = parseCount(m[1] ?? m[2] ?? m[3] ?? '');
     if (n !== null && n > 0 && n <= 52) add({ unit: 'day', n: 7 * n });
   }
   for (const m of t.matchAll(new RegExp(`\\bevery ${NUM} months\\b`, 'g'))) {
@@ -184,6 +185,63 @@ export function deriveSeriesCadence(q: string): Derived<Cadence> {
   if (found.size > 1) return no('mixed_cadence');
   const c = [...found.values()][0];
   return c ? ok(c) : no('no_cadence_wording');
+}
+
+/**
+ * The cadence phrases `deriveSeriesCadence` parses that `UNPARSED_RECURRENCE_RE` would otherwise flag
+ * ("every 2 weeks", "two weeks apart", "two-week intervals"). Used only to blank those phrases inside
+ * a quote that was consumed as the cadence of an evidenced finite series (SP-2); any other recurrence
+ * wording in the same quote ("until you cancel") still counts.
+ */
+export function stripSeriesCadence(q: string): string {
+  return q.replace(new RegExp(`\\bevery ${NUM} (?:weeks?|months?)\\b|\\b${NUM} weeks? apart\\b|\\b${NUM}[- ]weeks? intervals?\\b`, 'gi'), ' ');
+}
+
+/** Wording that ties a cadence statement to a delivery/charge series ("Boxes ship every 2 weeks"). */
+export const SERIES_CONTEXT_RE = new RegExp(`\\b${UNIT}\\b|\\b(?:ship|ships|shipped|shipping|deliver|delivers|delivered|arrive|arrives)\\b`);
+
+/** A UTC instant stated to the minute: "[Thu] 3 Dec 2026, 17:41 UTC" (no offsets, no other zones). */
+const MONTH_IDX: Readonly<Record<string, number>> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+const UTC_INSTANT = String.raw`(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,? )?(\d{1,2}) (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*,? (\d{4}),? (?:at )?(\d{1,2}):(\d{2}) utc\b(?!\s*[+\-−]\s*\d)`;
+function toInstant(m: RegExpMatchArray, at: number): string | null {
+  const [d, mon, y, hh, mm] = [Number(m[at]), MONTH_IDX[m[at + 1] ?? ''] ?? 0, Number(m[at + 2]), Number(m[at + 3]), Number(m[at + 4])];
+  if (!(mon >= 1 && y >= 2000 && y <= 2099)) return null;
+  try {
+    return Temporal.PlainDateTime.from({ year: y, month: mon, day: d, hour: hh, minute: mm }, { overflow: 'reject' })
+      .toZonedDateTime('UTC').toInstant().toString({ smallestUnit: 'second' });
+  } catch { return null; }
+}
+
+/** Every UTC instant in a quote, in order; null when any of them is not a real date/time. */
+export function instantsIn(q: string): string[] | null {
+  const out: string[] = [];
+  for (const m of lc(q).matchAll(new RegExp(UTC_INSTANT, 'g'))) { const i = toInstant(m, 1); if (i === null) return null; out.push(i); }
+  return out;
+}
+
+/**
+ * Absolute end of a free trial stated to the minute in UTC ("Your free 7-day trial ends on Thu 3 Dec
+ * 2026, 17:41 UTC"). Date-only or zone-less wording is not an instant → not derived (SP-4).
+ */
+export function deriveTrialEndInstant(q: string): Derived<string> {
+  const t = lc(q);
+  if (/\bno (?:free )?trial\b/.test(t)) return no('negated_trial');
+  const vals = new Set<string>();
+  for (const m of t.matchAll(new RegExp(String.raw`\btrial (?:period )?(?:ends|finishes|expires|will end) (?:on )?` + UTC_INSTANT, 'g'))) {
+    const i = toInstant(m, 1);
+    if (i === null) return no('invalid_trial_end');
+    vals.add(i);
+  }
+  if (vals.size === 0) return no('no_trial_end_instant');
+  if (vals.size > 1) return no('multiple_trial_ends');
+  return ok([...vals][0] as string);
+}
+
+/** "Each is charged on its ship date" / "We charge each one on the date it ships" (SP-2: series charge dates = ship dates). */
+export function chargedOnShipDate(q: string): boolean {
+  const t = lc(q);
+  if (/\bnot\b|n't\b|\bnever\b/.test(t)) return false;
+  return /\beach (?:box |one |delivery )?is (?:charged|billed) on (?:its|the) (?:ship(?:ping)?|delivery) date\b|\b(?:charge|bill)s? (?:each one|each box|each delivery|it) on the (?:date|day) (?:it|each one|the box) (?:ships|is shipped|is delivered)\b|\b(?:charged|billed) (?:on|when) (?:it|each box|each one) (?:ships|is shipped)\b/.test(t);
 }
 
 export function deriveQuantity(q: string): Derived<number> {
