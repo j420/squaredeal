@@ -1,0 +1,53 @@
+/** Cloud adapter request-shape tests with a recording fetch (no real cloud call — that is G0c RR). */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { initializeApp, deleteApp, getApps } from 'firebase/app';
+import { PublicCloudModel, PUBLIC_CORPUS, type CloudPromptSpec } from '../src/index.js';
+import { CANARY, containsCanary, makeRecordingFetch } from '@sd/testkit';
+
+const Out = z.strictObject({ facts: z.array(z.string()).max(5) });
+const P: CloudPromptSpec<z.infer<typeof Out>> = { id: 'C1_test', version: 't', system: 'Extract.', jsonSchema: z.toJSONSchema(Out) as Record<string, unknown>, schema: Out, timeoutMs: 1000 };
+const realFetch = globalThis.fetch;
+let rec: ReturnType<typeof makeRecordingFetch>;
+beforeEach(() => { rec = makeRecordingFetch(); globalThis.fetch = rec.fetch; });
+afterEach(async () => { globalThis.fetch = realFetch; await Promise.all(getApps().map((a) => deleteApp(a))); });
+const app = () => initializeApp({ apiKey: 'test-not-a-real-key', projectId: 'sd-ci-synthetic', appId: '1:0:web:0' }, `c${getApps().length}`);
+
+describe('PublicCloudModel', () => {
+  it('refuses any text that is not byte-identical to an allowlisted public document (zero fetches)', async () => {
+    const m = new PublicCloudModel({ app: app(), model: 'gemini-3.5-flash-lite' });
+    const doc = PUBLIC_CORPUS[0]!;
+    for (const bad of [{ ...doc, text: doc.text + ' ' }, { ...doc, text: `${doc.text} ${CANARY.checkout}` }, { id: 'unknown', title: 'x', text: doc.text }]) {
+      const r = await m.generate(P, bad);
+      expect(r).toMatchObject({ ok: false, detail: 'input_not_in_public_allowlist' });
+    }
+    expect(rec.calls).toHaveLength(0);
+  });
+
+  it('sends the pinned model, JSON schema and no sampling parameters for an allowlisted document', async () => {
+    const m = new PublicCloudModel({ app: app(), model: 'gemini-3.5-flash-lite' });
+    await m.generate(P, PUBLIC_CORPUS[0]!);
+    expect(rec.calls).toHaveLength(1);
+    const call = rec.calls[0]!;
+    expect(call.url).toContain('/models/gemini-3.5-flash-lite:generateContent');
+    const body = JSON.parse(call.body) as { generationConfig: Record<string, unknown>; contents: unknown };
+    expect(body.generationConfig.responseMimeType).toBe('application/json');
+    expect(body.generationConfig.responseJsonSchema).toEqual(P.jsonSchema);
+    for (const k of ['temperature', 'topP', 'topK', 'presencePenalty', 'frequencyPenalty']) expect(body.generationConfig[k]).toBeUndefined();
+    expect(containsCanary(call.body)).toBeNull();
+  });
+
+  it('rejects long free-text in extra fields and invalid model ids', async () => {
+    const m = new PublicCloudModel({ app: app(), model: 'gemini-3.5-flash-lite' });
+    const r = await m.generate(P, PUBLIC_CORPUS[0]!, { note: 'x'.repeat(200) });
+    expect(r).toMatchObject({ ok: false, detail: 'extra_field_too_long' });
+    expect(() => new PublicCloudModel({ app: app(), model: 'https://evil.example/model' })).toThrow();
+    expect(rec.calls).toHaveLength(0);
+  });
+
+  it('rejects schema-invalid cloud output', async () => {
+    const m = new PublicCloudModel({ app: app(), model: 'gemini-3.5-flash-lite' });
+    const r = await m.generate(P, PUBLIC_CORPUS[0]!); // recording fetch returns "{}" which lacks `facts`
+    expect(r).toMatchObject({ ok: false, reason: 'invalid_output', source: 'in_cloud' });
+  });
+});
