@@ -1,0 +1,47 @@
+/** F07/F09: robust exit plan or the reason none exists; tied alternatives; never relaxes the budget. */
+import { useId, type ReactNode } from 'react';
+import type { Offer } from '@sd/domain';
+import type { EngineDecision } from '@sd/engine';
+import { exitPlanView } from '../view-model.js';
+import { StatePill, TimeText } from './primitives.js';
+
+export function ExitPlan({ decision, offer }: { decision: EngineDecision; offer?: Offer | undefined }): ReactNode {
+  const v = exitPlanView(decision, offer);
+  const id = useId();
+  return (
+    <section className="sd-card sd-exit" aria-labelledby={`${id}-t`}>
+      <header className="sd-card__head">
+        <h3 className="sd-card__title" id={`${id}-t`}>Exit plan</h3>
+        <StatePill state={v.state} />
+      </header>
+      <div aria-live="polite" aria-atomic="true">
+        <p className="sd-headline">{v.headline}</p>
+        {v.plan ? <p className="sd-plan">{v.plan.text}</p> : null}
+        {v.reasons.length > 0 ? <ul className="sd-list">{v.reasons.map((r) => <li key={r}>{r}</li>)}</ul> : null}
+      </div>
+      {v.latest ? (
+        <p className="sd-latest">
+          <span className="sd-latest__label">Latest request that works in every modeled case: </span>
+          {v.latest.at ? <TimeText at={v.latest.at} /> : <span>none found</span>}
+          <span className="sd-latest__text"> {v.latest.text}</span>
+        </p>
+      ) : null}
+      {v.ties.length > 0 ? (
+        <>
+          <h4 className="sd-subhead">Plans that work equally well</h4>
+          <ul className="sd-list">{v.ties.map((t) => <li key={t.key}>{t.text}</li>)}</ul>
+        </>
+      ) : null}
+      {v.candidates.length > 0 ? (
+        <details className="sd-details">
+          <summary>Every plan we checked ({v.candidates.length})</summary>
+          <table className="sd-table">
+            <thead><tr><th scope="col">Plan</th><th scope="col">Result</th><th scope="col">Worst modeled total</th></tr></thead>
+            <tbody>{v.candidates.map((c) => <tr key={c.key}><th scope="row">{c.text}</th><td>{c.result}</td><td>{c.worst}</td></tr>)}</tbody>
+          </table>
+        </details>
+      ) : null}
+      <p className="sd-muted">{v.note}</p>
+    </section>
+  );
+}

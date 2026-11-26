@@ -12,6 +12,18 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { EXTENSION_PAGES_CSP } from './csp.mjs';
 import { sourceHash } from './source-hash.mjs';
+import { buildContent } from './content.build.mjs';
+
+/**
+ * Origins of the hosted FICTIONAL test store where the content script may skip the store's own
+ * demo controls ([data-sd-demo-controls]). Exact https origins only, from the build environment
+ * (owner sets it once Hosting exists, e.g. https://<project>.web.app). Never page-supplied.
+ */
+function demoStoreOrigins(variant) {
+  const raw = (process.env.SD_DEMO_STORE_ORIGINS ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  for (const o of raw) if (!/^https:\/\/[a-z0-9.-]+$/.test(o)) throw new Error(`SD_DEMO_STORE_ORIGINS: not an exact https origin: ${o}`);
+  return variant === 'test' ? [...raw, 'http://shop.sd-fixture.test'] : raw;
+}
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SYNTHETIC_CONFIG = { apiKey: 'test-not-a-real-key', projectId: 'sd-ci-synthetic', appId: '1:0:web:0' };
@@ -49,6 +61,7 @@ async function buildVariant(variant) {
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   writeFileSync(join(out, 'build-info.json'), JSON.stringify({ variant, sourceHash: sourceHash() }, null, 2) + '\n');
+  await buildContent(out, { harness: variant === 'test', demoStoreOrigins: demoStoreOrigins(variant) });
   console.log(`[build] ${variant}: ${out}`);
   return true;
 }

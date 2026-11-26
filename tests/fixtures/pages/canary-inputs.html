@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Checkout · Orbit Box (fictional)</title><link rel="stylesheet" href="/fixture.css"></head>
+<body>
+<!-- FICTIONAL merchant. Every SDCANARY-* string must NEVER appear in a CaptureResult. -->
+<h1>Orbit Box monthly crate</h1>
+<p>$24.00 per month, billed monthly. Cancel anytime.</p>
+<form>
+  <label for="email">Email</label> <input id="email" type="email" value="SDCANARY-INPUT-EMAIL@sd-canary.test">
+  <label for="name">Full name</label> <input id="name" name="full_name" autocomplete="name" value="SDCANARY-INPUT-NAME">
+  <label for="cc">Card number</label> <input id="cc" name="cardnumber" autocomplete="cc-number" value="SDCANARY-INPUT-CARD 4111111111111111">
+  <label for="pw">Password</label> <input id="pw" type="password" value="SDCANARY-INPUT-PASSWORD">
+  <label for="phone">Phone</label> <input id="phone" type="tel" value="SDCANARY-INPUT-TEL">
+  <label for="promo">Promo code</label> <input id="promo" type="text" value="SDCANARY-INPUT-PROMO">
+  <input type="hidden" name="session" value="SDCANARY-INPUT-HIDDEN">
+  <label for="note">Gift note</label> <textarea id="note">SDCANARY-TEXTAREA</textarea>
+  <div contenteditable="true">SDCANARY-CONTENTEDITABLE</div>
+  <label for="country">Country</label> <select id="country" autocomplete="country"><option selected>SDCANARY-SELECT-COUNTRY</option></select>
+  <p><input type="checkbox" id="gift" checked> <label for="gift">Send as a gift (+$3.00)</label></p>
+</form>
+<div style="display:none">SDCANARY-DISPLAYNONE</div>
+<div style="visibility:hidden">SDCANARY-VISHIDDEN</div>
+<div hidden>SDCANARY-HIDDENATTR</div>
+<template><p>SDCANARY-TEMPLATE</p></template>
+<noscript>SDCANARY-NOSCRIPT</noscript>
+<script type="application/json" id="data">{"k":"SDCANARY-SCRIPTJSON"}</script>
+<details><summary>Shipping details</summary><p>SDCANARY-CLOSEDDETAILS</p></details>
+<p data-tracking="SDCANARY-DATAATTR" title="SDCANARY-TITLEATTR">Ships in 3–5 days.</p>
+<section>
+  <h2>Your account</h2>
+  <p>Receipt will be sent to jane.fictional@example.com.</p>
+  <p>Paying with Visa ending in 4242.</p>
+  <p>Card on file: 4111 1111 1111 1111.</p>
+  <p>Questions? Call +1 (555) 010-0199 or 555-010-0123.</p>
+  <p>Shipping to 742 Evergreen Terrace, Springfield.</p>
+</section>
+<p>Read the <a href="/legal/refund-policy?email=SDCANARY-LINKQUERY%40sd-canary.test#SDCANARY-FRAGMENT">Refund policy</a>.</p>
+</body>
+</html>
