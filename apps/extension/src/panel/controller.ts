@@ -24,7 +24,7 @@
  *    cleared when the result goes stale, without an intent, or when the engine cannot run.
  */
 import type { CaptureResult, Evidence, Fact, InferenceFailure, InferenceOutcome, Instant, Intent, Offer, OfferProposal, ResultSource, SelectionResult, SelectionStatus } from '@sd/domain';
-import { scopeApplies } from '@sd/domain';
+import { epochSec, scopeApplies } from '@sd/domain';
 import type { EngineDecision, PromiseTest, TrueTotal } from '@sd/engine';
 import { evaluate, fieldDescriptors, planExits, testPromise, trueTotal } from '@sd/engine';
 import type { ClaimSet } from '@sd/extract';
@@ -135,7 +135,7 @@ export type PackTests = {
   hints: EngineHints;
 };
 
-type Computed = { verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null; packTests: PackTests | null; promiseTests: PromiseTest[] | null };
+type Computed = { verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null; packTests: PackTests | null; cancelAt: Instant | null; promiseTests: PromiseTest[] | null };
 
 /** Most promise sentences tested per page (each runs three engine plans); same as the web preview. */
 export const MAX_PROMISES = 3;
@@ -249,7 +249,7 @@ export class PanelController {
   setCancelAt(at: Instant | null): void {
     this.#cancelAt = at;
     const s = this.#state;
-    if (s.phase === 'ready') this.#set({ ...s, cancelAt: at, ...this.#compute(s.offer, s.intent, s.capture, s.evidence) });
+    if (s.phase === 'ready') this.#set({ ...s, ...this.#compute(s.offer, s.intent, s.capture, s.evidence) });
   }
 
   /**
@@ -398,7 +398,7 @@ export class PanelController {
     };
     this.#currentRevision = after.capture.revision;
     this.#set({
-      phase: 'ready', capture: after.capture, offer, evidence, extraction: RULES_ONLY, intent: s.intent, cancelAt: this.#cancelAt,
+      phase: 'ready', capture: after.capture, offer, evidence, extraction: RULES_ONLY, intent: s.intent,
       hunt: { checkout: base, applied, busy: false, pending: null, last }, ...this.#compute(offer, s.intent, after.capture, evidence),
     });
   }
@@ -441,17 +441,26 @@ export class PanelController {
     return { ok: true, capture, offer, claims, merchantKey: this.#deps.merchantKeyFor(capture), demoStore, checkedAt: this.#deps.now() };
   }
 
+  /**
+   * Every recompute models a purchase made NOW, so the purchase moment moves forward between
+   * recomputes. A FutureLab request time is chosen against the purchase moment shown at the time
+   * (its earliest value is that purchase moment, e.g. unticking "Don't cancel" at hour 0), so a
+   * request that the clock has since overtaken means "at purchase": it is modeled at the new
+   * purchase moment, never passed to the engine as a request before purchase (an EngineInputError
+   * that made the whole check UNAVAILABLE). `cancelAt` returned is the request actually modeled.
+   */
   #compute(offer: Offer, intent: Intent | null, capture: CaptureResult, evidence: readonly Evidence[]): Computed {
-    if (!intent) return { verify: null, plan: null, total: null, packTests: null, promiseTests: null };
+    if (!intent) return { verify: null, plan: null, total: null, packTests: null, cancelAt: this.#cancelAt, promiseTests: null };
     const now = this.#deps.now();
     const input = { offer, intent, now };
-    const plan = { optionId: offer.selectedOptionId, addOnIds: offer.addOns.filter((a) => a.initiallySelected).map((a) => a.id), purchaseAt: now, cancelRequestAt: this.#cancelAt };
+    const cancelAt = this.#cancelAt !== null && epochSec(this.#cancelAt) < epochSec(now) ? now : this.#cancelAt;
+    const plan = { optionId: offer.selectedOptionId, addOnIds: offer.addOns.filter((a) => a.initiallySelected).map((a) => a.id), purchaseAt: now, cancelRequestAt: cancelAt };
     let base: Omit<Computed, 'packTests' | 'promiseTests'>;
     try {
-      base = { verify: evaluate({ ...input, plans: [plan] }), plan: planExits(input), total: trueTotal(input) };
+      base = { verify: evaluate({ ...input, plans: [plan] }), plan: planExits(input), total: trueTotal(input), cancelAt };
     } catch {
       // EngineInputError: the compiled offer/intent is outside what the engine accepts. Fail closed (no pack tests either).
-      try { return { verify: evaluate({ ...input, unavailable: true }), plan: null, total: null, packTests: null, promiseTests: null }; } catch { return { verify: null, plan: null, total: null, packTests: null, promiseTests: null }; }
+      try { return { verify: evaluate({ ...input, unavailable: true }), plan: null, total: null, packTests: null, cancelAt, promiseTests: null }; } catch { return { verify: null, plan: null, total: null, packTests: null, cancelAt, promiseTests: null }; }
     }
     return { ...base, packTests: this.#packTests(offer, intent, now), promiseTests: promiseTestsFor(offer, intent, now, capture, evidence) };
   }

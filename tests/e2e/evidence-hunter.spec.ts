@@ -163,6 +163,28 @@ test('scenario C: a selected help-page clause answers the open cancellation ques
   await panel.close();
 });
 
+test('FutureLab: unticking "Don’t cancel" after the panel clock has moved on still gives a result (no UNAVAILABLE)', async () => {
+  // Regression for the scenario C flake: each engine run models a purchase made NOW, while the
+  // untick emits the purchase moment the lab was showing. Once the clock had passed that second the
+  // request reached the engine as "before purchase", the check turned UNAVAILABLE and the lab vanished
+  // under the click (Playwright's uncheck then waited for a detached box until the test timeout).
+  await openStore('trial-annual-c');
+  const { panel, errors } = await openPanel();
+  await checkStore(panel, '');
+  const lab = panel.getByRole('region', { name: 'Try a different cancellation time' });
+  await expect(lab.getByLabel('Don’t cancel')).toBeChecked();
+  // The decision on screen was computed no later than this second; wait (on the panel's own clock)
+  // until the next second has started, which is exactly the condition that broke the untick.
+  const shownBy = await panel.evaluate(() => Math.floor(Date.now() / 1000));
+  await panel.waitForFunction((s) => Date.now() >= (s + 1) * 1000, shownBy);
+  await lab.getByLabel('Don’t cancel').uncheck();
+  await expect(lab.getByText(/^Cancellation request: /)).toBeVisible();
+  await expect(lab.getByRole('spinbutton', { name: 'Hours after purchase' })).toHaveValue('0');
+  await expect(panel.locator('.sd-crash').first()).not.toContainText('Can’t check');
+  expect(errors).toEqual([]);
+  await panel.close();
+});
+
 test('scenario H: selecting the other-plan/other-region FAQ clause does not change the decision, and says why', async () => {
   const page = await openStore('trial-annual-h');
   const { panel, errors } = await openPanel();
