@@ -208,6 +208,8 @@ export function verifyObserved(c: DisarmCandidate, op: DisarmOp, r: Extract<Disa
   });
   // What Square Deal cannot see, it cannot verify.
   if (captureIncomplete(before) || captureIncomplete(r.after)) return mismatch('page_unverifiable');
+  // R6: parts of the page the capture does not read changed during the change.
+  if (r.hiddenAreasChanged) return mismatch('page_changed_more', ['(parts of the page Square Deal’s capture doesn’t read changed)']);
   // Side effects first (so the copy never claims "nothing else" when something else changed).
   if (r.otherControlsChanged) return mismatch('other_controls_changed');
   const extra = unexpectedTextChanges(c, op, before, r.after);
@@ -259,6 +261,7 @@ export const REFUSAL_COPY: Readonly<Record<DisarmRefusal | 'token_unknown_or_use
   unexpected_state: 'That box isn’t in the state Square Deal expected. Nothing was changed.',
   unsupported_context: 'That box sits inside a form or button Square Deal won’t touch. Nothing was changed.',
   not_undoable: 'Square Deal can only undo a box it unticked itself. Nothing was changed.',
+  page_incomplete: 'Square Deal can’t read this whole page (frames, hidden or cut-off parts), so it won’t change anything. Nothing was changed.',
   unverifiable_label: 'The page adds styling text to this box that Square Deal can’t check. Nothing was changed.',
 };
 

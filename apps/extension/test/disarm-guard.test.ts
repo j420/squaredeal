@@ -3,7 +3,7 @@
  * and the content script. The DOM half is covered by tests/e2e/disarm-*.spec.ts on real pages.
  */
 import { describe, expect, it } from 'vitest';
-import { classifyOptional, hasConsentCue, isDemoStorePage, type DisarmRequest } from '@sd/domain';
+import { classifyOptional, isDemoStorePage, type DisarmRequest } from '@sd/domain';
 import { LEDGER_MAX, TOKEN_SKEW_MS, TokenLedger, evaluateDisarm, type DisarmFacts, type TargetFacts } from '../src/content/action-guard.js';
 
 const REV = `sha256:${'a'.repeat(64)}`, REV2 = `sha256:${'b'.repeat(64)}`;
@@ -20,7 +20,7 @@ const target = (over: Partial<TargetFacts> = {}): TargetFacts => ({
 });
 const facts = (over: Partial<DisarmFacts> = {}, t: Partial<TargetFacts> = {}): DisarmFacts => ({
   pageUrl: URL_OK, demoOrigins: [ORIGIN], currentRevision: REV, remembered: { pathDigest: 'p1', labelDigest: 'l1' },
-  target: target(t), untickedContextDigest: null, newConsentCueSinceUntick: false, ...over,
+  target: target(t), untickedContextDigest: null, stateMatchesUntick: true, pageComplete: true, ...over,
 });
 
 describe('TokenLedger (single use for the document lifetime, 30 s expiry)', () => {
@@ -81,6 +81,7 @@ describe('evaluateDisarm', () => {
     ['CSS-generated text present', facts({}, { generatedContent: 'present' }), 'unverifiable_label'],
     ['CSS-generated content unreadable', facts({}, { generatedContent: 'unreadable' }), 'unverifiable_label'],
     ['optional not established', facts({}, { wording: 'unknown' }), 'not_optional'],
+    ['page not completely readable (R6)', facts({ pageComplete: false }), 'page_incomplete'],
   ])('refuses: %s', (_name, f, reason) => {
     expect(evaluateDisarm(req(), f)).toBe(reason);
   });
@@ -98,8 +99,9 @@ describe('evaluateDisarm', () => {
     // R2-1 labelswap: the page relabelled the box after our untick and a capture since then
     // remembered the NEW label (so the capture-identity check passes) — Undo is still refused.
     expect(evaluateDisarm(r, facts({ untickedContextDigest: 'c1', remembered: { pathDigest: 'p1', labelDigest: 'l2' } }, { checked: false, labelDigest: 'l2', contextDigest: 'c2' }))).toBe('identity_mismatch');
-    // R5-1: new consent/charge text anywhere on the page since our untick → refused even with an identical context.
-    expect(evaluateDisarm(r, facts({ untickedContextDigest: 'c1', newConsentCueSinceUntick: true }, { checked: false }))).toBe('identity_mismatch');
+    // R6: ANY readable change on the page since our untick, or an incompletely readable page → refused.
+    expect(evaluateDisarm(r, facts({ untickedContextDigest: 'c1', stateMatchesUntick: false }, { checked: false }))).toBe('identity_mismatch');
+    expect(evaluateDisarm(r, facts({ untickedContextDigest: 'c1', pageComplete: false }, { checked: false }))).toBe('identity_mismatch');
     // R3-1 descswap: same label, but the description/attributed text changed after our untick → refused.
     expect(evaluateDisarm(r, facts({ untickedContextDigest: 'c1' }, { checked: false, contextDigest: 'c3' }))).toBe('identity_mismatch');
   });
@@ -140,13 +142,6 @@ describe('shared rules (@sd/domain) — reviewer attack wording', () => {
     ['"keep ticked"', { ...base, attributed: ['Please keep ticked.'] }, 'unknown'],
   ])('%s → %s', (_n, input, verdict) => {
     expect(classifyOptional(input)).toBe(verdict);
-  });
-  it('hasConsentCue (R5-1): consent/agreement/authorisation/charge cues, folded; neutral text passes', () => {
-    for (const t of ['By keeping add-ons ticked you consent to data sharing.', 'By leaving extras unticked you agree to share data',
-      'You authorise a recurring charge.', 'You authorize us', 'Subscribe to partner offers', 'See terms', 'Opt-in to marketing', 'Card will be charged',
-      'ｃｏｎｓｅｎｔ applies', 'Cоnsent applies']) expect(hasConsentCue(t), t).toBe(true);
-    for (const t of ['Due today: $0.00', 'Annual: $0.00 today', 'Optional protection plan.', 'Filler line 3 about nothing in particular.', 'Order placed: #F-0001 (fictional)'])
-      expect(hasConsentCue(t), t).toBe(false);
   });
   it('isDemoStorePage: exact origin AND /store/ path', () => {
     expect(isDemoStorePage(`${ORIGIN}/store/`, [ORIGIN])).toBe(true);

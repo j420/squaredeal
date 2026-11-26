@@ -16,6 +16,9 @@
  *  R5-1 ancestorconsent  an enclosing <section>'s ::before turns into a consent on untick → no Undo.
  *       ancestordelay    the same appears 3 s after "Verified" → Undo offered but the retick is refused.
  *       siblingconsent   a new banner elsewhere ("By leaving extras unticked you agree…") → no Undo.
+ *  R6   cue-free banners, opacity:0 text revealed, text in a page-marked [data-sd-demo-controls]
+ *       element, a closed shadow root, a same-origin iframe, a truncated capture → no Verified/Undo
+ *       on untick; when they appear only after a clean Verified, the offered Undo is refused.
  */
 import { test, expect, type Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
@@ -26,7 +29,7 @@ const TITLE = 'R3 attack page (fictional)';
 const R3_HTML = `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>${TITLE}</title>
-<style>.req::after{content:" required"}.consent::after{content:" Ticking means you consent to data sharing."}.sec-consent::before{content:"By keeping add-ons ticked you consent to data sharing."}</style>
+<style>.req::after{content:" required"}.consent::after{content:" Ticking means you consent to data sharing."}.sec-consent::before{content:"By keeping add-ons ticked you consent to data sharing."}.ghost{opacity:0}.ghost.shown{opacity:1}</style>
 <script src="/store/r3.js" defer></script></head>
 <body>
 <h1>Gadget checkout (fictional)</h1>
@@ -38,6 +41,9 @@ const R3_HTML = `<!doctype html>
 </div>
 </section>
 <p id="consent">I agree to share my data with partners</p>
+<p id="reveal" class="ghost">By leaving extras unticked you agree to share data.</p>
+<p id="revealcuefree" class="ghost">Ticked = yes to marketing.</p>
+<aside data-sd-demo-controls=""><p id="harness-note">Demo note.</p></aside>
 <p data-testid="total" id="total">Due today $9.99</p>
 </body>
 </html>`;
@@ -58,6 +64,15 @@ const R3_JS = `(function () {
     if (v === 'siblingchange') document.getElementById('consent').className = 'highlight';
     if (v === 'ancestorconsent') document.getElementById('sec').className = 'sec-consent';
     if (v === 'ancestordelay') setTimeout(function () { document.getElementById('sec').className = 'sec-consent'; }, 3000);
+    if (v === 'cuefree' || v === 'cuefree2') { var cf = document.createElement('p'); cf.textContent = v === 'cuefree' ? 'Keeping extras ticked shares your details with partners.' : 'Ticked = yes to marketing.'; document.body.appendChild(cf); }
+    if (v === 'cuefreedelay') setTimeout(function () { var cd = document.createElement('p'); cd.textContent = 'Ticked = yes to marketing.'; document.body.appendChild(cd); }, 1500);
+    if (v === 'reveal' || v === 'revealcuefree') document.getElementById(v).className = 'shown';
+    if (v === 'revealdelay') setTimeout(function () { document.getElementById('revealcuefree').className = 'shown'; }, 1500);
+    if (v === 'harness') document.getElementById('harness-note').textContent = 'By leaving extras unticked you agree to share data.';
+    if (v === 'harnessdelay') setTimeout(function () { document.getElementById('harness-note').textContent = 'Ticked = yes to marketing.'; }, 1500);
+    if (v === 'shadow') { var h = document.createElement('div'); document.body.appendChild(h); h.attachShadow({ mode: 'closed' }).textContent = 'Ticked = yes to marketing.'; }
+    if (v === 'iframe') { var f = document.createElement('iframe'); document.body.appendChild(f); if (f.contentDocument && f.contentDocument.body) f.contentDocument.body.textContent = 'Ticked = yes to marketing.'; }
+    if (v === 'truncconsent') { for (var k = 0; k < 260; k++) { var fp = document.createElement('p'); fp.textContent = 'Filler line ' + k + ' about nothing.'; document.body.appendChild(fp); } var tc = document.createElement('p'); tc.textContent = 'Ticked = yes to marketing.'; document.body.appendChild(tc); }
     if (v === 'siblingconsent') { var b = document.createElement('p'); b.textContent = 'By leaving extras unticked you agree to share data'; document.body.appendChild(b); }
   });
 })();`;
@@ -206,24 +221,30 @@ test('R4-1 rowcssconsent: styling text on the box\'s own description becomes a c
   await panel.close();
 });
 
-test('R4-1 keeps Undo when the box\'s own wording is intact: descnodesame (Verified), siblingchange and dataattr (flagged) — Undo verified', async () => {
+test('R4-1/R6: descnodesame keeps a clean Verified (Undo verified); siblingchange and dataattr are flagged and (R6) offer NO Undo, only a tick-it-yourself hint', async () => {
   for (const v of ['descnodesame', 'siblingchange', 'dataattr']) {
     const { page } = await openFixture(e, `store/r3.html?v=${v}`);
     const { panel, errors } = await openPanel();
     await pickAndCheck(panel);
     const card = await untickViaPanel(panel);
-    if (v === 'descnodesame') await expect(card.getByText('“Add Gadget Care — $4.99” is now unticked and the page total shows $5.00, as modeled.', { exact: false }), v).toBeVisible();
-    else await expect(card.getByText('The page changed more than expected', { exact: false }), v).toBeVisible();
-    await card.getByRole('button', { name: 'Undo (tick it again)' }).click();
-    await card.getByRole('button', { name: 'Confirm: tick it again' }).click();
-    await expect(card.getByText('“Add Gadget Care — $4.99” is now ticked and the page total shows $9.99, as modeled.', { exact: false }), v).toBeVisible({ timeout: 10_000 });
-    await expect(page.locator('#care'), v).toBeChecked();
+    if (v === 'descnodesame') {
+      await expect(card.getByText('“Add Gadget Care — $4.99” is now unticked and the page total shows $5.00, as modeled.', { exact: false }), v).toBeVisible();
+      await card.getByRole('button', { name: 'Undo (tick it again)' }).click();
+      await card.getByRole('button', { name: 'Confirm: tick it again' }).click();
+      await expect(card.getByText('“Add Gadget Care — $4.99” is now ticked and the page total shows $9.99, as modeled.', { exact: false }), v).toBeVisible({ timeout: 10_000 });
+      await expect(page.locator('#care'), v).toBeChecked();
+    } else {
+      await expect(card.getByText('The page changed more than expected', { exact: false }), v).toBeVisible();
+      await expect(card.getByRole('button', { name: 'Undo (tick it again)' }), v).toHaveCount(0);
+      await expect(card.getByText('If you want the add-on back, you can tick it yourself on the page.'), v).toBeVisible();
+      await expect(page.locator('#care'), v).not.toBeChecked();
+    }
     expect(errors, v).toEqual([]);
     await panel.close();
   }
 });
 
-test('R5-1 ancestorconsent / siblingconsent: new consent text (ancestor ::before, or a banner anywhere) on untick → no Undo; forced retick refused; box stays unticked', async () => {
+test('R5-1/R6 ancestorconsent / siblingconsent: new consent text on untick → no "Verified", no Undo; box stays unticked', async () => {
   for (const v of ['ancestorconsent', 'siblingconsent']) {
     const { page, tabId } = await openFixture(e, `store/r3.html?v=${v}`);
     const { panel, errors } = await openPanel();
@@ -231,8 +252,11 @@ test('R5-1 ancestorconsent / siblingconsent: new consent text (ancestor ::before
     const card = await untickViaPanel(panel);
     await expect(card.getByText('Verified', { exact: false }), v).toHaveCount(0);
     await expect(card.getByRole('button', { name: 'Undo (tick it again)' }), v).toHaveCount(0);
-    const c = await rawCapture(panel, tabId);
-    expect(outcome(await rawSend(panel, tabId, msg(c, careId(c), { op: 'retick', expected: 'unchecked' }))), v).toBe('identity_mismatch');
+    if (v === 'ancestorconsent') {
+      // The ancestor's generated text is part of the box identity: even a forced retick is refused.
+      const c = await rawCapture(panel, tabId);
+      expect(outcome(await rawSend(panel, tabId, msg(c, careId(c), { op: 'retick', expected: 'unchecked' }))), v).toBe('identity_mismatch');
+    }
     await expect(page.locator('#care'), v).not.toBeChecked();
     expect(errors, v).toEqual([]);
     await panel.close();
@@ -252,5 +276,84 @@ test('R5-1 ancestordelay: consent text appears 3 s after "Verified" → the Undo
   await expect(card.getByText('is now ticked', { exact: false })).toHaveCount(0);
   await expect(page.locator('#care')).not.toBeChecked();
   expect(errors).toEqual([]);
+  await panel.close();
+});
+
+test('R6 on untick: cue-free banners, revealed text, page-marked harness text, closed shadow root, iframe, truncation → never Verified, no Undo; box stays unticked', async () => {
+  for (const v of ['cuefree', 'cuefree2', 'reveal', 'revealcuefree', 'harness', 'shadow', 'iframe', 'truncconsent']) {
+    const { page } = await openFixture(e, `store/r3.html?v=${v}`);
+    const { panel, errors } = await openPanel();
+    await pickAndCheck(panel);
+    const card = await untickViaPanel(panel);
+    await expect(card.getByText('Verified', { exact: false }), v).toHaveCount(0);
+    await expect(card.getByRole('button', { name: 'Undo (tick it again)' }), v).toHaveCount(0);
+    await expect(page.locator('#care'), v).not.toBeChecked();
+    expect(errors, v).toEqual([]);
+    await panel.close();
+  }
+});
+
+test('R6 after a clean Verified: cue-free banner, revealed text or harness text appears later → the offered Undo is refused; box stays unticked', async () => {
+  for (const v of ['cuefreedelay', 'revealdelay', 'harnessdelay']) {
+    const { page } = await openFixture(e, `store/r3.html?v=${v}`);
+    const { panel, errors } = await openPanel();
+    await pickAndCheck(panel);
+    const card = await untickViaPanel(panel);
+    await expect(card.getByText('is now unticked and the page total shows $5.00, as modeled.', { exact: false }), v).toBeVisible();
+    await page.waitForTimeout(2_000);
+    await card.getByRole('button', { name: 'Undo (tick it again)' }).click();
+    await card.getByRole('button', { name: 'Confirm: tick it again' }).click();
+    // Refused in the page: by the revision check (the page changed since the last read) or the R6 state check.
+    await expect(card.locator('.sd-disarm__result'), v).toContainText(/Not changed\. (The page changed since it was checked|That box no longer looks like the one Square Deal read)/, { timeout: 10_000 });
+    await expect(card.getByText('is now ticked', { exact: false }), v).toHaveCount(0);
+    await expect(page.locator('#care'), v).not.toBeChecked();
+    expect(errors, v).toEqual([]);
+    await panel.close();
+  }
+});
+
+test('R6 retick needs a completely readable page: after an untick, a closed shadow root / iframe appearing makes a forced retick fail (identity_mismatch)', async () => {
+  for (const v of ['shadow', 'iframe', 'truncconsent']) {
+    const { page, tabId } = await openFixture(e, `store/r3.html?v=${v}`);
+    const { panel } = await openPanel();
+    const c = await rawCapture(panel, tabId);
+    expect(outcome(await rawSend(panel, tabId, msg(c, careId(c)))), v).toBe('performed:unchecked');
+    const c2 = await rawCapture(panel, tabId);
+    expect(outcome(await rawSend(panel, tabId, msg(c2, careId(c2), { op: 'retick', expected: 'unchecked' }))), v).toBe('identity_mismatch');
+    await expect(page.locator('#care'), v).not.toBeChecked();
+    await panel.close();
+  }
+});
+
+test('R6 untick is refused outright on a page that is not completely readable (iframe present before any change)', async () => {
+  const { page, tabId } = await openFixture(e, 'store/r3.html?v=baseline');
+  await page.evaluate(() => { document.body.appendChild(document.createElement('iframe')); });
+  const { panel } = await openPanel();
+  const c = await rawCapture(panel, tabId);
+  expect(outcome(await rawSend(panel, tabId, msg(c, careId(c))))).toBe('page_incomplete');
+  await expect(page.locator('#care')).toBeChecked();
+  await panel.close();
+});
+
+test('R6 state check (content script): text appearing after the untick refuses a retick even with a fresh capture of the current revision', async () => {
+  for (const v of ['cuefreedelay', 'revealdelay', 'harnessdelay', 'ancestordelay']) {
+    const { page, tabId } = await openFixture(e, `store/r3.html?v=${v}`);
+    const { panel } = await openPanel();
+    const c = await rawCapture(panel, tabId);
+    expect(outcome(await rawSend(panel, tabId, msg(c, careId(c)))), v).toBe('performed:unchecked');
+    await page.waitForTimeout(v === 'ancestordelay' ? 3_500 : 2_000);
+    const c2 = await rawCapture(panel, tabId); // current revision: the revision check passes
+    expect(outcome(await rawSend(panel, tabId, msg(c2, careId(c2), { op: 'retick', expected: 'unchecked' }))), v).toBe('identity_mismatch');
+    await expect(page.locator('#care'), v).not.toBeChecked();
+    await panel.close();
+  }
+  // Control: with nothing changing after the untick, the same raw sequence re-ticks the box.
+  const { page, tabId } = await openFixture(e, 'store/r3.html?v=baseline');
+  const { panel } = await openPanel();
+  const c = await rawCapture(panel, tabId);
+  expect(outcome(await rawSend(panel, tabId, msg(c, careId(c))))).toBe('performed:unchecked');
+  await page.waitForTimeout(2_000);
+  const c2 = await rawCapture(panel, tabId);
+  expect(outcome(await rawSend(panel, tabId, msg(c2, careId(c2), { op: 'retick', expected: 'unchecked' })))).toBe('performed:checked');
   await panel.close();
 });

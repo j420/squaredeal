@@ -46,7 +46,7 @@ async function render(capture: CaptureResult, reply: (m: DisarmRequest) => unkno
 const click = async (b: HTMLButtonElement | undefined) => { expect(b).toBeDefined(); await act(async () => { b!.click(); await new Promise((r) => setTimeout(r, 0)); }); };
 const performed = (m: DisarmRequest, after: CaptureResult, observedState = 'unchecked') => ({
   type: 'sd.actionObserved', requestId: m.requestId, token: m.token, op: m.op, controlId: m.controlId, status: 'performed',
-  observedState, afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, rowPresentationChanged: false, after: { ...after, requestId: m.requestId },
+  observedState, afterControlId: 'ctl_addon', otherControlsChanged: false, outsideAttributesChanged: false, rowPresentationChanged: false, hiddenAreasChanged: false, after: { ...after, requestId: m.requestId },
 });
 
 describe('DisarmCard', () => {
@@ -78,7 +78,7 @@ describe('DisarmCard', () => {
     expect(v.text()).toContain(`“${LABEL}” is now ticked and the page total shows $4.99, as modeled.`);
   });
 
-  it('box changed but total differs → reason-specific copy (not "nothing else touched"), no "Verified", Undo offered', async () => {
+  it('box changed but total differs → reason-specific copy (not "nothing else touched"), no "Verified", NO Undo (R6) but a tick-it-yourself hint', async () => {
     const v = await render(page({ total: '$4.99', state: 'checked' }), (m) => performed(m, page({ rev: REV2, total: '$4.99', state: 'unchecked' })));
     await click(v.button('Preview untick'));
     await click(v.button('Confirm: untick it'));
@@ -86,7 +86,8 @@ describe('DisarmCard', () => {
     expect(v.text()).not.toContain(NO_CHANGE_COPY);
     expect(v.text()).toContain('Modeled total $0.00; the page shows $4.99.');
     expect(v.text()).not.toContain('Verified');
-    expect(v.button('Undo (tick it again)')).toBeDefined();
+    expect(v.button('Undo (tick it again)')).toBeUndefined();
+    expect(v.text()).toContain('If you want the add-on back, you can tick it yourself on the page.');
   });
 
   it('box did not change → "Page didn’t change as expected; nothing else touched.", no Undo', async () => {

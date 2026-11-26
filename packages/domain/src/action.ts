@@ -69,6 +69,7 @@ export const DisarmRefusalSchema = z.enum([
   'unsupported_context',  // form-owned, or inside a link/button/summary/interactive ancestor
   'not_undoable',         // retick of a box this document's Square Deal did not untick
   'unverifiable_label',   // CSS-generated content on label/control/container: text we cannot vouch for
+  'page_incomplete',      // the page is not fully readable (truncated capture, shadow roots, frames/objects)
 ]);
 export type DisarmRefusal = z.infer<typeof DisarmRefusalSchema>;
 
@@ -103,6 +104,12 @@ export const DisarmResultSchema = z.discriminatedUnion('status', [
      * changed during the change (R4-1). The panel never offers Undo then.
      */
     rowPresentationChanged: z.boolean(),
+    /**
+     * Text, attributes or generated text changed in parts of the page the capture does not read
+     * (anything marked [data-sd-demo-controls]: the PAGE can set that attribute, so it is not a
+     * trust boundary). Never "Verified" then (R6).
+     */
+    hiddenAreasChanged: z.boolean(),
     /** Fresh read-only capture after the page settled (same contract and limits as sd.capture). */
     after: CaptureResultSchema,
   }),
@@ -145,17 +152,6 @@ export const MANDATORY_RE = /\b(required|requires|mandatory|compulsory|must|obli
 export const MANDATORY_LIKE_RE = /\b(needed|necessary|essential|needs?|keep (it |this )?(ticked|checked|selected)|leave (it |this )?(ticked|checked|selected)|can't (be )?remov\w*|cannot (be )?remov\w*|don't untick|do not untick|included automatically|auto-?added)\b/i;
 /** A bare asterisk is the conventional "required" marker. */
 export const REQUIRED_MARK_RE = /\*/;
-
-/**
- * Consent / agreement / authorisation / charge cues (R5-1). New page text carrying one of these
- * after an untick blocks Undo: the page may have attached a new meaning to the box's state.
- */
-export const CONSENT_CUE_RE = /\b(consent\w*|agree\w*|authori[sz]\w*|by (keeping|leaving|unticking|ticking|checking|unchecking)|charg\w*|subscri\w*|terms|opt(-| )?(in|out)|opt)\b/i;
-/** Folded text (foldText) that carries a consent/charge cue, or non-ASCII letters (homoglyphs: fail closed). */
-export function hasConsentCue(text: string): boolean {
-  const t = foldText(text);
-  return CONSENT_CUE_RE.test(t) || NON_ASCII_LETTER_RE.test(t);
-}
 
 export type OptionalVerdict = 'optional' | 'mandatory' | 'unknown';
 /**

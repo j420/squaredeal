@@ -25,12 +25,12 @@
  * No network, no postMessage, no page-world code: same bans as the rest of src/content.
  */
 import {
-  DisarmRequestSchema, DisarmResultSchema, TARGET_FOR, classifyOptional, hasConsentCue, type CaptureResult, type ControlObs, type DisarmRefusal,
+  DisarmRequestSchema, DisarmResultSchema, TARGET_FOR, classifyOptional, type CaptureResult, type ControlObs, type DisarmRefusal,
   type DisarmRequest, type DisarmResult,
 } from '@sd/domain';
-import { isExcludedDemoNode, snapshot, type Snapshot, type SnapshotOptions } from './collect.js';
+import { snapshot, type Snapshot, type SnapshotOptions } from './collect.js';
 import { sha256Hex } from './digest.js';
-import { attr, byId, closest, docElement, docURL, inputChecked, inputDisabled, inputLabels, nodeType, parentElement, qsaDoc, qsaEl, tagName } from './dom.js';
+import { attr, byId, closest, docElement, docURL, inputChecked, inputDisabled, inputLabels, nodeType, parentElement, qsaDoc, qsaEl, tagName, textData, textRect, treeWalker } from './dom.js';
 import { TokenLedger, evaluateDisarm, type RememberedIdentity, type TargetFacts } from './action-guard.js';
 
 function protoGetter<R>(proto: object, name: string): (obj: object) => R {
@@ -122,23 +122,63 @@ function fullPresentationText(doc: Document, el: Element): string {
   return `${boxPresentationText(doc, el)}\u0002${presentationText(el)}`;
 }
 
+/** Upper bound on elements walked for the readable state; above it the state is unknown (fail closed). */
+export const MAX_STATE_ELEMENTS = 20_000;
+const elGetAttributeNames = Element.prototype.getAttributeNames;
+const elCheckVis = Element.prototype.checkVisibility;
+const HARNESS = '[data-sd-demo-controls]';
+
 /**
- * Every text Square Deal can read on the page: captured snippets (any visibility) plus the
- * generated ::before/::after/::marker text of every element outside the demo harness UI.
+ * R6: digest of everything readable on the page, with NO exclusions (a page can mark any element
+ * [data-sd-demo-controls]): every element's tag, attributes and ::before/::after/::marker content,
+ * every non-blank text node with a coarse visibility (rendered incl. opacity, and non-zero box),
+ * checkbox/radio states, plus the capture's snippets keyed by visibility (clip, off-screen…).
+ * `onlyHarness`: restrict to nodes inside [data-sd-demo-controls] (the parts the capture skips).
+ * null = more than MAX_STATE_ELEMENTS elements (unknown).
  */
-function pageTexts(doc: Document, snap: Snapshot, opts: SnapshotOptions): Set<string> {
-  const out = new Set<string>(snap.snippets.map((s) => s.text));
-  const els = qsaDoc(doc, '*').filter((x) => !isExcludedDemoNode(doc, x, opts));
-  const g = generatedText(els);
-  for (const t of g.texts) out.add(t);
-  if (g.unreadable) out.add('\u0000unreadable-generated-content');
-  return out;
+function readableState(doc: Document, snap: Snapshot | null, onlyHarness: boolean): string | null {
+  const root = docElement(doc);
+  if (!root) return null;
+  const parts: string[] = [];
+  if (snap) for (const x of [...snap.snippets].sort((p, q) => p.order - q.order)) parts.push(`s|${x.visibility}|${x.text}`);
+  let elements = 0;
+  const elementPart = (el: Element): boolean => {
+    if (++elements > MAX_STATE_ELEMENTS) return false;
+    if (onlyHarness && closest(el, HARNESS) === null) return true;
+    const names = (elGetAttributeNames.call(el) as string[]).slice().sort();
+    const gen: string[] = [];
+    for (const pseudo of ['::before', '::after', '::marker'] as const) {
+      try { gen.push(pseudoStyle(el, pseudo).content); } catch { gen.push('\u0000unreadable'); }
+    }
+    const state = el instanceof HTMLInputElement && /^(checkbox|radio)$/i.test(attr(el, 'type') ?? '') ? (inputChecked(el) ? 'on' : 'off') : '';
+    parts.push(`e|${tagName(el)}|${names.map((n) => `${n}=${attr(el, n) ?? ''}`).join('&')}|${gen.join('|')}|${state}`);
+    return true;
+  };
+  if (!elementPart(root)) return null;
+  const walker = treeWalker(doc, root, () => NodeFilter.FILTER_ACCEPT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (nodeType(n) === Node.ELEMENT_NODE) { if (!elementPart(n as Element)) return null; continue; }
+    if (nodeType(n) !== Node.TEXT_NODE) continue;
+    const text = norm(textData(n as Text));
+    if (!text) continue;
+    const parent = parentElement(n);
+    if (!parent || (onlyHarness && closest(parent, HARNESS) === null)) continue;
+    let vis = 'h';
+    try {
+      if (elCheckVis.call(parent, { opacityProperty: true, visibilityProperty: true, checkVisibilityCSS: true, contentVisibilityAuto: true })) {
+        const r = textRect(doc, n as Text);
+        vis = r.width > 0 && r.height > 0 ? 'v' : 'z';
+      }
+    } catch { vis = 'u'; }
+    parts.push(`t|${vis}|${text}`);
+  }
+  return sha256Hex(parts.join('\n'));
 }
-/** Texts in `now` that were not in `baseline` and carry a consent/charge cue (or are unreadable). */
-function newCueTexts(baseline: ReadonlySet<string>, now: ReadonlySet<string>): string[] {
-  const out: string[] = [];
-  for (const t of now) if (!baseline.has(t) && (t.startsWith('\u0000') || hasConsentCue(t))) out.push(t);
-  return out;
+
+/** R6: the page is completely readable: complete capture, no frames/objects/embeds anywhere. */
+function pageCompleteFor(doc: Document, snap: Snapshot): boolean {
+  const c = snap.coverage;
+  return !c.truncated && c.shadowRootsSkipped === 0 && c.crossOriginFrames === 0 && qsaDoc(doc, 'iframe, frame, object, embed').length === 0;
 }
 
 /** Non-text visuals that can carry words we cannot read (img/svg/canvas/…, CSS background images). */
@@ -196,7 +236,8 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
   /** revision → controlId → identity remembered at capture time (bounded, newest last). */
   const remembered = new Map<string, Map<string, RememberedIdentity>>();
   /** element → context digest at the moment WE unticked it (Undo only restores that same box + wording). */
-  const untickedByUs = new WeakMap<Element, { digest: string; baseline: ReadonlySet<string> }>();
+  /** element → identity digest + whole-page readable state right after WE unticked it (R6). */
+  const untickedByUs = new WeakMap<Element, { digest: string; postState: string | null }>();
 
   const remember = (snap: Snapshot): void => {
     const ids = new Map<string, RememberedIdentity>();
@@ -276,7 +317,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     const firstOld = new Map<Element, Map<string, string | null>>();
     let onMutation: () => void = () => undefined;
     const record = (records: MutationRecord[]): boolean => {
-      const relevant = records.filter((r) => !isExcludedDemoNode(doc, r.target, opts));
+      const relevant = records;
       if (!relevant.length) return false;
       for (const r of relevant) {
         if (r.type !== 'attributes' || !r.attributeName || nodeType(r.target) !== Node.ELEMENT_NODE) continue;
@@ -321,11 +362,13 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     const target = factsFor(before, req.controlId);
     const el = before.controlElements.get(req.controlId) ?? null;
     const ours = el !== null ? untickedByUs.get(el) : undefined;
+    const complete = pageCompleteFor(doc, before);
     const refusal = evaluateDisarm(req, {
       pageUrl, demoOrigins: opts.demoStoreOrigins, currentRevision: before.revision,
       remembered: remembered.get(req.revision)?.get(req.controlId) ?? null,
-      target, untickedContextDigest: ours?.digest ?? null,
-      newConsentCueSinceUntick: ours !== undefined && newCueTexts(ours.baseline, pageTexts(doc, before, opts)).length > 0,
+      target, untickedContextDigest: ours?.digest ?? null, pageComplete: complete,
+      stateMatchesUntick: req.op === 'retick' && ours !== undefined && ours.postState !== null && complete
+        && readableState(doc, before, false) === ours.postState,
     });
     if (refusal || !(el instanceof HTMLInputElement) || !checkedSetter) return refuse(req, refusal ?? 'not_checkbox');
 
@@ -333,7 +376,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     const want = TARGET_FOR[req.op] === 'checked';
     const genBefore = presentationText(el);
     const boxGenBefore = fullPresentationText(doc, el);
-    const baseline = req.op === 'untick' ? pageTexts(doc, before, opts) : null;
+    const harnessBefore = readableState(doc, null, true);
     const recording = startRecording(el);
     // eslint-disable-next-line no-restricted-properties -- F32 single audited write: native setter
     Reflect.apply(checkedSetter, el, [want]);
@@ -348,13 +391,16 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
 
     // ---- observe (read-only) ---------------------------------------------------------------
     const after = snapshot(doc, opts);
-    // R5-1: new consent/charge text ANYWHERE on the page since the untick also blocks Undo.
-    const newCue = baseline !== null && newCueTexts(baseline, pageTexts(doc, after, opts)).length > 0;
-    const rowPresentationChanged = presentationChanged || newCue;
+    const rowPresentationChanged = presentationChanged;
+    // R6: parts the capture skips (page-markable harness UI) must be unchanged, else never "Verified".
+    const harnessAfter = readableState(doc, null, true);
+    const hiddenAreasChanged = harnessBefore === null || harnessAfter === null || harnessBefore !== harnessAfter;
+    // The whole readable state right after OUR change: an Undo is allowed only from exactly this state.
+    const postState = pageCompleteFor(doc, after) ? readableState(doc, after, false) : null;
     remember(after);
     const observed = inputChecked(el) ? 'checked' : 'unchecked';
     if (observed === TARGET_FOR[req.op]) {
-      if (req.op === 'untick' && target && baseline) untickedByUs.set(el, { digest: target.contextDigest, baseline }); else untickedByUs.delete(el);
+      if (req.op === 'untick' && target) untickedByUs.set(el, { digest: target.contextDigest, postState }); else untickedByUs.delete(el);
     }
     let afterControlId: string | null = null;
     for (const [id, x] of after.controlElements) if (x === el) afterControlId = id;
@@ -368,7 +414,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     for (const [x, v] of b) if (a.get(x) !== v) otherControlsChanged = true;
     return {
       type: 'sd.actionObserved', requestId: req.requestId, token: req.token, op: req.op, controlId: req.controlId, status: 'performed',
-      observedState: observed, afterControlId, otherControlsChanged, outsideAttributesChanged, rowPresentationChanged, after: toCaptureResult(after, req.requestId, instantNow()),
+      observedState: observed, afterControlId, otherControlsChanged, outsideAttributesChanged, rowPresentationChanged, hiddenAreasChanged, after: toCaptureResult(after, req.requestId, instantNow()),
     };
   }
 

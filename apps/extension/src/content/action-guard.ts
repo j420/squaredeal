@@ -73,10 +73,13 @@ export type DisarmFacts = {
    */
   untickedContextDigest: string | null;
   /**
-   * New page text (DOM or generated, anywhere in the document) since that untick that carries a
-   * consent/charge cue (R5-1). Blocks a retick.
+   * R6: the page is completely readable now AND its whole readable state (every text node with its
+   * visibility, every element's attributes and generated text, every snippet, control states)
+   * equals the state recorded right after this document's Square Deal unticked the box.
    */
-  newConsentCueSinceUntick: boolean;
+  stateMatchesUntick: boolean;
+  /** R6: the page is completely readable (no truncation, shadow roots, frames, objects or embeds). */
+  pageComplete: boolean;
 };
 
 /** First failing check, in a fixed order; null = the change may be performed. */
@@ -99,9 +102,12 @@ export function evaluateDisarm(req: DisarmRequest, f: DisarmFacts): DisarmRefusa
     if (f.untickedContextDigest === null) return 'not_undoable';
     // The page relabelled or re-described the box after our untick (e.g. into a consent box):
     // never re-tick it — Undo restores only the box, with the wording, the user approved.
-    if (f.untickedContextDigest !== t.contextDigest || f.newConsentCueSinceUntick) return 'identity_mismatch';
+    // Fail closed: ANY readable change on the page since our untick, or an incompletely readable
+    // page, refuses Undo — we cannot know what new meaning the page attached to the box's state.
+    if (f.untickedContextDigest !== t.contextDigest || !f.pageComplete || !f.stateMatchesUntick) return 'identity_mismatch';
     return null;
   }
+  if (!f.pageComplete) return 'page_incomplete';
   if (t.required || t.wording === 'mandatory') return 'mandatory_control';
   if (t.generatedContent !== 'none') return 'unverifiable_label';
   if (t.wording !== 'optional') return 'not_optional';

@@ -38,7 +38,7 @@ type View =
   | { kind: 'preview'; op: DisarmOp; step: Step; prepared: Prepared }
   | { kind: 'working'; op: DisarmOp }
   | { kind: 'verified'; op: DisarmOp; label: string; observed: Money; undo: Step | null }
-  | { kind: 'failed'; op: DisarmOp; why: MismatchWhy; modeledTo: Money; observed: Money | null; undo: Step | null; unexpected: string[] }
+  | { kind: 'failed'; op: DisarmOp; why: MismatchWhy; modeledTo: Money; observed: Money | null; undo: null; unexpected: string[]; changed: boolean }
   | { kind: 'unknown'; op: DisarmOp }
   | { kind: 'refused'; op: DisarmOp; reason: keyof typeof REFUSAL_COPY };
 
@@ -97,9 +97,10 @@ export function DisarmCard({ capture, currentRevision, api }: { capture: Capture
         const undo = undoFrom(check.afterControlId, check.after, check.observedTotal);
         setView({ kind: 'verified', op: v.op, label, observed: check.observedTotal, undo: undo ? { ...undo, cand: { ...undo.cand, label } } : null });
       } else {
-        // No Undo if the page relabelled the control: re-ticking could tick something the user never saw.
+        // R6: Undo is offered ONLY from a clean Verified state. After any mismatch the page may have
+        // attached new meaning to the box; the user can tick it again themselves if they want it back.
         setView({ kind: 'failed', op: v.op, why: check.why, modeledTo: modeled(cand, v.op).to, observed: check.observedTotal, unexpected: check.unexpected,
-          undo: check.changed && !check.labelChanged ? undoFrom(check.afterControlId, check.after, check.observedTotal) : null });
+          undo: null, changed: check.changed && v.op === 'untick' });
       }
     }, () => setView({ kind: 'unknown', op: v.op }));
   };
@@ -147,7 +148,7 @@ export function DisarmCard({ capture, currentRevision, api }: { capture: Capture
               {view.unexpected.map((t, i) => <li key={`${i}:${t}`}>{t}</li>)}
             </ul>
           ) : null}
-          {undoButton(view.undo)}
+          {view.changed ? <p className="sd-muted">Square Deal won’t undo this for you. If you want the add-on back, you can tick it yourself on the page.</p> : null}
         </div>
       ) : null}
       {view.kind === 'unknown' ? (

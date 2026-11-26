@@ -272,10 +272,10 @@ test('two concurrent requests are serialized: the first acts, the second sees a 
   await panel.close();
 });
 
-test('page does not follow the change: copy follows the reason, Undo only when Square Deal\'s change took effect', async () => {
+test('page does not follow the change: copy follows the reason; no Undo after any mismatch (R6)', async () => {
   const expected = {
     // The box IS unticked (our change took effect) but the store never updated its total.
-    swallow: { copy: 'The page total isn’t what Square Deal modeled.', undo: 1 },
+    swallow: { copy: 'The page total isn’t what Square Deal modeled.', undo: 0 }, // R6: Undo only from a clean Verified
     // The page put the box back: our change did not stick.
     retick: { copy: 'Page didn’t change as expected; nothing else touched.', undo: 0 },
   } as const;

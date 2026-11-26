@@ -173,7 +173,8 @@ test('B. the page\'s change handler has side effects → no "Verified"; copy fol
     await expect(card.getByRole('list', { name: 'Other text that changed on the page' })).toContainText('Order placed: #F-0001 (fictional)');
     await expect(card.getByText('Verified', { exact: false })).toHaveCount(0);
     await expect(card.getByText('nothing else touched', { exact: false })).toHaveCount(0);
-    await expect(card.getByRole('button', { name: 'Undo (tick it again)' })).toHaveCount(1); // our change did take effect
+    await expect(card.getByRole('button', { name: 'Undo (tick it again)' })).toHaveCount(0); // R6: Undo only from a clean Verified
+    await expect(card.getByText('If you want the add-on back, you can tick it yourself on the page.')).toBeVisible();
     await expect(page.locator('#care')).not.toBeChecked();
     expect(errors).toEqual([]);
     await panel.close();
@@ -187,7 +188,7 @@ test('B. the page\'s change handler has side effects → no "Verified"; copy fol
     await expect(card.getByText('The page changed more than expected: another option on the page changed too.', { exact: false })).toBeVisible();
     await expect(card.getByText('nothing else touched', { exact: false })).toHaveCount(0);
     await expect(card.getByText('Verified', { exact: false })).toHaveCount(0);
-    await expect(card.getByRole('button', { name: 'Undo (tick it again)' })).toHaveCount(1);
+    await expect(card.getByRole('button', { name: 'Undo (tick it again)' })).toHaveCount(0); // R6
     await expect(page.locator('#news')).not.toBeChecked();
     expect(errors).toEqual([]);
     await panel.close();
