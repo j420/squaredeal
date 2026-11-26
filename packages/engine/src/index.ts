@@ -1,13 +1,14 @@
 /**
  * @sd/engine public API (F24). Pure, deterministic; see README.md for the contract and semantics.
  */
-import { CONSTRAINT_IDS, ENGINE_VERSION, type Decision, type DecisionState, type Offer } from '@sd/domain';
+import { CONSTRAINT_IDS, ENGINE_VERSION, epochSec, type CoverageGap, type Decision, type DecisionState, type Offer, type Plan } from '@sd/domain';
 import { missingOf } from './aggregate.js';
 import { rankClarifications } from './clarify.js';
-import { corePlan, coreVerify, makeEnv, prepare, type Core } from './core.js';
+import { corePlan, coreVerify, guarded, makeEnv, newBudget, prepare, type Core } from './core.js';
 import { baselinePlan, generateCandidates } from './plan.js';
 import type { EngineDecision, EngineInput, ExpectationCheck, PlanSearchInput } from './types.js';
-import { normalizePlan, sortGaps } from './util.js';
+import { cmpStr, normalizePlan, planId, sortGaps, uniqSorted } from './util.js';
+import type { Budget } from './worlds.js';
 
 export * from './types.js';
 export { validateInput } from './validate.js';
@@ -16,29 +17,34 @@ export { QUESTION_TEMPLATES } from './clarify.js';
 export { fieldDescriptors, optionField, cancelField, addOnField } from './fields.js';
 
 export const ASSUMPTIONS: readonly string[] = [
-  'Horizon is half-open [purchase, intent.horizonEnd); only cashflows inside it are totalled.',
-  'Calendar arithmetic uses the explicit zone input (default UTC); month-end overflow is constrained (Jan 31 + 1 month = Feb 28/29).',
-  'Time tick is 1 second; processing delay is integer seconds within its evidenced bound.',
+  'Horizon is half-open [purchase, intent.horizonEnd); only cashflows inside it are totalled. The 24-month horizon cap is engine policy computed in UTC.',
+  'Calendar arithmetic uses the evidenced offer.scope.zone; without one, values are modelled in the computing zone (input zone, default UTC) and a scope.zone coverage gap withholds definite assurance.',
+  'Month-end overflow is constrained (Jan 31 + 1 month = Feb 28/29); this is an unevidenced interpretation recorded on the trace, so violations resting on it are not definite.',
+  'Time tick is 1 second; processing delay is integer seconds within its evidenced bound; the top of an open bound also stands for delays just below the bound.',
   'Extra mandatory fees are charged once at purchase.',
   'The cutoff fact applies to the first renewal; later cutoffs are inferred only when the cutoff equals the renewal instant.',
+  'A remaining-fraction exit fee without evidenced rounding is a floor..ceil range, never the consumer-favourable floor.',
   'Unknown amounts are never zero: totals with unknown components are null; known parts are a lower bound only.',
   'Modelled outcomes are not merchant guarantees, actual charge predictions or legal advice.',
 ];
 
+/** Called after validation: scope instants are schema-valid and compared as instants (FR-6/SEM-9). */
 function staleState(input: EngineInput): DecisionState | null {
   if (input.stale) return 'STALE';
   if (input.unavailable) return 'UNAVAILABLE';
-  const vt = input.offer.scope.validTo;
-  if (vt !== undefined && vt < input.now) return 'STALE';
+  const now = epochSec(input.now);
+  const { validTo, validFrom } = input.offer.scope;
+  if (validTo !== undefined && epochSec(validTo) < now) return 'STALE';
+  if (validFrom !== undefined && epochSec(validFrom) > now) return 'STALE';
   return null;
 }
 
-function assemble(input: EngineInput, query: 'verify' | 'plan', core: Core | null, state: DecisionState, rerun: ((o: Offer) => Core) | null): EngineDecision {
+function assemble(input: EngineInput, query: 'verify' | 'plan', core: Core | null, state: DecisionState, rerun: ((o: Offer) => Core) | null, budget: Budget): EngineDecision {
   const base = {
     query,
     offerRevision: input.offer.revision,
     intentRevision: input.intent.revision,
-    packVersions: [...(input.packVersions ?? [])].sort(),
+    packVersions: [...(input.packVersions ?? [])].sort(cmpStr),
     engineVersion: ENGINE_VERSION,
     computedAt: input.now,
     assumptions: [...ASSUMPTIONS],
@@ -46,8 +52,16 @@ function assemble(input: EngineInput, query: 'verify' | 'plan', core: Core | nul
   if (!core) {
     return { ...base, state, worlds: [], witnesses: [], coverage: { complete: false, gaps: [] }, missing: [], nextQuestion: null, breakpoints: [], nonMonotone: [], clarifications: [], uncertainty: null, planSearch: null, steps: 0 };
   }
-  const gaps = sortGaps(core.coverageGaps);
-  const clarifications = rerun && input.clarify !== false ? rankClarifications(input.offer, core.worlds, (o) => { const c = rerun(o); return { state: c.state, worlds: c.worlds }; }) : [];
+  const extra: CoverageGap[] = [];
+  // Clarifications are ranked only for UNRESOLVED decisions, within the decision's single step
+  // budget (SEM-5): when it runs out, ranking stops and a cap gap is reported.
+  let clarifications: EngineDecision['clarifications'] = [];
+  if (rerun && input.clarify !== false && state === 'UNRESOLVED') {
+    const ranked = rankClarifications(input.offer, core.worlds, (o) => { const c = rerun(o); return { state: c.state, worlds: c.worlds }; }, budget);
+    clarifications = ranked.clarifications;
+    if (ranked.truncated) extra.push({ kind: 'cap', factor: 'clarification_steps', limit: budget.maxSteps, actual: budget.steps });
+  }
+  const gaps = sortGaps([...core.coverageGaps, ...extra]);
   return {
     ...base,
     state,
@@ -61,48 +75,92 @@ function assemble(input: EngineInput, query: 'verify' | 'plan', core: Core | nul
     clarifications,
     uncertainty: core.uncertainty,
     planSearch: core.planSearch,
-    steps: core.steps,
+    steps: budget.steps,
   };
+}
+
+/** Caller plans normalised, deduplicated and ordered by plan id (output independent of input order, SEM-11). */
+function canonicalPlans(plans: readonly Plan[]): Plan[] {
+  const m = new Map<string, Plan>();
+  for (const p of plans.map(normalizePlan)) m.set(planId(p), p);
+  return [...m.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, p]) => p);
 }
 
 /** Verify (0–1 plan) or plan query over ≥2 caller-given plans. Throws EngineInputError on invalid input. */
 export function evaluate(input: EngineInput): EngineDecision {
-  const plans = (input.plans ?? []).map(normalizePlan);
-  const query = plans.length >= 2 ? 'plan' : 'verify';
-  const pre = staleState(input);
-  if (pre) return assemble(input, query, null, pre, null);
-  prepare(input);
-  const run = (offer: Offer): Core => {
-    const env = makeEnv(input, offer);
-    const base = baselinePlan(offer, input.now);
-    return query === 'plan' ? corePlan(env, plans, base, [], []) : coreVerify(env, plans[0] ?? base);
-  };
-  const core = run(input.offer);
-  return assemble(input, query, core, core.state, run);
+  return guarded(() => {
+    const budget = newBudget(input);
+    prepare(input, budget);
+    const plans = canonicalPlans(input.plans ?? []);
+    const query = plans.length >= 2 ? 'plan' : 'verify';
+    const pre = staleState(input);
+    if (pre) return assemble(input, query, null, pre, null, budget);
+    const run = (offer: Offer): Core => {
+      const env = makeEnv(input, offer, budget);
+      const base = baselinePlan(offer, input.now);
+      return query === 'plan' ? corePlan(env, plans, base, [], []) : coreVerify(env, plans[0] ?? base);
+    };
+    const core = run(input.offer);
+    return assemble(input, query, core, core.state, run, budget);
+  });
 }
 
 /** Plan query with engine-generated candidates (cancel timing, add-on toggles, optionally options). */
 export function planExits(input: PlanSearchInput): EngineDecision {
-  const pre = staleState(input);
-  const noPlans: PlanSearchInput = { ...input, plans: [] };
-  if (pre) return assemble(noPlans, 'plan', null, pre, null);
-  prepare(noPlans);
-  const run = (offer: Offer): Core => {
-    const env = makeEnv(noPlans, offer);
-    const cand = generateCandidates(env, input.now, input.searchOptions ?? false);
-    return corePlan(env, cand.plans, baselinePlan(offer, input.now), cand.gaps, cand.blockedToggleGaps);
-  };
-  const core = run(input.offer);
-  return assemble(noPlans, 'plan', core, core.state, run);
+  return guarded(() => {
+    const noPlans: PlanSearchInput = { ...input, plans: [] };
+    const budget = newBudget(noPlans);
+    prepare(noPlans, budget);
+    const pre = staleState(noPlans);
+    if (pre) return assemble(noPlans, 'plan', null, pre, null, budget);
+    const run = (offer: Offer): Core => {
+      const env = makeEnv(noPlans, offer, budget);
+      const cand = generateCandidates(env, input.now, input.searchOptions ?? false);
+      return corePlan(env, cand.plans, baselinePlan(offer, input.now), cand.gaps, cand.blockedToggleGaps);
+    };
+    const core = run(input.offer);
+    return assemble(noPlans, 'plan', core, core.state, run, budget);
+  });
 }
 
-/** F15: confirmed expectations vs modelled consequences. Neutral wording; never attributes intent. */
+/**
+ * F15: confirmed expectations vs modelled consequences. Neutral wording; never attributes intent.
+ * Only the relevant worlds count (verify: all; plan query: the recommended plan, else the
+ * baseline when it was evaluated, else every evaluated plan). 'consistent' requires complete
+ * coverage, a decisive state and every relevant world SAT; a definite witness is a 'mismatch' (with
+ * no recommended or baseline plan: only when every evaluated plan has one, ND-4); everything else
+ * is 'uncertain' (FR-5/SEM-4).
+ */
 export function reconcileExpectations(d: EngineDecision): ExpectationCheck[] {
+  let worlds = d.worlds;
+  // Plan ids whose own definite witness is required for a mismatch (null: any definite witness).
+  let perPlan: string[] | null = null;
+  if (d.planSearch) {
+    const rec = d.planSearch.recommended;
+    const baseId = planId(d.planSearch.baseline);
+    if (rec) { const id = planId(rec); worlds = d.worlds.filter((w) => w.planId === id); }
+    else if (d.worlds.some((w) => w.planId === baseId)) worlds = d.worlds.filter((w) => w.planId === baseId);
+    else perPlan = uniqSorted(d.planSearch.candidates.map((c) => c.planId));
+  }
+  const ids = new Set(worlds.map((w) => w.worldId));
+  const witnesses = d.witnesses.filter((w) => ids.has(w.worldId));
+  const planOf = new Map(worlds.map((w) => [w.worldId, w.planId]));
+  const assured = d.coverage.complete && (d.state === 'SUPPORTED_IN_MODEL' || d.state === 'VIOLATION_FOUND' || d.state === 'NO_SUPPORTED_PLAN');
   return CONSTRAINT_IDS.map((c): ExpectationCheck => {
-    const viol = d.witnesses.find((w) => w.constraintId === c);
-    if (viol?.definite) return { constraintId: c, status: 'mismatch', detail: `Evidenced terms conflict with the confirmed expectation (${c}).` };
-    if (viol || d.worlds.some((w) => w.constraints[c].verdict === 'UNK')) return { constraintId: c, status: 'uncertain', detail: `Whether the confirmed expectation (${c}) holds depends on unresolved terms.` };
-    if (d.worlds.length === 0) return { constraintId: c, status: 'uncertain', detail: 'No current modelled result.' };
+    const ws = witnesses.filter((w) => w.constraintId === c);
+    const definite = ws.filter((w) => w.definite);
+    if (perPlan === null ? definite.length > 0 : perPlan.length > 0 && perPlan.every((p) => definite.some((w) => planOf.get(w.worldId) === p))) {
+      return { constraintId: c, status: 'mismatch', detail: perPlan === null
+        ? `Evidenced terms conflict with the confirmed expectation (${c}).`
+        : `Evidenced terms conflict with the confirmed expectation (${c}) in every evaluated plan.` };
+    }
+    if (worlds.length === 0) return { constraintId: c, status: 'uncertain', detail: 'No current modelled result.' };
+    if (perPlan !== null && definite.length > 0) {
+      const n = new Set(definite.map((w) => planOf.get(w.worldId))).size;
+      return { constraintId: c, status: 'uncertain', detail: `No plan is recommended; evidenced terms conflict with the confirmed expectation (${c}) in ${n} of ${perPlan.length} evaluated plans.` };
+    }
+    if (!assured) return { constraintId: c, status: 'uncertain', detail: `Whether the confirmed expectation (${c}) holds depends on terms outside the model or unresolved coverage.` };
+    if (ws.length > 0 || worlds.some((w) => w.constraints[c].verdict !== 'SAT')) return { constraintId: c, status: 'uncertain', detail: `Whether the confirmed expectation (${c}) holds depends on unresolved terms.` };
     return { constraintId: c, status: 'consistent', detail: `Consistent with the confirmed expectation (${c}) in all modelled worlds.` };
   });
 }

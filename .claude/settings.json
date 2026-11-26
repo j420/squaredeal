@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git push -u origin claude/lane-extract)",
+      "Bash(git push origin claude/lane-extract)",
+      "Bash(git push -u origin claude/lane-capture)",
+      "Bash(git push origin claude/lane-capture)",
+      "Bash(git push -u origin claude/lane-store)",
+      "Bash(git push origin claude/lane-store)",
+      "Bash(git push -u origin claude/lane-ui)",
+      "Bash(git push origin claude/lane-ui)",
+      "Bash(git push -u origin claude/lane-studio)",
+      "Bash(git push origin claude/lane-studio)",
+      "Bash(git push -u origin claude/lane-records)",
+      "Bash(git push origin claude/lane-records)"
+    ]
+  }
+}
