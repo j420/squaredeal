@@ -115,7 +115,19 @@ function isSensitiveField(el: Element): boolean {
   return SENSITIVE_NAME.test(`${attr(el, 'name') ?? ''} ${attr(el, 'id') ?? ''}`);
 }
 
-export function snapshot(doc: Document): Snapshot {
+/**
+ * Demo-store harness UI (lane D: scenario switcher, demo clock, mutation lab) is marked with
+ * `[data-sd-demo-controls]`. It is excluded ONLY on demo-store origins fixed at build time;
+ * on every other origin the attribute is ignored, so a real page cannot use it to hide text.
+ */
+export const DEMO_CONTROLS_ATTR = 'data-sd-demo-controls';
+export type SnapshotOptions = { demoStoreOrigins: readonly string[] };
+
+export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigins: [] }): Snapshot {
+  let pageOrigin = '';
+  try { pageOrigin = new URL(docURL(doc)).origin; } catch { /* opaque */ }
+  const excludeDemo = pageOrigin !== '' && pageOrigin !== 'null' && opts.demoStoreOrigins.includes(pageOrigin);
+  const inDemo = (el: Element): boolean => excludeDemo && closest(el, `[${DEMO_CONTROLS_ATTR}]`) !== null;
   const html = docElement(doc);
   const body = docBody(doc);
   let truncated = false;
@@ -156,6 +168,7 @@ export function snapshot(doc: Document): Snapshot {
       const el = n as Element;
       const tag = tagName(el).toUpperCase();
       if (SKIP_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
+      if (excludeDemo && hasAttr(el, DEMO_CONTROLS_ATTR)) return NodeFilter.FILTER_REJECT;
       if (el instanceof HTMLElement && isContentEditable(el)) return NodeFilter.FILTER_REJECT;
       if (!isRendered(el)) return style(el).display === 'contents' ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_REJECT;
       counter += 1;
@@ -237,7 +250,7 @@ export function snapshot(doc: Document): Snapshot {
   for (const el of qsaDoc(doc, 'input, textarea, select, [contenteditable]')) if (isSensitiveField(el)) excludedSensitiveFields += 1;
   let controlKey = 1e9;
   for (const el of qsaDoc(doc, 'input[type="checkbox" i], input[type="radio" i], select')) {
-    if (isSensitiveField(el)) continue;
+    if (isSensitiveField(el) || inDemo(el)) continue;
     const isSelect = tagName(el).toUpperCase() === 'SELECT';
     const kind: ControlObs['kind'] = isSelect ? 'select' : (inputType(el as HTMLInputElement).toLowerCase() as 'checkbox' | 'radio');
     const labelEls: Element[] = Array.from((isSelect ? selectLabels(el as HTMLSelectElement) : inputLabels(el as HTMLInputElement)) ?? []);

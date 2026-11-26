@@ -5,7 +5,7 @@
  */
 import { test, expect } from '@playwright/test';
 import { CaptureResultSchema } from '@sd/domain';
-import { launch, teardown, openFixture, capture, SHOP, type Env, type CaptureResultLike } from '../fixtures/pages/_support/env.js';
+import { launch, teardown, openFixture, capture, SHOP, FRAME, type Env, type CaptureResultLike } from '../fixtures/pages/_support/env.js';
 
 let e: Env;
 test.beforeAll(async () => { e = await launch(); });
@@ -220,4 +220,15 @@ test('Zod runs jitless in the content world: the Function constructor is never i
   }, tabId);
   expect(sameWorld, 'probe ran in the same isolated world as content.js').toBe(true);
   expect(calls).toBe(0);
+});
+
+test('demo-store harness UI [data-sd-demo-controls] is excluded on the build-time demo-store origin only', async () => {
+  const shop = await capture(e, (await openFixture(e, 'demo-controls.html')).tabId);
+  expect(JSON.stringify(shop)).not.toContain('SDDEMO');
+  expect(texts(shop)).toEqual(['Fern Fitness membership', '$19.00 per month, renews monthly until you cancel.', 'Add towel service (+$2.00/month)']);
+  expect(shop.controls.map((c) => [c.kind, c.state])).toEqual([['checkbox', 'unchecked']]);
+  // Same page on an origin NOT named at build time: the attribute is ignored, nothing is hidden.
+  const other = await capture(e, (await openFixture(e, 'demo-controls.html', FRAME)).tabId);
+  for (const m of ['HEADING', 'CLOCK', 'SCENARIO', 'MUTATION', 'LINK', 'RESET']) expect(JSON.stringify(other), m).toContain(`SDDEMO-${m}`);
+  expect(other.controls.length).toBe(3);
 });

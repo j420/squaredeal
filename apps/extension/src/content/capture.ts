@@ -22,6 +22,10 @@ import { CaptureRequestSchema, CaptureResultSchema, RevisionChangedSchema, type 
 import { snapshot } from './collect.js';
 import { docElement } from './dom.js';
 
+/** Build-time constant (content.build.mjs `demoStoreOrigins`); [] unless the build names the store origin. */
+declare const __SD_DEMO_STORE_ORIGINS__: readonly string[];
+const SNAPSHOT_OPTS = { demoStoreOrigins: __SD_DEMO_STORE_ORIGINS__ };
+
 const DEBOUNCE_MS = 300;
 const MAX_WAIT_MS = 1500;
 
@@ -46,7 +50,7 @@ function install(): void {
   const recheck = (): void => {
     timer = null; firstPending = 0;
     if (lastRevision === null) return;
-    const rev = snapshot(document).revision;
+    const rev = snapshot(document, SNAPSHOT_OPTS).revision;
     if (rev === lastRevision) return;
     lastRevision = rev;
     const msg = RevisionChangedSchema.safeParse({ type: 'sd.revisionChanged', revision: rev });
@@ -81,7 +85,7 @@ function install(): void {
     if (sender.id !== chrome.runtime.id || typeof sender.url !== 'string' || !sender.url.startsWith(ownOrigin)) return false;
     const req = CaptureRequestSchema.safeParse(message);
     if (!req.success) return false;
-    const snap = snapshot(document);
+    const snap = snapshot(document, SNAPSHOT_OPTS);
     const result: CaptureResult = {
       type: 'sd.captureResult', requestId: req.data.requestId, sanitizedUrl: snap.sanitizedUrl, revision: snap.revision,
       capturedAt: instantNow(), language: snap.language, title: snap.title, snippets: snap.snippets, controls: snap.controls,

@@ -1,8 +1,8 @@
 # Lane C — capture: report
 
-Branch `claude/lane-capture`, base `901a1f0`. Commits: `bc0f434` (implementation + tests), plus this report.
-**Push status: NOT PUSHED.** `git push -u origin claude/lane-capture` was refused by the session's
-permission classifier. Both commits are local only, pending the owner's approval to push (see the end of this report).
+Branch `claude/lane-capture`, base `901a1f0`. Commits: `bc0f434` (implementation + tests), `456d0dc` (this report), plus a follow-up commit for the demo-controls exclusion.
+**Push status: NOT PUSHED.** `git push -u origin claude/lane-capture` was refused three times by the session's
+permission classifier. All commits are local only, waiting for the owner to approve the push.
 
 ## Scope and feature IDs
 
@@ -55,7 +55,11 @@ permission classifier. Both commits are local only, pending the owner's approval
    - `crossOriginFrames` counts rendered cross-origin frames of at least 16×16 px; tracking pixels are not counted.
    - A non-empty same-origin frame sets `truncated = true`, because it is not captured in H.
 8. **Orchestrator messaging.** The private-extension ESLint rule bans every `chrome.tabs.*` member, including `sendMessage`, which ADR-005 sanctions. I did **not** disable that rule. Instead the sender is injected as `TabMessenger`, and the harness binds it to `chrome.tabs.sendMessage(tabId, msg, { frameId: 0 })`. See request R1.
-9. **No DOM writes.** The test watches the page with a page-world MutationObserver across two captures and records 0 mutations. The script adds only a capture-phase `change` listener and a `pagehide` listener.
+9. **Demo-store harness UI (lead/lane D request, 26 Nov).** The `[data-sd-demo-controls]` subtree is excluded from capture: no text, links or controls are read from it.
+   - This happens **only** when the page origin exactly equals one of the `demoStoreOrigins` fixed at build time (`__SD_DEMO_STORE_ORIGINS__`, set by `buildContent(..., { demoStoreOrigins })`). The build rejects anything that is not an exact http(s) origin.
+   - On every other origin the attribute is ignored. Otherwise a real merchant could use it to hide checkout text from the analysis.
+   - Tested both ways with `tests/fixtures/pages/demo-controls.html`: excluded on `http://shop.sd-fixture.test`; captured in full on `http://frame.sd-fixture.test`, which is not in the build's list.
+10. **No DOM writes.** The test watches the page with a page-world MutationObserver across two captures and records 0 mutations. The script adds only a capture-phase `change` listener and a `pagehide` listener.
 
 ## Finding worth the lead's attention: Zod's eval probe runs at import time
 
@@ -81,21 +85,23 @@ $ node apps/extension/build.mjs all
 [build] test: …/dist/test
 [build] control: …/dist/control
 [build] RESULT: release BLOCKED — not a releasable build.      (pre-existing: owner Firebase config)
-$ node apps/extension/content.build.mjs apps/extension/dist/test --harness
-[content] …/dist/test/content.js (166581 bytes)
+$ node apps/extension/content.build.mjs apps/extension/dist/test --harness --demo-origin=http://shop.sd-fixture.test
+[content] …/dist/test/content.js (166915 bytes; demo-store origins: http://shop.sd-fixture.test)
 [content] harness: …/dist/test/test-pages/capture/capture-harness.html
 $ node apps/extension/content.build.mjs apps/extension/dist/control
-[content] …/dist/control/content.js (166581 bytes)
+[content] …/dist/control/content.js (166886 bytes; demo-store origins: none)
+$ node apps/extension/content.build.mjs apps/extension/dist/control --demo-origin=http://shop.sd-fixture.test/x
+Error: [content] demo origin must be an exact http(s) origin: http://shop.sd-fixture.test/x
 $ node scripts/verify-release.mjs
-verify:release — test: OK (15 files, tree sha256 3cb6c79501005534…)
+verify:release — test: OK (15 files, tree sha256 db33208dedb3a4f0…)
 verify:release — release build: BLOCKED (owner Firebase web config not provided). Not a pass.
 $ npx playwright test --trace off        (both projects; existing G0a egress suite included)
 [baseline] hosts contacted with NO extension: accounts.google.com
 [control] isolated-world outcomes: ["fetch:resolved","beacon:true","img:set","sameorigin:resolved"]
-58 passed (55.8s)
+59 passed (55.8s)
 ```
 
-This is the final run on the committed code: 4 content-egress + 10 existing G0a egress + 12 capture-content + 7 capture-orchestrator + 25 capture-pure.
+This is the final run on the committed code: 4 content-egress + 10 existing G0a egress + 13 capture-content + 7 capture-orchestrator + 25 capture-pure.
 
 What the tests establish:
 
@@ -133,8 +139,13 @@ What the tests establish:
 
 1. **`apps/extension/build.mjs`**: at the top, add `import { buildContent } from './content.build.mjs';`. In `buildVariant`, after the manifest and `build-info.json` are written (the dist directory is wiped at the start, so this must run later), add:
    ```js
-   await buildContent(out, { harness: variant === 'test' });
+   await buildContent(out, {
+     harness: variant === 'test',
+     // Exact origin of lane D's hosted fictional store (ADR-013); the test build also names the fixture origin.
+     demoStoreOrigins: variant === 'test' ? [STORE_ORIGIN, 'http://shop.sd-fixture.test'] : [STORE_ORIGIN],
+   });
    ```
+   Until `STORE_ORIGIN` is known, use `[]` for release and control, and `['http://shop.sd-fixture.test']` for test. The capture specs refuse to run against a `content.js` built without the fixture origin, and they print the exact command to rebuild it.
    Run it for all three variants, so `release` and `control` also ship `content.js`. The harness is test-only, and `verify-release` already rejects `test-pages/**` in release.
 2. **`apps/extension/source-hash.mjs`**: add `'apps/extension/content.build.mjs'` to `ROOTS`. `src/content` and `src/capture` are already covered by `apps/extension/src`. Consider adding `tests/fixtures/pages/extension-harness` for the test variant.
 3. **`scripts/verify-release.mjs`**: for `release` and `test`:

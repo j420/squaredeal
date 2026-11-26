@@ -4,9 +4,9 @@
  * - Fixture pages are served by a local HTTP server on fictional hosts (shop./frame.sd-fixture.test)
  *   with a strict page CSP (no inline/eval script), mapped via --host-resolver-rules. Every other
  *   hostname maps to the ground-truth egress sink (tests/security/sink.ts).
- * - The extension under test is the TEST build (apps/extension/dist/test) with content.js and the
- *   capture harness, copied to a temp dir with ONE manifest change: host_permissions for the
- *   fictional shop origin. This stands in for the activeTab grant Chrome gives on a real toolbar
+ * - The extension under test is the TEST build (apps/extension/dist/test) with content.js (built
+ *   with --demo-origin=http://shop.sd-fixture.test) and the capture harness, copied to a temp dir
+ *   with ONE manifest change: host_permissions for the two fictional fixture origins. This stands in for the activeTab grant Chrome gives on a real toolbar
  *   click, which Playwright cannot perform. The shipped manifest is not modified.
  */
 import { chromium, type BrowserContext, type Page, type Worker } from '@playwright/test';
@@ -42,13 +42,15 @@ export async function startFixtureServer(): Promise<FixtureServer> {
 
 /** Test-build copy + simulated activeTab host grant for the fictional shop origin only. */
 export function prepareExtension(): string {
+  const how = `run: node apps/extension/build.mjs test && node apps/extension/content.build.mjs apps/extension/dist/test --harness --demo-origin=${SHOP}`;
   for (const f of ['manifest.json', 'content.js', 'test-pages/capture/capture-harness.html'])
-    if (!existsSync(join(DIST, f))) throw new Error(`missing ${join(DIST, f)} — run: node apps/extension/build.mjs test && node apps/extension/content.build.mjs apps/extension/dist/test --harness`);
+    if (!existsSync(join(DIST, f))) throw new Error(`missing ${join(DIST, f)} — ${how}`);
+  if (!readFileSync(join(DIST, 'content.js'), 'utf8').includes(JSON.stringify(SHOP).slice(1, -1))) throw new Error(`content.js was not built with the fixture demo-store origin — ${how}`);
   const dir = mkdtempSync(join(tmpdir(), 'sd-capture-ext-'));
   cpSync(DIST, dir, { recursive: true });
   const m = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
   if (m.content_scripts !== undefined) throw new Error('test build unexpectedly declares content_scripts');
-  m.host_permissions = [`${SHOP}/*`];
+  m.host_permissions = [`${SHOP}/*`, `${FRAME}/*`];
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify(m, null, 2));
   return dir;
 }
@@ -85,10 +87,10 @@ export async function teardown(e: Env): Promise<void> {
   rmSync(e.profile, { recursive: true, force: true }); rmSync(e.ext, { recursive: true, force: true });
 }
 
-export async function openFixture(e: Env, path: string): Promise<{ page: Page; tabId: number }> {
-  for (const p of e.ctx.pages()) if (p.url().startsWith(SHOP)) await p.close(); // one fixture tab at a time
+export async function openFixture(e: Env, path: string, origin: string = SHOP): Promise<{ page: Page; tabId: number }> {
+  for (const p of e.ctx.pages()) if (p.url().startsWith(SHOP) || p.url().startsWith(FRAME)) await p.close(); // one fixture tab at a time
   const page = await e.ctx.newPage();
-  await page.goto(`${SHOP}/${path}`);
+  await page.goto(`${origin}/${path}`);
   await page.waitForLoadState('load');
   // Exact URL match (several tabs may show the same fixture with different queries).
   const tabId = await e.harness.evaluate((u) => globalThis.__sdCaptureHarness.tabIdFor(u), page.url());

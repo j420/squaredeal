@@ -6,8 +6,11 @@
  * Optionally (test builds only) also builds the capture test harness extension page into
  * `<outDir>/test-pages/capture/capture-harness.html` (source: tests/fixtures/pages/extension-harness).
  *
- * Usage:  node apps/extension/content.build.mjs <outDir> [--harness]
- * API:    import { buildContent } from './content.build.mjs'; await buildContent(outDir, { harness })
+ * `demoStoreOrigins`: exact http(s) origins of the fictional demo store (lane D) on which the
+ * `[data-sd-demo-controls]` harness UI is excluded from capture. Default []: never excluded.
+ *
+ * Usage:  node apps/extension/content.build.mjs <outDir> [--harness] [--demo-origin=<origin>]...
+ * API:    import { buildContent } from './content.build.mjs'; await buildContent(outDir, { harness, demoStoreOrigins })
  */
 import { build } from 'vite';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -26,12 +29,23 @@ export const CONTENT_FORBIDDEN = [
   /\bconnectNative\b/,
 ];
 
-export async function buildContent(outDir, { harness = false } = {}) {
+function checkOrigins(list) {
+  for (const o of list) {
+    let u;
+    try { u = new URL(o); } catch { throw new Error(`[content] invalid demo origin: ${o}`); }
+    if (!/^https?:$/.test(u.protocol) || u.origin !== o) throw new Error(`[content] demo origin must be an exact http(s) origin: ${o}`);
+  }
+  return [...new Set(list)].sort();
+}
+
+export async function buildContent(outDir, { harness = false, demoStoreOrigins = [] } = {}) {
   const out = resolve(outDir);
+  const origins = checkOrigins(demoStoreOrigins);
   if (!existsSync(out) || !statSync(out).isDirectory()) throw new Error(`[content] outDir does not exist: ${out} (run build.mjs first)`);
   await build({
     root: here, logLevel: 'warn', configFile: false, publicDir: false,
     resolve: { conditions: ['browser', 'import', 'module', 'default'] },
+    define: { __SD_DEMO_STORE_ORIGINS__: JSON.stringify(origins) },
     build: {
       outDir: out, emptyOutDir: false, target: 'chrome138', minify: true, sourcemap: false, copyPublicDir: false,
       lib: { entry: join(here, 'src/content/capture.ts'), formats: ['iife'], name: 'sdContent', fileName: () => 'content.js' },
@@ -40,7 +54,7 @@ export async function buildContent(outDir, { harness = false } = {}) {
   const js = readFileSync(join(out, 'content.js'), 'utf8');
   const hits = CONTENT_FORBIDDEN.filter((re) => re.test(js)).map(String);
   if (hits.length) throw new Error(`[content] forbidden constructs in content.js: ${hits.join(', ')}`);
-  console.log(`[content] ${join(out, 'content.js')} (${js.length} bytes)`);
+  console.log(`[content] ${join(out, 'content.js')} (${js.length} bytes; demo-store origins: ${origins.length ? origins.join(', ') : 'none'})`);
   if (harness) {
     const root = join(repo, 'tests/fixtures/pages/extension-harness');
     await build({
@@ -58,5 +72,6 @@ export async function buildContent(outDir, { harness = false } = {}) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const outDir = process.argv[2];
   if (!outDir) { console.error('usage: node apps/extension/content.build.mjs <outDir> [--harness]'); process.exit(64); }
-  await buildContent(outDir, { harness: process.argv.includes('--harness') });
+  const demoStoreOrigins = process.argv.filter((a) => a.startsWith('--demo-origin=')).map((a) => a.slice('--demo-origin='.length));
+  await buildContent(outDir, { harness: process.argv.includes('--harness'), demoStoreOrigins });
 }
