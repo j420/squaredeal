@@ -752,8 +752,234 @@ export type PlainItem = {
   doubt: string | null;
 };
 
-const NEGATION = /\b(no|not|never|without|none|non|cannot|can't|won't|doesn't|isn't)\b|n['’]t\b/i;
-const numbersIn = (s: string): string[] => (s.replace(/,(?=\d{3})/g, '').match(/\d+(?:\.\d+)?/g) ?? []);
+// ── F30 typed-fact equality (pure tokenizer) ───────────────────────────────────────────────────
+
+/**
+ * Typed facts read from a text by a small fixed tokenizer. Every value is a canonical string so two
+ * texts can be compared exactly: amounts `USD:11988`, periods `calendar_year:1`, spans
+ * `seconds:259200` / `calendar_day:7` / `business_hour:72`, counts `3`, fractions `1/2`, instants
+ * `2026-12-03T00:00Z` (a date without a zoned time is `date:2026-12-03`, which never equals an
+ * instant), bounds `le` / `lt` / `ge` / `gt`, qualifiers such as `plus_tax` or `from`. Anything the
+ * tokenizer cannot read exactly becomes a token that never equals a typed fact (`?…`).
+ */
+export type TypedFacts = {
+  amounts: string[]; periods: string[]; spans: string[]; counts: string[]; fractions: string[];
+  instants: string[]; bounds: string[]; qualifiers: string[];
+};
+const TF_KEYS = ['amounts', 'periods', 'spans', 'counts', 'fractions', 'instants', 'bounds', 'qualifiers'] as const;
+const emptyFacts = (): TypedFacts => ({ amounts: [], periods: [], spans: [], counts: [], fractions: [], instants: [], bounds: [], qualifiers: [] });
+
+const SCALE: Readonly<Record<string, number>> = { USD: 2, EUR: 2, GBP: 2, INR: 2, JPY: 0 };
+const SYMBOL: Readonly<Record<string, string>> = { '$': 'USD', 'US$': 'USD', '€': 'EUR', '£': 'GBP', '₹': 'INR', '¥': 'JPY' };
+const WORD_NUM: Readonly<Record<string, number>> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+};
+const NUM = '(\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
+const MONTH_IX: Readonly<Record<string, number>> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+const MON = '(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const num = (s: string | undefined): number | null => {
+  if (s === undefined) return null;
+  const w = WORD_NUM[s.toLowerCase()];
+  if (w !== undefined) return w;
+  return /^\d+$/.test(s) ? Number(s) : null;
+};
+const pad2 = (n: number): string => String(n).padStart(2, '0');
+
+function amountToken(cur: string, digits: string): string {
+  const scale = SCALE[cur];
+  const m = /^(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$/.exec(digits);
+  if (scale === undefined || !m?.[1]) return `?amount:${cur}:${digits}`;
+  const whole = m[1].replace(/,/g, '');
+  const frac = m[2] ?? '';
+  if (frac.length > 0 && frac.length !== scale) return `?amount:${cur}:${digits}`;
+  const minor = BigInt(whole) * 10n ** BigInt(scale) + (frac ? BigInt(frac) : 0n);
+  return `${cur}:${minor.toString()}`;
+}
+
+/** Calendar/seconds unit for a word; null = not a time unit. Business/working units stay distinct. */
+function unitOf(word: string, n: number): string | null {
+  const w = word.toLowerCase();
+  if (/^business[ -]hours?$|^working[ -]hours?$/.test(w)) return `business_hour:${n}`;
+  if (/^business[ -]days?$|^working[ -]days?$/.test(w)) return `business_day:${n}`;
+  if (/^(h|hrs?|hours?)$/.test(w)) return `seconds:${n * 3600}`;
+  if (/^(min|mins|minutes?)$/.test(w)) return `seconds:${n * 60}`;
+  if (/^(s|secs?|seconds?)$/.test(w)) return `seconds:${n}`;
+  if (/^days?$/.test(w)) return `calendar_day:${n}`;
+  if (/^weeks?$/.test(w)) return `calendar_day:${n * 7}`;
+  if (/^(mo|mos|months?)$/.test(w)) return `calendar_month:${n}`;
+  if (/^(yr|yrs|years?)$/.test(w)) return `calendar_year:${n}`;
+  return null;
+}
+const UNIT = '(business[ -]hours?|business[ -]days?|working[ -]hours?|working[ -]days?|hours?|hrs?|h|minutes?|mins?|min|seconds?|secs?|s|days?|weeks?|months?|mos?|years?|yrs?)';
+
+/**
+ * Pure tokenizer: ordered patterns, each match blanked out before the next pattern runs so a figure
+ * is read once (the "$119.88" of "$119.88/year" is an amount, "/year" a period, never a count).
+ */
+export function typedFactsOf(text: string): TypedFacts {
+  const out = emptyFacts();
+  let s = ` ${text.normalize('NFC').replace(/[\u00a0\u2009\u202f]/g, ' ').replace(/[’]/g, '\'')} `;
+  /** Run one pattern: hand each match (m[0] = whole, m[1…] = groups) to `f`, then blank it out. */
+  const take = (re: RegExp, f: (m: readonly (string | undefined)[]) => void): void => {
+    s = s.replace(re, (...args: unknown[]) => {
+      // replace() passes (match, ...groups, offset, input); no named groups are used here.
+      const m = args.slice(0, -2) as (string | undefined)[];
+      f(m);
+      return ' '.repeat((m[0] ?? '').length);
+    });
+  };
+  // Instants: "3 Dec 2026, 00:00 UTC", "Dec 3, 2026 at 12:00 UTC", ISO "2026-12-03T12:00Z". A
+  // time without an explicit UTC/GMT zone is never an instant.
+  const instant = (y: number, mo: number, d: number, hh?: string, mm?: string, ss?: string, zone?: string): string => {
+    const date = `${y}-${pad2(mo)}-${pad2(d)}`;
+    if (hh === undefined) return `date:${date}`;
+    if (!zone) return `?time:${date}T${hh}:${mm ?? ''}`;
+    return `${date}T${pad2(Number(hh))}:${mm ?? '00'}${ss && ss !== '00' ? `:${ss}` : ''}Z`;
+  };
+  const TIME = '(?:,?\\s+(?:at\\s+)?(\\d{1,2}):(\\d{2})(?::(\\d{2}))?(?:\\s*(UTC|GMT|Z)\\b)?)?';
+  take(new RegExp(`\\b(\\d{4})-(\\d{2})-(\\d{2})(?:[T ](\\d{2}):(\\d{2})(?::(\\d{2}))?\\s*(Z|UTC)?)?`, 'gi'), (m) => {
+    out.instants.push(instant(Number(m[1]), Number(m[2]), Number(m[3]), m[4], m[5], m[6], m[7]));
+  });
+  take(new RegExp(`\\b(\\d{1,2})\\s+${MON}\\.?,?\\s+(\\d{4})${TIME}`, 'gi'), (m) => {
+    out.instants.push(instant(Number(m[3]), MONTH_IX[(m[2] ?? '').slice(0, 3).toLowerCase()] ?? 0, Number(m[1]), m[4], m[5], m[6], m[7]));
+  });
+  take(new RegExp(`\\b${MON}\\.?\\s+(\\d{1,2}),?\\s+(\\d{4})${TIME}`, 'gi'), (m) => {
+    out.instants.push(instant(Number(m[3]), MONTH_IX[(m[1] ?? '').slice(0, 3).toLowerCase()] ?? 0, Number(m[2]), m[4], m[5], m[6], m[7]));
+  });
+  take(/\b(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(UTC|GMT)\b)?/gi, (m) => { out.instants.push(`?time:${m[1] ?? ''}:${m[2] ?? ''}`); });
+  // Qualifiers that change what an amount means (read before amounts so "from $9.99" is seen).
+  const BEFORE_AMOUNT = '(?=\\s*(?:US\\$|[$€£₹¥]|(?:USD|EUR|GBP|INR|JPY|CAD|AUD)\\s?\\d|\\d))';
+  take(/(?:\+|\bplus)\s*(?:sales\s+)?(?:tax(?:es)?|vat|gst|fees?|shipping|delivery)\b|\b(?:excl(?:\.|uding)?|before|exclusive of)\s+(?:sales\s+)?(?:tax(?:es)?|vat|gst)\b|\b(?:tax(?:es)?|vat)\s+(?:not included|extra)\b/gi, () => { out.qualifiers.push('plus_tax'); });
+  take(new RegExp(`\\b(?:from|starting (?:at|from)|as low as)${BEFORE_AMOUNT}`, 'gi'), () => { out.qualifiers.push('from'); });
+  take(new RegExp(`(?:\\b(?:approx(?:\\.|imately)?|about|around|roughly)|~)${BEFORE_AMOUNT}`, 'gi'), () => { out.qualifiers.push('approx'); });
+  take(/\b(?:discounted|introductory|promo(?:tional)?)\b/gi, () => { out.qualifiers.push('promo'); });
+  // Amounts: "$119.88", "US$5", "€10.00", "USD 29.99", "29.99 USD".
+  take(/(US\$|[$€£₹¥])\s?(\d(?:[\d,]*\d)?(?:\.\d+)?)/g, (m) => { out.amounts.push(amountToken(SYMBOL[m[1] ?? ''] ?? '?', m[2] ?? '')); });
+  take(/\b(USD|EUR|GBP|INR|JPY|CAD|AUD)\s?(\d(?:[\d,]*\d)?(?:\.\d+)?)/g, (m) => { out.amounts.push(amountToken(m[1] ?? '?', m[2] ?? '')); });
+  take(/\b(\d(?:[\d,]*\d)?(?:\.\d+)?)\s?(USD|EUR|GBP|INR|JPY|CAD|AUD)\b/g, (m) => { out.amounts.push(amountToken(m[2] ?? '?', m[1] ?? '')); });
+  // Fractions and percentages.
+  take(/\b(\d+)\s?\/\s?(\d+)\b/g, (m) => { out.fractions.push(fraction(Number(m[1]), Number(m[2]))); });
+  take(/\b(\d+(?:\.\d+)?)\s?(?:%|percent\b)/gi, (m) => {
+    const p = m[1] ?? '';
+    out.fractions.push(/^\d+$/.test(p) ? fraction(Number(p), 100) : `?pct:${p}`);
+  });
+  // Periods (recurrence): "/year", "per month", "every 2 weeks", "each year", "monthly".
+  take(new RegExp(`(?:/\\s?|\\bper\\s+|\\bevery\\s+|\\beach\\s+)(?:${NUM}\\s+)?${UNIT}\\b`, 'gi'), (m) => {
+    const n = m[1] === undefined ? 1 : num(m[1]);
+    const u = n === null ? null : unitOf(m[2] ?? '', n);
+    out.periods.push(u ?? `?period:${m[0] ?? ''}`);
+  });
+  take(/\bevery\s+other\s+\w+|\bbi-?(?:weekly|monthly|annually)\b|\bsemi-?(?:monthly|annually)\b/gi, () => { out.periods.push('?period:ambiguous'); });
+  take(/\b(daily|weekly|monthly|quarterly|yearly|annually)\b/gi, (m) => {
+    const w = (m[1] ?? '').toLowerCase();
+    out.periods.push(({ daily: 'calendar_day:1', weekly: 'calendar_day:7', monthly: 'calendar_month:1', quarterly: 'calendar_month:3', yearly: 'calendar_year:1', annually: 'calendar_year:1' } as Record<string, string>)[w] ?? '?period');
+  });
+  // Bounds (on a span). "no more than" / "no later than" are bounds, not negations.
+  take(/\b(?:up to|at most|within|no more than|not more than|no longer than|not longer than|maximum of|max\.?)(?!\w)/gi, () => { out.bounds.push('le'); });
+  take(/\b(?:less than|fewer than|under|shorter than)\b/gi, () => { out.bounds.push('lt'); });
+  take(/\b(?:at least|or more|minimum of|and up)\b/gi, () => { out.bounds.push('ge'); });
+  take(/\b(?:more than|longer than)\b/gi, () => { out.bounds.push('gt'); });
+  // Spans: compound "1 h 30 min", "72 hours", "7-day", "seven days".
+  take(/\b(\d+)\s?h(?:ours?|rs?)?\s+(\d+)\s?min(?:utes?|s)?(?:\s+(\d+)\s?s(?:ec(?:ond)?s?)?)?\b/gi, (m) => {
+    out.spans.push(`seconds:${Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3] ?? 0)}`);
+  });
+  take(new RegExp(`\\b${NUM}(?:\\s+|-)${UNIT}\\b`, 'gi'), (m) => {
+    const n = num(m[1]);
+    const u = n === null ? null : unitOf(m[2] ?? '', n);
+    out.spans.push(u ?? `?span:${m[0] ?? ''}`);
+  });
+  // "one-time", "a single" and ordinals are not counts.
+  take(/\bone[- ](?:time|off)\b/gi, () => undefined);
+  take(new RegExp(`(?<![\\d.,])\\b${NUM}\\b(?![\\d.,]\\d)`, 'gi'), (m) => {
+    const n = num(m[1]);
+    out.counts.push(n === null ? '?count' : String(n));
+  });
+  take(/\d/g, () => { out.counts.push('?digit'); }); // any digit left over was not read exactly
+  return out;
+}
+
+function gcd(a: number, b: number): number { return b === 0 ? a : gcd(b, a % b); }
+function fraction(n: number, d: number): string {
+  if (d === 0) return '?fraction';
+  const g = gcd(n, d) || 1;
+  return `${n / g}/${d / g}`;
+}
+
+const periodToken = (d: { unit: string; n: number | string }): string => `${d.unit}:${String(d.n)}`;
+const moneyToken = (m: Money): string => `${m.currency}:${BigInt(m.minor).toString()}`;
+function instantToken(at: Instant): string {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(at);
+  if (!m) return `?instant:${at}`;
+  return `${m[1] ?? ''}T${m[2] ?? ''}:${m[3] ?? ''}${m[4] && m[4] !== '00' ? `:${m[4]}` : ''}Z`;
+}
+
+/**
+ * The typed facts a restatement of this fact must state, derived from the typed value (not from
+ * any text). null = no typed-fact extractor for this kind/fact, so no restatement is shown.
+ */
+export function expectedTypedFacts(kind: string, f: Fact<unknown>): TypedFacts | null {
+  const e = emptyFacts();
+  if (f.kind === 'not_applicable') return e;
+  if (!isDeterminate(f)) return null;
+  const v = f.value as never;
+  switch (kind) {
+    case 'dueNow': case 'extraFees': e.amounts.push(moneyToken(v)); return e;
+    case 'quantity': e.counts.push(String(v)); return e;
+    case 'minimumTermPeriods': e.counts.push(String(v)); return e;
+    case 'recurring': { const r = f.value as { amount: Money; period: { unit: string; n: number | string } }; e.amounts.push(moneyToken(r.amount)); e.periods.push(periodToken(r.period)); return e; }
+    case 'fixedCharges': { const c = f.value as { amount: Money; count: number; period: { unit: string; n: number | string } }; e.amounts.push(moneyToken(c.amount)); e.counts.push(String(c.count)); e.periods.push(periodToken(c.period)); return e; }
+    case 'exitFee': {
+      const x = f.value as { kind: 'fixed'; amount: Money } | { kind: 'remaining_fraction'; num: number; den: number };
+      if (x.kind === 'fixed') e.amounts.push(moneyToken(x.amount)); else e.fractions.push(fraction(x.num, x.den));
+      return e;
+    }
+    case 'processing': { const p = f.value as { maxSec: string; maxClosed: boolean }; e.spans.push(`seconds:${BigInt(p.maxSec).toString()}`); e.bounds.push(p.maxClosed ? 'le' : 'lt'); return e; }
+    case 'cutoff': {
+      const t = f.value as TimeRef;
+      if (t.kind === 'absolute') e.instants.push(instantToken(t.at));
+      else if (t.offset.unit === 'seconds' ? t.offset.n === '0' : t.offset.n === 0) return null; // "at purchase": no figure to check
+      else e.spans.push(periodToken(t.offset));
+      return e;
+    }
+    case 'effectiveOn': case 'inclusivity': case 'accessEnd': return e;
+    default: return null;
+  }
+}
+
+const sameSet = (a: readonly string[], b: readonly string[]): boolean => {
+  const x = new Set(a), y = new Set(b);
+  return x.size === y.size && [...x].every((t) => y.has(t));
+};
+const NUMERIC_KEYS = ['amounts', 'periods', 'spans', 'counts', 'fractions', 'instants'] as const;
+
+/**
+ * F30 typed-fact equality. The restatement must state exactly the fact's typed values (every
+ * category, nothing extra), and in each category the fact has a value for, the quoted text must
+ * state exactly those values too (a quoted "/month" for a yearly fact, "€" for USD, "three" for a
+ * count of 2, or an extra amount all fail). When the fact has any figure, the quote's bound words
+ * ("up to", "less than") and amount qualifiers ("+ tax", "from") must equal the fact's.
+ * Returns null when equal, else the reason for doubt.
+ */
+export function typedFactMismatch(kind: string, f: Fact<unknown>, quotes: readonly string[], paraphrase: string): string | null {
+  const e = expectedTypedFacts(kind, f);
+  if (!e) return 'no_extractor';
+  const p = typedFactsOf(paraphrase);
+  for (const k of TF_KEYS) if (!sameSet(p[k], e[k])) return `paraphrase_${k}`;
+  const q = emptyFacts();
+  for (const t of quotes) { const x = typedFactsOf(t); for (const k of TF_KEYS) q[k].push(...x[k]); }
+  for (const k of NUMERIC_KEYS) if (e[k].length > 0 && !sameSet(q[k], e[k])) return `quote_${k}`;
+  // Bounds and qualifiers modify amounts and spans ("up to 72 hours", "$119.88 + tax"); for a date
+  // the strictness ("before") is its own field, restated separately.
+  if ((e.amounts.length > 0 || e.spans.length > 0 || e.fractions.length > 0) && !sameSet(q.bounds, e.bounds)) return 'quote_bounds';
+  if (NUMERIC_KEYS.some((k) => e[k].length > 0) && !sameSet(q.qualifiers, e.qualifiers)) return 'quote_qualifiers';
+  return null;
+}
+
+/** Negation words; bound phrases ("no more than", "no later than") are not negations. */
+const NEGATION_G = /\b(no|not|never|without|none|non|cannot|can't|won't|doesn't|isn't|aren't|don't|didn't|wasn't|weren't|nothing|neither|nor)\b|n't\b/gi;
+const BOUND_PHRASE = /\b(?:no|not) (?:more|longer|later) than\b/gi;
+export const negationCount = (s: string): number =>
+  (s.replace(/[’]/g, '\'').replace(BOUND_PHRASE, ' ').match(NEGATION_G) ?? []).length;
 
 function paraphraseOf(kind: string, f: Fact<unknown>): string | null {
   if (f.kind === 'not_applicable') {
@@ -776,7 +1002,7 @@ function paraphraseOf(kind: string, f: Fact<unknown>): string | null {
   }
 }
 
-/** Deterministic restatement with doubt checks: negation parity and every number traceable to a quote. */
+/** Deterministic restatement with doubt checks: negation parity (no double negatives) and exact typed-fact equality with the fact and the quote. */
 export function plainLanguageView(offer: Offer, optionId?: string): PlainItem[] {
   const opt = optionId ?? offer.selectedOptionId;
   const items: PlainItem[] = [];
@@ -795,10 +1021,11 @@ export function plainLanguageView(offer: Offer, optionId?: string): PlainItem[] 
     else if (d.fact.kind === 'conflict') doubt = 'The page says different things here, so only the original text is shown.';
     else if (para === null) doubt = 'Shown as written.';
     else {
-      const qt = quotes.map((q) => q.quote).join(' ‖ ');
-      const qNums = new Set(numbersIn(qt));
-      if (NEGATION.test(qt) !== NEGATION.test(para)) doubt = 'Our restatement could flip the meaning, so only the original text is shown.';
-      else if (!numbersIn(para).every((n) => qNums.has(n))) doubt = 'Some numbers in our restatement aren’t in the quoted text, so only the original text is shown.';
+      const qNeg = quotes.map((q) => negationCount(q.quote));
+      const pNeg = negationCount(para);
+      if (qNeg.some((n) => n > 1) || pNeg > 1) doubt = 'The wording uses more than one negative, so only the original text is shown.';
+      else if (qNeg.some((n) => n === 1) !== (pNeg === 1)) doubt = 'Our restatement could flip the meaning, so only the original text is shown.';
+      else if (typedFactMismatch(kind, d.fact, quotes.map((q) => q.quote), para) !== null) doubt = 'The amounts, periods or counts in our restatement don’t exactly match the quoted text, so only the original text is shown.';
     }
     if (doubt) para = null;
     items.push({ key: d.id, topic: capitalise(fieldLabel(d.id, offer)), quotes, paraphrase: para, doubt });

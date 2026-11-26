@@ -1,7 +1,9 @@
 /**
  * F30: original quote first (unchanged), then a fixed-template restatement of the typed fact. If
- * there is any doubt (ambiguity, conflict, negation mismatch, untraceable number) only the quote is
- * shown. Read-only, in the panel: nothing is overlaid on the merchant's page.
+ * there is any doubt (ambiguity, conflict, negation mismatch or double negative, or typed facts —
+ * amount and currency, period, span, count, bound, qualifier — not exactly equal between the fact,
+ * the quote and the restatement) only the quote is shown. Read-only, in the panel: nothing is
+ * overlaid on the merchant's page.
  */
 import { useId, type ReactNode } from 'react';
 import type { Evidence, EvidenceRef, Offer } from '@sd/domain';
