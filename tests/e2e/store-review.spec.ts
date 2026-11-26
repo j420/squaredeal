@@ -146,3 +146,51 @@ test.describe('(8) free-edit draft', () => {
     await expect(page.locator('#edit-text')).toHaveValue(/ends on Wed 9 Dec 2026, 00:00 UTC/);
   });
 });
+
+test.describe('(9) explicit statements: no other charges / no minimum term / no cancellation fee', () => {
+  const NC = 'There are no other charges.', NM = 'There is no minimum term.', NF = 'There is no cancellation fee.';
+  const ALL = [NC, NM, NF];
+  /** Which statements each scenario's page makes (page content, not an engine outcome). */
+  const SHOWN: Record<(typeof SCENARIO_IDS)[number], string[]> = {
+    'trial-annual-a': ALL, 'trial-annual-b': ALL, 'trial-annual-c': ALL,
+    'trial-annual-d': [],          // renewal price not stated
+    'trial-annual-e': [],          // processing bound not stated
+    'trial-annual-f': ALL, 'trial-annual-g': ALL, 'trial-annual-h': ALL, 'trial-annual-i': ALL,
+    'mealkit-intro-a': [NC],       // 3-box commitment that cannot be cancelled: no term/fee statements
+    'mealkit-intro-b': [],         // shipping not stated
+    'stream-monthly-a': ALL,
+  };
+  for (const id of SCENARIO_IDS) {
+    test(`${id}: statements present/absent in fine print and terms, every plan`, async ({ page }) => {
+      await openAt(page, '2026-12-01T00:00:00Z', `#s=${id}`);
+      await page.getByRole('button', { name: 'Read the subscription terms' }).click();
+      const plans = await page.locator('input[name="plan"]').evaluateAll((es) => es.map((e) => (e as HTMLInputElement).value));
+      for (const plan of plans) {
+        await page.locator(`#plan-${plan}`).check();
+        for (const sentence of ALL) {
+          const expectIn = SHOWN[id].includes(sentence);
+          for (const where of [finePrint(page), page.locator('#terms')]) {
+            if (expectIn) await expect(where, `${id}/${plan}: ${sentence}`).toContainText(sentence);
+            else await expect(where, `${id}/${plan}: ${sentence}`).not.toContainText(sentence);
+          }
+        }
+        // Statements are merchant content: never inside the demo controls.
+        const controlsText = await page.locator('[data-sd-demo-controls]').evaluate((e) => (e as HTMLElement).innerText);
+        for (const t of ALL) expect(controlsText, `${id}: demo controls must not carry "${t}"`).not.toContain(t);
+      }
+    });
+  }
+  test('presets: paraphrase keeps them verbatim; added fee drops "no other charges"; removed price drops all', async ({ page }) => {
+    await openAt(page, '2026-12-01T00:00:00Z', '#s=trial-annual-a');
+    await page.locator('#mut-paraphrase').check();
+    for (const t of ALL) await expect(finePrint(page)).toContainText(t);
+    await page.locator('#mut-change-total').check();
+    await expect(finePrint(page)).not.toContainText(NC);
+    await expect(finePrint(page)).toContainText(NM);
+    await expect(finePrint(page)).toContainText(NF);
+    await page.locator('#mut-remove-price').check();
+    for (const t of ALL) await expect(finePrint(page)).not.toContainText(t);
+    await page.locator('#mut-none').check();
+    for (const t of ALL) await expect(finePrint(page)).toContainText(t);
+  });
+});
