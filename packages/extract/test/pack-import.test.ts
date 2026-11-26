@@ -138,3 +138,17 @@ describe('importPack', () => {
     }
   });
 });
+
+describe('importPack input type', () => {
+  it('accepts Uint8Array from another realm and rejects non-bytes', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const p = await fakeBuiltPack();
+    const foreign = runInNewContext('new Uint8Array(n)', { n: 0 }) as Uint8Array;
+    expect(foreign instanceof Uint8Array).toBe(false);
+    const bytes = enc(JSON.stringify(p));
+    const copy = runInNewContext('new Uint8Array(src)', { src: Array.from(bytes) }) as Uint8Array;
+    expect(await importPack(copy, [], { now: NOW })).toMatchObject({ ok: true });
+    expect(await importPack('{}' as unknown as Uint8Array, [], { now: NOW })).toEqual({ ok: false, reasons: ['not_bytes'] });
+    expect(await importPack(new Uint16Array(4) as unknown as Uint8Array, [], { now: NOW })).toEqual({ ok: false, reasons: ['not_bytes'] });
+  });
+});

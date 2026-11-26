@@ -33,7 +33,8 @@ export function safeJsonParse(text: string): { ok: true; value: unknown } | { ok
 export type ImportOptions = { now: Instant };
 
 export async function importPack(bytes: Uint8Array, bundledManifest: readonly BundledPackEntry[], opts: ImportOptions): Promise<ImportResult> {
-  if (!(bytes instanceof Uint8Array)) return { ok: false, reasons: ['not_bytes'] };
+  // Realm-independent check (instanceof fails for bytes created in another realm, e.g. a worker or jsdom).
+  if (!ArrayBuffer.isView(bytes) || Object.prototype.toString.call(bytes) !== '[object Uint8Array]') return { ok: false, reasons: ['not_bytes'] };
   if (bytes.byteLength > MAX_PACK_BYTES) return { ok: false, reasons: ['oversize'] };
   let text: string;
   try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes); } catch { return { ok: false, reasons: ['invalid_utf8'] }; }
