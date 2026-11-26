@@ -8,7 +8,7 @@ import { openDB } from 'idb';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Evidence } from '@sd/domain';
 import {
-  EphemeralRecordStore, RecordsError, openEncryptedStore, openRecordsWithFallback, resetDemo, type Envelope,
+  EphemeralRecordStore, RecordsError, deriveStatus, openEncryptedStore, openRecordsWithFallback, resetDemo, type Envelope,
 } from '../src/index.js';
 import { RID, ev, receiptFor, usd } from './fixtures.js';
 
@@ -79,6 +79,12 @@ describe('F33 encrypted IndexedDB store', () => {
     expect(await s.appendEvent({ ...e, id: 'evt_recaptured01', observedAt: '2026-12-27T00:00:00Z' })).toBe('duplicate');
     await expect(s.appendEvent({ ...e, amount: usd(1) })).rejects.toMatchObject({ code: 'id_conflict' });
     expect((await s.loadReceipt(RID)).events).toHaveLength(1);
+    // Same dedupeKey, different content: preserved (append-only), surfaced by derivation as a conflict.
+    const other = { ...e, id: 'evt_conflicting01', observedAt: '2026-12-28T00:00:00Z', amount: usd(1499) };
+    expect(await s.appendEvent(other)).toBe('appended');
+    const st = deriveStatus((await s.loadReceipt(RID)).events);
+    expect(st.warnings).toContainEqual({ kind: 'dedupe_conflict', dedupeKey: 'stmt-7', keptId: e.id, otherIds: [other.id] });
+    expect(st.flags).toContain('NEEDS_EVIDENCE');
     s.close();
   });
 

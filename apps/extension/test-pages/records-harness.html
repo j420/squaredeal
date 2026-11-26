@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Square Deal — records harness (TEST BUILD ONLY)</title></head>
+<body><main>
+  <h1>Encrypted records harness (G4 / F33)</h1>
+  <p>Test build only; never shipped in the release build. Saves a fictional synthetic receipt to the real
+  <code>sd-private</code> IndexedDB of this extension, then (after a browser restart) decrypts it, tampers with
+  stored records and checks that tampering, a wrong key and truncation are rejected. Results are JSON below.
+  Nothing is sent anywhere.</p>
+  <p><button id="save">1. Save</button> <button id="verify">2. Verify (after restart)</button>
+     <button id="tamper">3. Tamper checks</button> <button id="cleanup">4. Delete all</button></p>
+  <pre id="out" aria-live="polite"></pre>
+</main>
+<script type="module" src="./records-harness.ts"></script></body></html>
