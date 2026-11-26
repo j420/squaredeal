@@ -249,6 +249,19 @@ export function deriveDeadline(q: string): Derived<'before_trial_end' | 'before_
   }, 'no_deadline_wording');
 }
 
+// ── merchant time zone (offer scope) ─────────────────────────────────────────────────────────
+/**
+ * Only an explicit statement that the page's times are UTC is recognised ("All times are UTC",
+ * "Times shown in UTC"). Named local zones, offsets and abbreviations (EST, IST, …) are ambiguous
+ * or not IANA ids → not derived (the zone stays unevidenced; the engine reports a scope.zone gap).
+ */
+export function deriveZone(q: string): Derived<string> {
+  const t = lc(q);
+  if (/\bnot (?:in )?utc\b/.test(t)) return no('negated_zone_wording');
+  if (/\b(?:all )?(?:times|dates|deadlines|times and dates)(?: and dates)? (?:are |are shown |shown |are given |given )?in utc\b|\ball (?:times|dates|times and dates|deadlines) are utc\b/.test(t)) return ok('UTC');
+  return no('no_zone_wording');
+}
+
 // ── add-ons ──────────────────────────────────────────────────────────────────────────────────
 export const deriveAddOnAmount = (q: string): Derived<string> => singleAmount(q);
 

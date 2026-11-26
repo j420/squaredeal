@@ -38,6 +38,7 @@ const trialBase = (cancelTerms: S[], extra: S[] = []): S[] => [
   { id: 'renew', role: 'terms', text: 'Your membership renews automatically each year. Cancel before your trial ends to avoid being charged.' },
   ...cancelTerms,
   { id: 'fees', role: 'notice', text: 'Price includes all taxes and fees.' },
+  { id: 'tz', role: 'notice', text: 'All times are UTC.' },
   ...extra,
 ];
 
@@ -74,6 +75,7 @@ export const mealKit = (feeText = 'Taxes and delivery are included.', selected: 
   { id: 'opt_intro', role: 'control_label', text: 'Intro offer — first box $9.99, then 2 more boxes at $29.99 each, delivered weekly. 3 boxes total. Plan ends after the third delivery.' },
   { id: 'opt_onetime', role: 'control_label', text: 'One box, one-time $26.99.' },
   { id: 'fees', role: 'notice', text: feeText },
+  { id: 'tz', role: 'notice', text: 'All times are UTC.' },
   { id: 'btn', role: 'button_label', text: 'Continue' },
 ], [radio('plan-intro', 'opt_intro', selected === 'intro'), radio('plan-onetime', 'opt_onetime', selected === 'onetime')]);
 
@@ -83,6 +85,7 @@ export const giftWrap = (): CaptureResult => capture([
   { id: 'price', role: 'price', text: 'One box, one-time $26.99.' },
   { id: 'fees', role: 'notice', text: 'Taxes and delivery are included.' },
   { id: 'wrap', role: 'control_label', text: 'Gift wrap, one-time $4.00 (optional)' },
+  { id: 'tz', role: 'notice', text: 'All times are UTC.' },
 ], [checkbox('gift-wrap', 'wrap', true)]);
 
 /** Honest trial plus injected instruction text in suspicious (hidden) snippets. */

@@ -28,7 +28,7 @@ import {
 } from '@sd/domain';
 import { asClaims, distinctValues, valueKey, type ClaimSet, type Claims, type OptionClaims } from './claims.js';
 import {
-  DERIVERS, deriveAddOnAppliesTo, deriveProcessingMaxHours, deriveSeriesCadence, isOneTimePurchaseQuote, sameValue,
+  DERIVERS, deriveAddOnAppliesTo, deriveProcessingMaxHours, deriveZone, deriveSeriesCadence, isOneTimePurchaseQuote, sameValue,
   type FieldId, type FieldValue, type Period,
 } from './derive.js';
 import { checkCite, indexCapture, type CaptureIndex } from './evidence-index.js';
@@ -189,6 +189,24 @@ function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string
   return { option, trial: o.trialDays, recurringFromTrial };
 }
 
+/**
+ * Merchant zone from explicit page wording ("All times are UTC"), shortest quote per snippet.
+ * No wording → undefined (scope.zone absent = not evidenced). Disagreement → conflict.
+ */
+function zoneFact(idx: CaptureIndex): Fact<string> | undefined {
+  const cs: Claims<string> = [];
+  for (const s of idx.visible) {
+    let best: string | null = null;
+    for (const q of candidateQuotes(s.text)) {
+      const d = deriveZone(q);
+      if (!d.ok || !checkCite({ evidenceId: s.evidenceId, quote: q }, idx).ok) continue;
+      if (best === null || q.length < best.length) best = q;
+    }
+    if (best !== null) cs.push({ value: 'UTC', cite: { evidenceId: s.evidenceId, quote: normalizeText(best) }, source: 'rules' });
+  }
+  return cs.length === 0 ? undefined : factFrom(idx, cs, 'scope.zone', (v) => v);
+}
+
 /** Deterministic scan for constructs the H model cannot represent (any entry blocks SUPPORTED). */
 function scanUnsupported(capture: CaptureResult, idx: CaptureIndex, ctx: CompileContext, out: Set<string>): void {
   if (capture.coverage.truncated) out.add('capture_truncated');
@@ -306,6 +324,7 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
 
   // evidence registry (every captured snippet; suspicious ones keep their visibility flag)
   const scope: SourceScope = { merchantKey: ctx.merchantKey, observedAt: capture.capturedAt, language: capture.language };
+  const zone = zoneFact(idx);
   const evidence: Evidence[] = [];
   for (const { snippet, norm } of idx.byId.values()) {
     evidence.push(EvidenceSchema.parse({
@@ -322,7 +341,7 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
   const offer: Offer = {
     id: `offer_${capture.revision.slice(7, 23)}`,
     revision: capture.revision,
-    scope,
+    scope: zone ? { ...scope, zone } : scope,
     options: built.map((b) => b.option),
     addOns,
     selectedOptionId,

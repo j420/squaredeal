@@ -150,6 +150,26 @@ the first run. I fixed the generator; no assertion was weakened.
 6. **`packages/extract/src/index.ts` is shared with lane F (`src/pack/**`).** Lane F should append its export line; expect a trivial merge.
 7. **`Evidence.sourceKind` is fixed to `'checkout'`.** Policy or help captures (F08) need it passed in `ctx`.
 
+## Update after merging the lead branch (`claude/sharp-mendel-4xqboq` at `6d1325e`, owner-approved in this session)
+
+The G1 engine fixes now treat calendar arithmetic without an evidenced merchant zone as a coverage gap (`scope.zone`).
+The engine fixtures evidence it as `observed 'UTC'` ("all times are UTC"). Four of my e2e assertions failed against the
+new engine. I did not weaken them. Instead:
+
+- **New:** `deriveZone` plus `compileOffer` set `offer.scope.zone` from explicit visible page wording ("All times are
+  UTC", "Times shown in UTC"), with an exact cite. Anything else is left unset and never assumed: named zones,
+  abbreviations (EST, IST), negation, suspicious snippets, or no wording at all.
+- The synthetic fixtures for the fictional store state "All times are UTC.", like the engine fixtures. With that,
+  every earlier parity result holds again under the new engine:
+  - meal kit: VIOLATION 6997 with definite `max_total`+`quantity`; SUPPORTED 2699 at $30; option search UNRESOLVED; unknown shipping UNRESOLVED;
+  - honest trial: VIOLATION for both the no-cancel and late-cancel plans;
+  - cancel at purchase: still UNRESOLVED (the documented absence-field gap).
+- **New tests:** zone observed with cite; zone absent for other wording, negation or suspicious text; the honest trial
+  without zone wording stays UNRESOLVED with a `scope.zone` gap for every plan.
+- **Re-run after merge:** `tsc` exit 0, `eslint .` exit 0, depcruise ✔ (68 modules, 189 deps),
+  `pnpm test:unit` **251/251**, `pnpm test:property` **15/15**.
+- **Contract note:** `CompileContext.zone` stays `'UTC'` and is only the computing zone, matching the engine README.
+
 ## Privacy / architecture impact
 No network, DOM, storage, clock or randomness in `src` (lint-enforced). The only dependencies are `@sd/domain` and `zod`
 (depcruise `extract-pure` passes). The N1 payload excludes suspicious snippets, the URL, title and control state.

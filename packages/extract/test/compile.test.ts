@@ -174,3 +174,24 @@ describe('mergeRulesAndModel', () => {
     expect(m.options.map((o) => o.optionKey)).toEqual(['plan_intro', 'plan_onetime', 'plan_intro_m2']);
   });
 });
+
+describe('merchant time zone (offer.scope.zone)', () => {
+  it('"All times are UTC." → observed zone with an exact cite', async () => {
+    const c = honestTrial();
+    const { offer, evidence } = await compileOffer(rulesClaims(c)!, c, CTX);
+    expect(offer.scope.zone).toEqual({ kind: 'observed', value: 'UTC', refs: [{ evidenceId: 'ev_tz', quote: 'All times are UTC', start: 0, end: 17 }] });
+    const reg = new Map(evidence.map((e) => [e.id, e]));
+    expect(checkRef(offer.scope.zone!.kind === 'observed' ? offer.scope.zone!.refs[0]! : { evidenceId: 'x', quote: 'x' }, reg).ok).toBe(true);
+  });
+  it('no zone wording, other zone names or negation → zone absent (never assumed)', async () => {
+    for (const t of ['Thank you.', 'All times are Eastern Time.', 'Times are not UTC.', 'All times are IST.']) {
+      const c = capture([{ id: 'h', role: 'heading', text: 'Plan' }, { id: 'z', role: 'notice', text: t }]);
+      const { offer } = await compileOffer(rulesClaims(c)!, c, CTX);
+      expect(offer.scope.zone, t).toBeUndefined();
+    }
+  });
+  it('a suspicious "All times are UTC" never evidences the zone', async () => {
+    const c = capture([{ id: 'h', role: 'heading', text: 'Plan' }, { id: 'z', role: 'notice', text: 'All times are UTC.', vis: 'suspicious' }]);
+    expect((await compileOffer(rulesClaims(c)!, c, CTX)).offer.scope.zone).toBeUndefined();
+  });
+});

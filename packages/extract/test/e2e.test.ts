@@ -94,6 +94,20 @@ describe('honest annual trial vs engine fixture B (completion semantics)', () =>
 /** Test-only patch standing in for evidence the frozen proposal contract cannot carry yet. */
 function obsNa<T>(): Fact<T> { return { kind: 'not_applicable', refs: [{ evidenceId: 'ev_test', quote: 'test-only patch' }] }; }
 
+describe('unevidenced merchant zone', () => {
+  it('same honest trial without "All times are UTC": engine reports scope.zone and never gives a definite answer', async () => {
+    const c = honestTrial();
+    const noTz = { ...c, snippets: c.snippets.filter((s) => s.evidenceId !== 'ev_tz') };
+    const o = await pipeline(noTz);
+    expect(o.scope.zone).toBeUndefined();
+    for (const p of [undefined, plan(B_NOW), plan('2026-12-02T00:00:00Z')]) {
+      const d = evaluate({ offer: o, intent: caseBIntent(), now: B_NOW, ...(p ? { plans: p } : {}) });
+      expect(d.state).toBe('UNRESOLVED');
+      expect(d.coverage.gaps).toContainEqual({ kind: 'missing_field', field: 'scope.zone' });
+    }
+  });
+});
+
 describe('meal kit vs engine fixture A', () => {
   const fixture = () => caseAOffer({ optionsComplete: false });
   it('selected intro: VIOLATION_FOUND on quantity and budget, total 6997 exactly, in both', async () => {
