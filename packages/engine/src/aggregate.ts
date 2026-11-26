@@ -1,14 +1,48 @@
 /** Per-plan evaluation, coverage, witnesses and decision aggregation (REVIEW §3.7–3.8). */
 import {
-  CONSTRAINT_IDS, addDuration, calendarMonths, epochSec,
-  type ConstraintId, type Coverage, type CoverageGap, type DecisionState, type Intent, type Offer, type Plan, type Witness,
+  CONSTRAINT_IDS, addDuration, calendarMonths, epochSec, isDeterminate,
+  type ConstraintId, type Coverage, type CoverageGap, type DecisionState, type Intent, type Offer, type OfferAddOn, type Plan, type Witness,
 } from '@sd/domain';
+import { addOnField } from './fields.js';
 import type { SimCtx } from './cashflow.js';
 import type { EngineWorld, Limits } from './types.js';
-import { bigAbs, cmpBig, cmpStr, planId, sortGaps } from './util.js';
+import { bigAbs, cmpBig, cmpStr, normalizePlan, planId, sortGaps } from './util.js';
 import { definiteViolation, enumerateWorlds, isTruncated, type Budget, type WorldNode } from './worlds.js';
 
-export type Env = { offer: Offer; intent: Intent; zone: string; limits: Limits; budget: Budget };
+export type Env = {
+  offer: Offer; intent: Intent; zone: string; limits: Limits; budget: Budget;
+  /** Zone taken from a determinate `offer.scope.zone` fact (else the computing zone is not evidence). */
+  zoneEvidenced: boolean;
+  zoneGapKind: 'missing_field' | 'conflict';
+};
+
+/** Mandatory = `optional` determinately false: charged whatever the cart shows (G1 review SEM-1/FR-1/FR-4). */
+export const isMandatory = (a: OfferAddOn): boolean => isDeterminate(a.optional) && !a.optional.value;
+
+/** The plan the consumer can actually carry out: its add-ons plus every mandatory add-on. */
+export function effectivePlan(offer: Offer, plan: Plan): Plan {
+  const mandatory = offer.addOns.filter(isMandatory).map((a) => a.id);
+  return normalizePlan({ ...plan, addOnIds: [...plan.addOnIds, ...mandatory] });
+}
+
+/**
+ * Add-on coverage gaps for an (effective) plan: a plan may leave out an add-on only if its
+ * optionality is determinately true; a mandatory add-on the page shows unselected is a conflict.
+ */
+export function addOnGaps(offer: Offer, plan: Plan): { gaps: CoverageGap[]; open: { field: string; kind: 'unknown' | 'conflict' }[] } {
+  const gaps: CoverageGap[] = [];
+  const open: { field: string; kind: 'unknown' | 'conflict' }[] = [];
+  for (const a of offer.addOns) {
+    const field = addOnField(a.id, 'optional');
+    if (isMandatory(a) && !a.initiallySelected) { gaps.push({ kind: 'conflict', field }); open.push({ field, kind: 'conflict' }); }
+    else if (!isDeterminate(a.optional) && !plan.addOnIds.includes(a.id)) {
+      const conflict = a.optional.kind === 'conflict';
+      gaps.push(conflict ? { kind: 'conflict', field } : { kind: 'missing_field', field });
+      open.push({ field, kind: conflict ? 'conflict' : 'unknown' });
+    }
+  }
+  return { gaps, open };
+}
 
 export type PlanEval = {
   plan: Plan;
@@ -44,20 +78,33 @@ export function worldMetric(w: EngineWorld, base: Plan): { edits: number; deltaS
   return { edits, deltaSec: delta };
 }
 
-export function evalPlan(env: Env, plan: Plan, metricBase: Plan): PlanEval {
+export function evalPlan(env: Env, requested: Plan, metricBase: Plan): PlanEval {
   const { offer, intent, zone, limits } = env;
+  const plan = effectivePlan(offer, requested);
+  const addOnCov = addOnGaps(offer, plan);
   const option = offer.options.find((o) => o.id === plan.optionId);
   if (!option) throw new Error(`internal: option ${plan.optionId} missing`);
   const addOns = offer.addOns.filter((a) => plan.addOnIds.includes(a.id)).sort((a, b) => cmpStr(a.id, b.id));
   const P = epochSec(plan.purchaseAt);
   const Hreq = epochSec(intent.horizonEnd);
-  const capEnd = epochSec(addDuration(plan.purchaseAt, calendarMonths(limits.maxHorizonMonths), zone));
+  // The horizon cap is engine policy, not evidence: computed in UTC.
+  const capEnd = epochSec(addDuration(plan.purchaseAt, calendarMonths(limits.maxHorizonMonths), 'UTC'));
   const clipped = Hreq > capEnd;
-  const gaps: CoverageGap[] = offer.unsupported.map((id) => ({ kind: 'unsupported', id }));
+  const gaps: CoverageGap[] = [...offer.unsupported.map((id): CoverageGap => ({ kind: 'unsupported', id })), ...addOnCov.gaps];
   if (clipped) gaps.push({ kind: 'cap', factor: 'horizon_months', limit: limits.maxHorizonMonths, actual: limits.maxHorizonMonths + 1 });
   const id = planId(plan);
-  const ctx: SimCtx = { offer, intent, zone, limits, plan, planId: id, option, addOns, purchase: P, horizonEnd: clipped ? capEnd : Hreq, horizonClipped: clipped };
+  const ctx: SimCtx = {
+    offer, intent, zone, limits, plan, planId: id, option, addOns, purchase: P, horizonEnd: clipped ? capEnd : Hreq, horizonClipped: clipped,
+    zoneEvidenced: env.zoneEvidenced, zoneGapKind: env.zoneGapKind,
+  };
   const en = enumerateWorlds(ctx, env.budget);
+  if (addOnCov.open.length > 0) {
+    for (const w of en.worlds) {
+      const m = new Map(w.openFields.map((o) => [o.field, o.kind]));
+      for (const o of addOnCov.open) if (!m.has(o.field)) m.set(o.field, o.kind);
+      w.openFields = [...m.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([field, kind]) => ({ field, kind }));
+    }
+  }
   gaps.push(...en.gaps);
   const coverageGaps = sortGaps(gaps);
   const allSat = en.worlds.length > 0 && en.worlds.every((w) => CONSTRAINT_IDS.every((c) => w.constraints[c].verdict === 'SAT'));
