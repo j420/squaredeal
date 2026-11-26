@@ -5,7 +5,7 @@
  */
 import { useId, useState, type ReactNode } from 'react';
 import type { Evidence, EvidenceRef, Instant, Intent, Offer } from '@sd/domain';
-import type { EngineDecision, TrueTotal as TrueTotalData } from '@sd/engine';
+import type { EngineDecision, PromiseTest, TrueTotal as TrueTotalData } from '@sd/engine';
 import type { FormatOptions } from '../format.js';
 import type { LocalLaneInput, PackInput, PrivacyEvent } from '../provenance.js';
 import { BeforeYouPay } from './BeforeYouPay.js';
@@ -16,6 +16,7 @@ import { FutureLab } from './FutureLab.js';
 import { IntentForm, intentSummary } from './IntentForm.js';
 import { PlainLanguageView } from './PlainLanguageView.js';
 import { PrivacyMeter } from './PrivacyMeter.js';
+import { PromiseTests } from './PromiseTests.js';
 import { ProvenanceStrip } from './ProvenanceStrip.js';
 import { TrueTotal } from './TrueTotal.js';
 import { FormatContext, Notice, StatePill } from './primitives.js';
@@ -51,6 +52,11 @@ export type DecisionFlowProps = {
   onAnswer?: ((field: string, value: unknown) => void) | undefined;
   onIntentConfirmed?: ((intent: Intent) => void) | undefined;
   onSaveRecord?: (() => void) | undefined;
+  /**
+   * F03: engine `testPromise` results for the page's "cancel anytime" wording ([] = none found).
+   * Omitted / null = the host does not run promise tests and nothing is rendered.
+   */
+  promiseTests?: readonly PromiseTest[] | null | undefined;
 };
 
 function Step({ n, title, children }: { n: number; title: string; children: ReactNode }): ReactNode {
@@ -116,12 +122,13 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
             ) : <p className="sd-muted">Check a page and confirm what you want to see the crash test.</p>}
             {decision && !inactive && p.onCancelAtChange && intent && decision.worlds[0] ? (
               <FutureLab purchaseAt={decision.worlds[0].plan.purchaseAt} horizonEnd={intent.horizonEnd} value={p.cancelAt ?? null}
-                onChange={p.onCancelAtChange} result={decision} offer={offer} intent={intent} />
+                onChange={p.onCancelAtChange} result={decision} offer={offer} intent={intent} total={p.total ?? undefined} registry={p.registry} />
             ) : null}
+            {p.promiseTests && decision && !inactive ? <PromiseTests tests={p.promiseTests} offer={offer} {...shared} /> : null}
           </Step>
           <Step n={3} title="Fill the gap">
             {decision && !inactive ? <Clarification decision={decision} offer={offer} intent={intent} onAnswer={p.onAnswer} /> : null}
-            {p.exitPlan && !inactive ? <ExitPlan decision={p.exitPlan} offer={offer} /> : null}
+            {p.exitPlan && !inactive ? <ExitPlan decision={p.exitPlan} offer={offer} registry={p.registry} /> : null}
             {inactive ? <p className="sd-muted"><StatePill state={stale ? 'STALE' : 'UNAVAILABLE'} /> {stale ? 'Check the page again to see open questions and exit plans.' : 'Nothing can be filled in until the check can run.'}</p> : null}
             {!decision && !p.exitPlan ? <p className="sd-muted">Nothing to fill in yet.</p> : null}
             {decision && !inactive && !decision.nextQuestion && !p.exitPlan ? <p className="sd-muted"><StatePill state={decision.state} /> No open questions for this check.</p> : null}

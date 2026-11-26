@@ -336,6 +336,67 @@ function streamPage(m: MutationId, planId: string): PageModel {
   };
 }
 
+// ---------------------------------------------------------------- Fictional Stream Box (single-plan monthly trial)
+
+const PROCESSING_UP_TO: readonly [string, string] = [
+  'Cancellation requests may take up to 72 hours to process.',
+  'Processing a cancellation request may take up to 72 hours.',
+];
+const ANYTIME: readonly [string, string] = ['You can cancel at any time.', 'Cancel whenever you like.'];
+
+function streamTrialPage(cancelWording: 'w1' | 'w2', m: MutationId): PageModel {
+  const v = m === 'paraphrase' ? 1 : 0;
+  const cancel: W3 = m === 'effective-time' ? (cancelWording === 'w1' ? 'w2' : 'w1') : cancelWording;
+  const access: W2 = m === 'access-clause' ? 'w2' : 'w1';
+  const amounts = m !== 'remove-price';
+  // Same sentence shapes as the annual trial: "free", "7-day" and the strict "before then".
+  const renewal = amounts
+    ? ['Your free 7-day trial ends on {trialEnd}. Unless you cancel before then, your Basic plan renews automatically: you will be charged $7.99 on {trialEnd} and every month after that (next: {monthlyNext}).',
+       'Your free 7-day trial finishes on {trialEnd}. If you have not cancelled before then, the Basic plan starts on its own: $7.99 is charged on {trialEnd} and again each month (next: {monthlyNext}).'][v]
+    : ['Your free 7-day trial ends on {trialEnd}. Unless you cancel before then, your Basic plan renews automatically and you will be charged on {trialEnd} and every month after that.',
+       'Your free 7-day trial finishes on {trialEnd}. If you have not cancelled before then, the Basic plan starts on its own and is charged on {trialEnd} and again each month.'][v];
+  return {
+    merchant: 'Fictional Stream Box',
+    productTitle: 'Fictional Stream Box Basic',
+    tagline: 'Fictional nature films on any device. Start with a 7-day free trial.',
+    buyLabel: 'Start free trial',
+    plans: [{ id: 'basic', name: 'Basic', todayCents: 0n, priceLine: amounts ? '7-day free trial, then $7.99/month' : '7-day free trial, then billed monthly' }],
+    addOn: { id: 'downloads', name: 'Offline downloads', cents: 199n, cadence: '/month', description: 'Optional. Billed today and every month until removed.', defaultOn: false },
+    planSummary: [
+      { label: 'Free trial', value: '7 days, ends {trialEnd}' },
+      amounts ? { label: 'After the trial', value: '$7.99 per month, first charge {trialEnd}' } : { label: 'After the trial', value: 'Billed monthly from {trialEnd}' },
+    ],
+    infoLines: [],
+    fee: m === 'change-total' ? SERVICE_FEE : null,
+    clauses: [
+      { id: 'renewal', label: 'Trial and renewal clause', text: renewal ?? '' },
+      { id: 'processing', label: 'Cancellation processing clause', text: PROCESSING_UP_TO[v] },
+      { id: 'effective', label: 'Cancellation effective-time clause', text: CANCEL[cancel][v] },
+      { id: 'anytime', label: 'Cancellation clause', text: ANYTIME[v] },
+      { id: 'access', label: 'Access after cancellation clause', text: ACCESS[access][v] },
+      zoneClause,
+    ],
+    finePrint: ['renewal', 'processing', 'effective', 'anytime', 'access', 'zone'],
+    terms: [
+      { heading: 'Free trial and renewal', clauseIds: ['renewal'], notes: [] },
+      { heading: 'Cancellation', clauseIds: ['processing', 'effective', 'anytime', 'access'], notes: ['You can cancel from your account page or by contacting support.'] },
+      { heading: 'Prices', clauseIds: [], notes: [amounts ? 'Prices are in US dollars (USD): Basic $7.99 per month; Offline downloads $1.99 per month.' : 'Prices are in US dollars (USD). Offline downloads is $1.99 per month.'] },
+      { heading: 'Dates and times', clauseIds: ['zone'], notes: [] },
+      { heading: 'About this store', clauseIds: [], notes: [STORE_NOTE] },
+    ],
+    faq: null,
+    extraNode: null,
+  };
+}
+const streamTrial = (version: string, cancelWording: 'w1' | 'w2'): ScenarioDef => ({
+  id: `stream-monthly-${version.toLowerCase()}`,
+  label: `Fictional Stream Box — monthly trial, version ${version}`,
+  mutations: TRIAL_MUTATIONS,
+  defaultPlanId: 'basic',
+  build: (m) => withStatements(streamTrialPage(cancelWording, m), ALL_STATEMENTS, m),
+});
+
+
 // ---------------------------------------------------------------- registry
 
 export const SCENARIOS: readonly ScenarioDef[] = [
@@ -357,6 +418,8 @@ export const SCENARIOS: readonly ScenarioDef[] = [
     defaultPlanId: 'intro',
     build: (m, planId) => withStatements(streamPage(m, planId), ALL_STATEMENTS, m),
   },
+  streamTrial('B', 'w2'),
+  streamTrial('C', 'w1'),
 ];
 export const DEFAULT_SCENARIO_ID = 'trial-annual-a';
 export const scenarioById = (id: string): ScenarioDef | undefined => SCENARIOS.find((s) => s.id === id);

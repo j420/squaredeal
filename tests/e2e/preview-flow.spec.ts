@@ -356,6 +356,9 @@ test.describe('F02 FutureLab keyboard (WP4)', () => {
     await expect(horizon).toContainText('Nothing is modeled beyond it.');
     const dueNow = lab(page).locator('.sd-lab__totals > div').filter({ has: page.locator('dt', { hasText: /^Due now$/ }) });
     await expect(dueNow).toBeVisible();
+    // Since the F03 merge, DecisionFlow passes the true total to FutureLab: the row shows the real figure.
+    await expect(dueNow).toContainText('$0.00');
+    await expect(dueNow).not.toContainText('shown in the true total');
     console.log(`[observation] F02 FutureLab due-now row: ${(await dueNow.textContent())?.trim()}`);
 
     const preAxe = await w.violations();
@@ -366,4 +369,31 @@ test.describe('F02 FutureLab keyboard (WP4)', () => {
     expect(preAxe).toEqual([]);
     expect(w.errors).toEqual([]);
   });
+});
+
+// ── F03 Promise Tests (WP2; appended) ───────────────────────────────────────────────────────
+// stream-monthly-a has two plans and states "You can
+// cancel at any time." once for the whole page, attributed to neither plan. Extraction fails closed
+// on such unscoped text (review B1), so the preview shows the labelled section with no tested cases.
+test('F03 promise tests: page-level wording on a two-plan page and paraphrased wording are not tested (fail closed); section is labelled and accessible', async ({ page }) => {
+  const w = await watch(page);
+  const promises = () => panel(page).locator('.sd-promises');
+  for (const m of ['none', 'paraphrase']) {
+    await page.goto(`${previewUrl}#s=stream-monthly-a&t=${T}&m=${m}`);
+    await page.reload();
+    await check(page);
+    await confirmIntent(page);
+    await expect(crash(page)).toBeVisible();
+    await expect(promises().getByRole('heading', { name: 'Promise tests: “cancel anytime”' })).toBeVisible();
+    await expect(promises()).toContainText('nothing to test');
+    await expect(promises().locator('.sd-promise-case')).toHaveCount(0);
+    await expect(promises()).toContainText('model-based check');
+    await expect(promises()).toContainText('not legal advice');
+    await expect(promises()).not.toContainText(/guarantee|Holds|Fails/i);
+  }
+  const ax = await new AxeBuilder({ page }).include('#sd-preview-panel').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  expect(severe(ax.violations as AxeViolation[])).toEqual([]);
+  expect(w.external).toEqual([]);
+  expect(await w.violations()).toEqual([]);
+  expect(w.errors).toEqual([]);
 });
