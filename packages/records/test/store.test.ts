@@ -233,6 +233,25 @@ describe('F33 encrypted IndexedDB store', () => {
     st.close();
   });
 
+  it('documented limit (review L-1): a coordinated rollback of one receipt (old head + its old events) is NOT detected', async () => {
+    const s = await openEncryptedStore({ db: 'sd-private' });
+    await s.saveReceipt(receipt());
+    await s.appendEvent(ev({ eventType: 'OFFER_OBSERVED' }));
+    s.close();
+    let db = await raw();
+    const oldHead = await db.get('heads', RID) as Envelope, oldEvents = await db.getAll('events') as Envelope[];
+    db.close();
+    const s2 = await openEncryptedStore({ db: 'sd-private' });
+    await s2.appendEvent(ev({ eventType: 'CANCEL_REQUEST_OBSERVED', occurredAt: '2027-01-10T00:00:00Z' }));
+    s2.close();
+    db = await raw();
+    await db.clear('events'); for (const e of oldEvents) await db.put('events', e); await db.put('heads', oldHead);
+    db.close();
+    const s3 = await openEncryptedStore({ db: 'sd-private' });
+    expect((await s3.loadReceipt(RID)).events).toHaveLength(1); // the newer event silently disappeared
+    s3.close();
+  });
+
   it('lazy data migrations on read; unknown newer versions fail closed', async () => {
     const s = await openEncryptedStore({ db: 'sd-private' });
     await s.saveReceipt(receipt());
@@ -314,6 +333,40 @@ describe('F33 encrypted IndexedDB store', () => {
     db2.close();
     await expect(open(newKey, 'receipts', RID, kept)).rejects.toMatchObject({ code: 'decrypt_failed' });
     s3.close();
+  });
+
+  it('review M-4: deleteAll with another store open — the other view closes itself; deletion completes; closed stores refuse use', async () => {
+    const a = await openEncryptedStore({ db: 'sd-private' });
+    const b = await openEncryptedStore({ db: 'sd-private' });
+    await a.saveReceipt(receipt());
+    await a.deleteAll();
+    expect((await indexedDB.databases()).map((d) => d.name)).not.toContain('sd-private');
+    await expect(b.listReceiptIds()).rejects.toMatchObject({ code: 'store_closed' });
+    await expect(a.loadReceipt(RID)).rejects.toMatchObject({ code: 'store_closed' });
+  });
+
+  it('review M-4: a view that does not close blocks deletion → typed delete_blocked after the timeout (no hang); key already cleared', async () => {
+    const a = await openEncryptedStore({ db: 'sd-private', deleteTimeoutMs: 200 });
+    await a.saveReceipt(receipt());
+    const stale = await raw(); // a connection without a versionchange handler (e.g. an old build in another tab)
+    const t0 = Date.now();
+    await expect(a.deleteAll()).rejects.toMatchObject({ code: 'delete_blocked' });
+    expect(Date.now() - t0).toBeLessThan(3000);
+    expect(await stale.count('keyRecords')).toBe(0);
+    expect(await stale.count('receipts')).toBe(0);
+    stale.close();
+  });
+
+  it('review L-2: concurrent appends (same instance and two instances) all land on one verified chain', async () => {
+    const a = await openEncryptedStore({ db: 'sd-private' });
+    await a.saveReceipt(receipt());
+    const mk = () => ev({ eventType: 'OFFER_OBSERVED' });
+    expect(await Promise.all([mk(), mk(), mk(), mk(), mk()].map((e) => a.appendEvent(e)))).toEqual(Array(5).fill('appended'));
+    const b = await openEncryptedStore({ db: 'sd-private' });
+    const res = await Promise.all([mk(), mk(), mk()].map((e) => a.appendEvent(e)).concat([mk(), mk(), mk()].map((e) => b.appendEvent(e))));
+    expect(res).toEqual(Array(6).fill('appended'));
+    expect((await a.loadReceipt(RID)).events).toHaveLength(11);
+    a.close(); b.close();
   });
 
   it('resetDemo wipes sd-demo only', async () => {

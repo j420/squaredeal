@@ -43,4 +43,14 @@ describe('F17 property: permutation and duplication invariance', () => {
       expect(s.flags.includes('CANCEL_REQUESTED') && s.flags.includes('CANCEL_EFFECTIVE_OBSERVED')).toBe(false);
     }), { numRuns: 300 });
   });
+  it('review M-1 chains: along a linear correction chain, exactly the base is in effect iff the chain length is even', () => {
+    fc.assert(fc.property(fc.integer({ min: 0, max: 12 }), (n) => {
+      // base E, then C1 ⊃ E, C2 ⊃ C1, …, Cn ⊃ C(n-1): withdrawals alternate the effect of E
+      const base: ReceiptEvent = { id: 'evt_chain00000', receiptId: RID, eventType: 'CANCEL_REQUEST_OBSERVED', occurredAt: day(1), observedAt: day(1), source: 'observed', evidenceIds: [], amount: null, planLabel: null, dedupeKey: 'base', supersedes: null };
+      const chain: ReceiptEvent[] = [base];
+      for (let i = 1; i <= n; i++) chain.push({ ...base, id: `evt_chain${String(i).padStart(5, '0')}`, eventType: 'CORRECTION_RECORDED', occurredAt: null, observedAt: day(1 + i), dedupeKey: `c${i}`, supersedes: chain[i - 1]!.id });
+      const flags = deriveStatus(chain).flags;
+      expect(flags.includes('CANCEL_REQUESTED')).toBe(n % 2 === 0);
+    }), { numRuns: 50 });
+  });
 });

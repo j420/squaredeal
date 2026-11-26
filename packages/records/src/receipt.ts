@@ -61,6 +61,8 @@ export const DecisionSnapshotSchema = z.strictObject({
   computedAt: InstantSchema,
   /** IANA zone the engine used for calendar arithmetic (also used for "same day" matching). */
   zone: z.string().min(1).max(64),
+  /** True only when the zone came from an evidenced offer.scope.zone (review H-1). Older records: false (fail-closed). */
+  zoneEvidenced: z.boolean().default(false),
   coverageComplete: z.boolean(),
   worlds: z.array(SnapshotWorldSchema).max(256),
 });
@@ -107,10 +109,10 @@ export const ReceiptRecordSchema = z.strictObject({
 export type ReceiptRecord = z.infer<typeof ReceiptRecordSchema>;
 
 /** Narrow an engine decision to the snapshot kept with the receipt (no derived UI data). */
-export function snapshotDecision(d: EngineDecision, zone: string): DecisionSnapshot {
+export function snapshotDecision(d: EngineDecision, zone: string, zoneEvidenced: boolean): DecisionSnapshot {
   return DecisionSnapshotSchema.parse({
     state: d.state, engineVersion: d.engineVersion, offerRevision: d.offerRevision, intentRevision: d.intentRevision,
-    packVersions: d.packVersions, computedAt: d.computedAt, zone, coverageComplete: d.coverage.complete,
+    packVersions: d.packVersions, computedAt: d.computedAt, zone, zoneEvidenced, coverageComplete: d.coverage.complete,
     worlds: d.worlds.map((w) => ({
       worldId: w.worldId, planId: w.planId, plan: w.plan, interpretation: { ...w.interpretation },
       interpretationEvidenced: w.interpretationEvidenced, processingSec: w.processingSec,
@@ -177,7 +179,7 @@ export function createReceiptRecord(input: CreateReceiptInput): ReceiptRecord {
     },
     postingDelay: input.postingDelay ?? { kind: 'unknown' },
     intent,
-    decision: snapshotDecision(decision, zone),
+    decision: snapshotDecision(decision, zone, evidencedZone !== null),
   });
   if (!parsed.success) throw new ReceiptInputError(parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`));
   return parsed.data;

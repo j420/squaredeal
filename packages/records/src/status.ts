@@ -7,7 +7,10 @@
  *  - Duplicates collapse by `dedupeKey` (and by `id`). Same key with different content is kept as a
  *    reviewable conflict (deterministic canonical pick), never silently merged.
  *  - Corrections append and supersede: an event with `supersedes = X` replaces X; a
- *    CORRECTION_RECORDED event with `supersedes = X` withdraws X. Superseded events stay in the
+ *    CORRECTION_RECORDED event with `supersedes = X` withdraws X. Chains resolve: X is out of effect
+ *    only while some superseder of X is itself in effect, so withdrawing a correction restores X.
+ *    Same-dedupeKey events with different content are all kept, marked `conflict`, and support no
+ *    status claim. A user report superseding an observation is flagged. Superseded events stay in the
  *    timeline, marked. A supersession is valid only if the superseding event was *recorded* after
  *    its target (observedAt, then id) — this total order makes the derivation acyclic and
  *    order-independent.
@@ -26,6 +29,8 @@ export type TimelineEntry = {
   event: ReceiptEvent;
   /** Withdrawn or replaced by a later correction (kept for review). */
   supersededBy: string | null;
+  /** Same dedupeKey as another event with different content: shown, never used for a status claim. */
+  conflict: boolean;
   /** Labelled provenance for display: user reports are never shown as observations. */
   provenance: 'observed' | 'user_report' | 'simulated';
   reconciliation: Reconciliation | null;
@@ -40,6 +45,7 @@ export type StatusWarning =
   | { kind: 'foreign_receipt'; id: string }
   | { kind: 'invalid_event'; count: number }
   | { kind: 'cancel_effective_time_unknown'; id: string }
+  | { kind: 'user_report_overrides_observation'; id: string; target: string }
   | { kind: 'conflicting_effective_times'; ids: string[] };
 
 export type DerivedStatus = {
@@ -93,7 +99,9 @@ export function deriveStatus(input: readonly unknown[], opts: DeriveOptions = {}
     if (!prev) { byId.set(e.id, e); continue; }
     if (canonicalJson(prev) !== canonicalJson(e) && !warnings.some((w) => w.kind === 'id_conflict' && w.id === e.id)) warnings.push({ kind: 'id_conflict', id: e.id });
   }
-  // 3. Dedupe by dedupeKey: the first recorded event wins; differing content is a reviewable conflict.
+  // 3. Dedupe by dedupeKey: identical content collapses (first recorded kept). Different content under
+  //    one key is a conflict: every distinct version stays in the timeline, marked, and none of them
+  //    supports a status claim (review M-5).
   const byKey = new Map<string, ReceiptEvent[]>();
   for (const e of [...byId.values()].sort(recordedCmp)) {
     const list = byKey.get(e.dedupeKey) ?? [];
@@ -101,28 +109,41 @@ export function deriveStatus(input: readonly unknown[], opts: DeriveOptions = {}
     byKey.set(e.dedupeKey, list);
   }
   const kept: ReceiptEvent[] = [];
+  const conflicted = new Set<string>();
   const strip = (e: ReceiptEvent): string => canonicalJson({ ...e, id: '', observedAt: '' });
   for (const [key, list] of [...byKey.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
-    const head = list[0];
-    if (!head) continue;
-    kept.push(head);
-    const others = list.slice(1).filter((e) => strip(e) !== strip(head)).map((e) => e.id);
-    if (others.length > 0) warnings.push({ kind: 'dedupe_conflict', dedupeKey: key, keptId: head.id, otherIds: others });
+    const versions = new Map<string, ReceiptEvent>();
+    for (const e of list) if (!versions.has(strip(e))) versions.set(strip(e), e);
+    const distinct = [...versions.values()].sort(recordedCmp);
+    kept.push(...distinct);
+    if (distinct.length > 1) {
+      for (const e of distinct) conflicted.add(e.id);
+      warnings.push({ kind: 'dedupe_conflict', dedupeKey: key, keptId: (distinct[0] as ReceiptEvent).id, otherIds: distinct.slice(1).map((e) => e.id) });
+    }
   }
   kept.sort(recordedCmp);
-  // 4. Supersession (only targets recorded earlier; acyclic by construction).
+  // 4. Supersession. Only targets recorded earlier are valid (acyclic by construction). An event is
+  //    in effect unless some superseder of it is itself in effect, so withdrawing a correction
+  //    restores what it corrected (review M-1). Resolved latest-first: superseders are always later.
   const index = new Map(kept.map((e) => [e.id, e]));
-  const supersededBy = new Map<string, string>();
+  const superseders = new Map<string, string[]>();
   for (const e of kept) {
     if (e.supersedes === null) continue;
     const t = index.get(e.supersedes);
     if (!t) { warnings.push({ kind: 'dangling_supersedes', id: e.id, target: e.supersedes }); continue; }
     if (recordedCmp(t, e) >= 0) { warnings.push({ kind: 'invalid_supersedes_order', id: e.id, target: e.supersedes }); continue; }
-    const cur = supersededBy.get(t.id);
-    // Several corrections of the same target: the latest recorded one wins; all remain visible.
-    if (!cur || recordedCmp(index.get(cur) as ReceiptEvent, e) < 0) supersededBy.set(t.id, e.id);
+    if (e.source === 'user_report' && t.source === 'observed') warnings.push({ kind: 'user_report_overrides_observation', id: e.id, target: t.id });
+    superseders.set(t.id, [...(superseders.get(t.id) ?? []), e.id]);
   }
-  const active = kept.filter((e) => !supersededBy.has(e.id) && e.eventType !== 'CORRECTION_RECORDED');
+  const inEffect = new Set<string>();
+  for (const e of [...kept].reverse()) if (!(superseders.get(e.id) ?? []).some((s) => inEffect.has(s))) inEffect.add(e.id);
+  const supersededBy = new Map<string, string>();
+  for (const [t, list] of superseders) {
+    const live = list.filter((s) => inEffect.has(s)).map((s) => index.get(s) as ReceiptEvent).sort(recordedCmp);
+    const last = live[live.length - 1];
+    if (last) supersededBy.set(t, last.id);
+  }
+  const active = kept.filter((e) => inEffect.has(e.id) && e.eventType !== 'CORRECTION_RECORDED' && !conflicted.has(e.id));
 
   // 5. Reconciliation of active observed charges (in occurrence order) when the receipt is known.
   const recs = new Map<string, Reconciliation>();
@@ -139,7 +160,10 @@ export function deriveStatus(input: readonly unknown[], opts: DeriveOptions = {}
   const confirmed = has('CONFIRMATION_OBSERVED').length > 0;
   const charged = has('CHARGE_OBSERVED').length > 0;
   if (purchased) flags.add('PURCHASE_REPORTED');
-  if (!purchased && !confirmed && !charged && effective.length === 0 && has('CANCEL_REQUEST_OBSERVED').length === 0) flags.add('DRAFT');
+  // DRAFT only if nothing beyond offer/selection is in effect, counting conflicted versions too.
+  const beyondDraft = kept.some((e) => inEffect.has(e.id) && !['OFFER_OBSERVED', 'SELECTION_VERIFIED', 'CORRECTION_RECORDED'].includes(e.eventType)
+    && (e.source !== 'simulated' || mode === 'demo'));
+  if (!beyondDraft) flags.add('DRAFT');
   if ((confirmed || charged) && effective.length === 0) flags.add('ACTIVE_OBSERVED');
   if (has('CANCEL_REQUEST_OBSERVED').length > 0 && effective.length === 0) flags.add('CANCEL_REQUESTED');
   let cancelEffectiveAt: string | null = null;
@@ -169,7 +193,7 @@ export function deriveStatus(input: readonly unknown[], opts: DeriveOptions = {}
   if (warnings.some((w) => w.kind === 'dedupe_conflict' || w.kind === 'id_conflict' || w.kind === 'dangling_supersedes' || w.kind === 'invalid_supersedes_order' || w.kind === 'invalid_event')) flags.add('NEEDS_EVIDENCE');
 
   // 7. Timeline (all kept events incl. superseded, clearly marked).
-  const entry = (e: ReceiptEvent): TimelineEntry => ({ event: e, supersededBy: supersededBy.get(e.id) ?? null, provenance: e.source, reconciliation: recs.get(e.id) ?? null });
+  const entry = (e: ReceiptEvent): TimelineEntry => ({ event: e, supersededBy: supersededBy.get(e.id) ?? null, conflict: conflicted.has(e.id), provenance: e.source, reconciliation: recs.get(e.id) ?? null });
   const timeline = kept.filter((e) => e.occurredAt !== null)
     .sort((a, b) => ((a.occurredAt as string) < (b.occurredAt as string) ? -1 : (a.occurredAt as string) > (b.occurredAt as string) ? 1 : recordedCmp(a, b)))
     .map(entry);

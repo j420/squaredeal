@@ -6,7 +6,7 @@ import { receiptFor, unk } from './fixtures.js';
 const base = (over: Partial<ReminderInput> = {}): ReminderInput => ({
   receiptId: 'rcpt_fictionalstreams01', kind: 'cancel_reminder', merchantLabel: 'Fictional Streams',
   cutoff: '2026-12-03T12:00:00Z', inclusivity: 'before', effectiveOn: 'completion',
-  processing: { maxSec: String(72 * 3600), maxClosed: true }, bufferSec: String(24 * 3600), dtstamp: '2026-11-26T10:00:00Z', ...over,
+  processing: { maxSec: String(72 * 3600), maxClosed: true }, cutoffNote: null, bufferSec: String(24 * 3600), dtstamp: '2026-11-26T10:00:00Z', ...over,
 });
 
 /** Unfold and return property names (independent tiny parser for the tests). */
@@ -42,6 +42,30 @@ describe('F42 reminder time', () => {
     expect(computeReminder(inp)).toMatchObject({ ok: true, at: '2027-02-24T09:59:59Z' });
     const weak = { ...rec, cancellation: { ...rec.cancellation, cutoff: unk<never>() } };
     expect(computeReminder(reminderInputFromReceipt(weak, { bufferSec: '0', dtstamp: rec.createdAt }))).toEqual({ ok: false, reason: 'cutoff_unknown' });
+  });
+});
+
+describe('review H-1: merchant zone not evidenced', () => {
+  // Purchase 30 Mar 22:00 UTC; cutoff = purchase + 3 calendar months. In UTC that is 30 Jun 22:00Z,
+  // but for a merchant in Asia/Tokyo (UTC+9, 31 Mar 07:00 local) it is 29 Jun 22:00Z — a day earlier.
+  const rec = { ...receiptFor('intro'), purchaseAt: '2026-03-30T22:00:00Z' };
+  it('relative cutoff without an evidenced zone → earliest possible cutoff over all zones (never late), with a stated assumption', () => {
+    const unev = { ...rec, decision: { ...rec.decision, zoneEvidenced: false } };
+    const inp = reminderInputFromReceipt(unev, { bufferSec: '0', dtstamp: '2026-03-30T22:00:00Z' });
+    expect(inp.cutoff).toBe('2026-06-29T22:00:00Z');
+    const r = computeReminder(inp);
+    expect(r).toMatchObject({ ok: true, at: '2026-06-29T21:59:59Z' });
+    expect(r.ok && r.assumptions[0]).toMatch(/time zone not evidenced/);
+  });
+  it('with an evidenced zone the cutoff is exact in that zone', () => {
+    const ev = { ...rec, decision: { ...rec.decision, zone: 'UTC', zoneEvidenced: true } };
+    expect(reminderInputFromReceipt(ev, { bufferSec: '0', dtstamp: rec.purchaseAt }).cutoff).toBe('2026-06-30T22:00:00Z');
+    const tokyo = { ...rec, decision: { ...rec.decision, zone: 'Asia/Tokyo', zoneEvidenced: true } };
+    expect(reminderInputFromReceipt(tokyo, { bufferSec: '0', dtstamp: rec.purchaseAt }).cutoff).toBe('2026-06-29T22:00:00Z');
+  });
+  it('receipts from a decision without an evidenced zone record zoneEvidenced=false', () => {
+    expect(receiptFor('intro', { zone: 'missing' }).decision.zoneEvidenced).toBe(false);
+    expect(receiptFor('intro').decision.zoneEvidenced).toBe(true);
   });
 });
 

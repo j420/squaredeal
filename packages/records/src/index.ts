@@ -11,3 +11,4 @@ export * from './store.js';
 export * from './ics.js';
 export * from './draft.js';
 export { canonicalJson, randomId, sha256Hex } from './util.js';
+export * from './zone.js';

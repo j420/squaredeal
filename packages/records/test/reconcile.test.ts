@@ -156,6 +156,19 @@ describe('F16/F34 Drift Watch (narrow)', () => {
     expect(driftCheck({ ...snap(1499, '2027-03-01T00:00:00Z'), price: { kind: 'observed', value: money('GBP', 1499n), refs: [ref('x')] } }, intro).reasons).toEqual(['currency_mismatch_not_converted']);
     expect(driftCheck({ ...snap(1499, '2027-03-01T00:00:00Z'), price: { kind: 'unknown', missing: 'price', reason: 'not shown' } }, intro).verdict).toBe('unresolved');
   });
+  it('review M-2: observed billing period unknown ("$149.90 billed yearly" captured without period) → unresolved, not a price change', () => {
+    const d = driftCheck({ ...snap(14990, '2027-03-01T00:00:00Z'), period: null }, intro);
+    expect([d.verdict, d.reasons]).toEqual(['unresolved', ['observed_period_unknown']]);
+  });
+  it('review H-1: without an evidenced zone, a snapshot inside the zone-dependent price-change window is unresolved', () => {
+    const base = { ...intro, purchaseAt: '2026-03-30T22:00:00Z' };
+    const unev = { ...base, decision: { ...base.decision, zoneEvidenced: false } };
+    // recurring starts +3 months: 29 Jun 22:00Z (UTC+14…+2) … 30 Jun 22:00Z (UTC); 30 Jun 10:00Z is inside
+    expect(driftCheck(snap(1499, '2026-06-30T10:00:00Z'), unev).reasons).toEqual(['zone_unknown_near_saved_price_change']);
+    expect(driftCheck(snap(1499, '2026-07-01T00:00:00Z'), unev).verdict).toBe('disclosed_scheduled_change');
+    const ev = { ...base, decision: { ...base.decision, zone: 'UTC', zoneEvidenced: true } };
+    expect(driftCheck(snap(999, '2026-06-30T10:00:00Z'), ev).verdict).toBe('unchanged');
+  });
   it('saved terms with unknown recurrence → unresolved', () => {
     const weak = { ...intro, terms: { ...intro.terms, recurring: { kind: 'unknown' as const, missing: 'renewal price', reason: 'not stated' } } };
     expect(driftCheck(snap(1499, '2027-03-01T00:00:00Z'), weak).verdict).toBe('unresolved');

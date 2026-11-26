@@ -14,7 +14,7 @@ export type Envelope = { id: string; store: DataStoreName; envVersion: typeof EN
 
 export type RecordsErrorCode =
   | 'crypto_unavailable' | 'idb_unavailable' | 'open_failed' | 'key_unavailable' | 'decrypt_failed' | 'integrity'
-  | 'schema' | 'unsupported_version' | 'not_found' | 'exists' | 'simulated_rejected' | 'id_conflict' | 'write_failed' | 'conflict_retry_exhausted';
+  | 'schema' | 'unsupported_version' | 'not_found' | 'exists' | 'simulated_rejected' | 'id_conflict' | 'write_failed' | 'conflict_retry_exhausted' | 'store_closed' | 'delete_blocked';
 
 /** Typed failure. Callers must fall back to ephemeral mode; never to plaintext persistence. */
 export class RecordsError extends Error {

@@ -1,16 +1,15 @@
-# records-restart.spec.ts — real Chromium run, 2026-11-26T16:05:55Z (after merging claude/sharp-mendel-4xqboq @ 6d1325e)
+# records-restart.spec.ts — real Chromium run, 2026-11-26T16:37:18Z, after review fixes on top of claude/sharp-mendel-4xqboq (lead wiring of records-harness in build.mjs)
 # Playwright 1.63.0, Chromium (Chrome for Testing) 158.0.8127.36, headless, channel 'chromium', Linux container; synthetic data only
-# test build with records-harness wired locally (build.mjs change NOT committed; lead wires it)
 
 Running 1 test using 1 worker
 
-[records] save {"phase":"save","persistence":"encrypted","appended":["appended","appended"],"simulatedEventIntoRealStore":"simulated_rejected","receiptDigest":"3bed7c02aaeff45a079ef395235328cfb149781887bfb18d9032e8b34146ccaf","key":{"type":"secret","extractable":false,"algorithm":"AES-GCM","length":256,"usages":["decrypt","encrypt"]}}
-[records] verify-after-restart {"phase":"verify","decryptOk":true,"receiptDigest":"3bed7c02aaeff45a079ef395235328cfb149781887bfb18d9032e8b34146ccaf","receiptMatchesExpected":true,"eventsMatch":true,"flags":["ACTIVE_OBSERVED","RENEWAL_OBSERVED"]}
+[records] save {"phase":"save","persistence":"encrypted","appended":["appended","appended"],"simulatedEventIntoRealStore":"simulated_rejected","receiptDigest":"c855e1ea2afce921659cd4065cc7d288f7c0af08710d183804fd374e5e11ccbe","key":{"type":"secret","extractable":false,"algorithm":"AES-GCM","length":256,"usages":["decrypt","encrypt"]}}
+[records] verify-after-restart {"phase":"verify","decryptOk":true,"receiptDigest":"c855e1ea2afce921659cd4065cc7d288f7c0af08710d183804fd374e5e11ccbe","receiptMatchesExpected":true,"eventsMatch":true,"flags":["ACTIVE_OBSERVED","RENEWAL_OBSERVED"]}
 [records] scan {"phase":"scan","sensitivityHits":["heads.ct"],"values":30,"canaryHits":[],"hits":[]}
 [records] tamper {"phase":"tamper","baseline":"accepted","modifiedCiphertext":"decrypt_failed","wrongKey":"decrypt_failed","rightKeyDirect":"accepted","aadSwap":"decrypt_failed","truncatedChain":"integrity","restored":"accepted"}
 [records] cleanup {"phase":"cleanup","privateDbPresent":false}
 [records] verify-after-erase {"phase":"verify","decryptOk":false,"error":"not_found"}
 [records] browser 158.0.8127.36 page errors: 0
-  ✓  1 [records-browser] › packages/records/test/browser/records-restart.spec.ts:41:1 › records survive a real browser restart; tampering, wrong key, AAD swap and truncation are rejected (2.2s)
+  ✓  1 [records-browser] › packages/records/test/browser/records-restart.spec.ts:41:1 › records survive a real browser restart; tampering, wrong key, AAD swap and truncation are rejected (2.1s)
 
   1 passed (2.6s)

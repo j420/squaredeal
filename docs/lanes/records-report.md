@@ -16,7 +16,7 @@ Fake IndexedDB (`fake-indexeddb`) is used in unit tests only and is labelled as 
 | `packages/records/src/ics.ts` | `computeReminder`, `reminderInputFromReceipt`, `buildIcs`, `escapeText`, `foldLine`, `validateIcs` (F42). |
 | `packages/records/src/draft.ts` | `buildRequestDraft`, `checkDraftGrounded`, `approveDraft`/`isApprovalCurrent` (F37/F20 local template). |
 | `packages/records/src/util.ts`, `index.ts` | canonical JSON, SHA-256, random ids; public exports. |
-| `packages/records/test/*.test.ts`, `status.prop.ts`, `fixtures.ts` | 68 unit + 2 property tests. Fixtures run the **real engine** (`evaluate`) to produce saved decisions; no hand-written worlds. |
+| `packages/records/test/*.test.ts`, `status.prop.ts`, `fixtures.ts` | 81 unit + 3 property tests. Fixtures run the **real engine** (`evaluate`) to produce saved decisions; no hand-written worlds. |
 | `packages/records/test/browser/records-restart.spec.ts` | Playwright real-browser restart/tamper proof. |
 | `packages/records/test/browser/proof/2026-11-26-records-restart.txt` | Captured output of that run. |
 | `apps/extension/test-pages/records-harness.{html,ts}` | TEST-build-only harness page driven by the spec. |
@@ -121,12 +121,14 @@ the hash-chain test fails. The property test found a real bug during development
 
 Protects against: casual inspection of the profile's IndexedDB files (no canary plaintext found in any stored value, CI + real Chromium);
 bit-level corruption/modification (GCM tag); moving/substituting records across ids or stores (AAD); dropping, reordering or inserting
-events, partial rollback of events or of the head, moving events/evidence between receipts (hash chain + encrypted head + receiptId inside
-ciphertext); reading data after "delete all" (key record cleared and DB deleted — crypto-erase of app-managed copies).
+events, an event set that disagrees with its head (truncation, or a stale head with newer events), moving events/evidence between
+receipts (hash chain + encrypted head + receiptId inside ciphertext); reading data after "delete all" (key record cleared and DB deleted —
+crypto-erase of app-managed copies).
 
 Does **not** protect against: code running in the extension origin or an attacker with the live profile (the non-extractable key is usable
-there by design — non-extractable prevents export, not use); a **whole-database rollback** to an earlier self-consistent copy (no external
-anchor); OS backups/swap/filesystem remnants made before deletion; metadata visible in plaintext (number of receipts, number of
+there by design — non-extractable prevents export, not use); a **coordinated rollback** — an older head restored together with its
+matching older events for one receipt, or the whole database restored to an earlier copy — because it is self-consistent (no external
+anchor; corrected after review L-1, which pointed out that the earlier wording overclaimed); OS backups/swap/filesystem remnants made before deletion; metadata visible in plaintext (number of receipts, number of
 events/evidence per opaque receipt id, record sizes, timing). Integrity hints are not authentication of merchant truth: receipt records are
 observations.
 
@@ -172,6 +174,26 @@ mismatch rejected); fixtures and the harness evidence `zone: UTC`; new test: a s
 clean, depcruise `no dependency violations found (70 modules, 194 dependencies cruised)`, real-Chromium restart spec 1/1 (proof file updated).
 Lead wiring in §2 is still outstanding on the lead branch (`records-harness` absent from build.mjs, verify-release.mjs, playwright.config.ts).
 
-## 11. Git
+## 11. Independent review fixes (lead relay, 26 Nov; each with a regression test)
+
+| ID | Finding (verified before fixing) | Fix | Regression test |
+|---|---|---|---|
+| H-1 | Relative calendar cutoff with unevidenced zone computed in UTC → ICS reminder up to a day late (reproduced: purchase 30 Mar 22:00Z, +3 months = 30 Jun 22:00Z in UTC vs 29 Jun 22:00Z in Asia/Tokyo) | `DecisionSnapshot.zoneEvidenced` (old records default `false`); `zone.ts` bounds a relative time over every offset UTC−12…+14 (15-min steps); ICS uses the **earliest** cutoff with a stated assumption; Drift Watch returns unresolved (`zone_unknown_near_saved_price_change`) inside the zone-dependent window | `ics.test.ts` "review H-1" (3), `reconcile.test.ts` "review H-1" |
+| M-1 | Withdrawing a correction did not restore the original | Supersession chains resolve latest-first: an event is out of effect only while some superseder is itself in effect | `status.test.ts` "review M-1" (reviewer's two cases), chain property (50 runs, parity of chain length) |
+| M-2 | Observed period unknown compared as same-period → false `price_change_detected` | unresolved `observed_period_unknown` | `reconcile.test.ts` "review M-2" |
+| M-3 | Untrusted labels bypassed grounding/banned words; a label "1" grounded every digit | Labels with digits/links/banned words fall back to neutral wording; labels never ground; grounding strings < 3 chars ignored | `draft.test.ts` "review M-3" |
+| M-4 | `deleteAll` hung with another connection open (reproduced) | `blocking()` closes other store instances (they then throw `store_closed`); deletion races a timeout → `delete_blocked` (data + key already cleared); store marked closed | `store.test.ts` "review M-4" (2) |
+| M-5 | Same dedupeKey, different content → second event vanished | All distinct versions kept, `conflict: true`, excluded from every status claim, NEEDS_EVIDENCE | `status.test.ts` "review M-5" + updated dedupe test |
+| L-1 | Integrity claims overstated rollback detection | Header + §6 reworded; coordinated per-receipt rollback documented as undetected | `store.test.ts` "documented limit (review L-1)" pins the limit |
+| L-2 | 5 concurrent appends → `conflict_retry_exhausted` | Per-instance append queue + 8 attempts with jittered backoff across instances | `store.test.ts` "review L-2" (5 same-instance + 3+3 two-instance) |
+| L-5 | User report silently overriding an observation | warning `user_report_overrides_observation` | `status.test.ts` "review L-5" |
+
+Two pre-existing tests changed expectations because the semantics changed as requested (M-5 keeps both versions; M-1 withdrawing a
+replacement restores the original — withdrawing everything now means withdrawing the original too). After the fixes: `pnpm test:unit`
+508/508, `pnpm test:property` 18/18 (records 84), tsc/eslint clean, depcruise `no dependency violations found (148 modules, 429 dependencies
+cruised)`, `verify:release — test: OK` with the lead's records-harness wiring, real-Chromium restart spec 1/1 (proof file updated).
+Still open for the lead: the `records-browser` Playwright project (§2.3).
+
+## 12. Git
 
 Commits on `claude/lane-records`, pushed after the owner approved the merge-and-push in this session.

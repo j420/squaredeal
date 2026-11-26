@@ -43,7 +43,8 @@ describe('F17 event-sourced status', () => {
     expect(s.warnings).toEqual([]);
     const other = { ...dup, amount: usd(1499) };
     const c = deriveStatus([a, other]);
-    expect(c.timeline.map((t) => t.event.id)).toEqual([a.id]);
+    // Review M-5: both versions stay visible, both marked as conflicting.
+    expect(c.timeline.map((t) => [t.event.id, t.conflict])).toEqual([[a.id, true], [other.id, true]]);
     expect(c.warnings).toContainEqual({ kind: 'dedupe_conflict', dedupeKey: 'stmt-1', keptId: a.id, otherIds: [other.id] });
     expect(c.flags).toContain('NEEDS_EVIDENCE');
   });
@@ -54,12 +55,47 @@ describe('F17 event-sourced status', () => {
     const s = deriveStatus([fixed, wrong]);
     expect(s.cancelEffectiveAt).toBe('2027-01-12T09:00:00Z');
     expect(s.timeline.map((t) => [t.event.id, t.supersededBy])).toEqual([[wrong.id, fixed.id], [fixed.id, null]]);
-    // Withdrawal: CORRECTION_RECORDED superseding the effective event re-opens the cancellation.
+    // Withdrawing the replacement restores what it replaced (review M-1: chains resolve) …
     const withdraw = ev({ eventType: 'CORRECTION_RECORDED', observedAt: '2027-01-13T00:00:00Z', supersedes: fixed.id });
     const req = ev({ eventType: 'CANCEL_REQUEST_OBSERVED', occurredAt: '2027-01-10T09:00:00Z' });
     const w = deriveStatus([wrong, fixed, withdraw, req]);
-    expect(w.flags).toContain('CANCEL_REQUESTED');
-    expect(w.flags).not.toContain('CANCEL_EFFECTIVE_OBSERVED');
+    expect(w.cancelEffectiveAt).toBe('2027-01-11T09:00:00Z');
+    expect(w.timeline.find((t) => t.event.id === wrong.id)?.supersededBy).toBeNull();
+    // … and withdrawing the original as well re-opens the cancellation.
+    const withdrawAll = ev({ eventType: 'CORRECTION_RECORDED', observedAt: '2027-01-14T00:00:00Z', supersedes: wrong.id });
+    const w2 = deriveStatus([wrong, fixed, withdraw, req, withdrawAll]);
+    expect(w2.flags).toContain('CANCEL_REQUESTED');
+    expect(w2.flags).not.toContain('CANCEL_EFFECTIVE_OBSERVED');
+  });
+
+  it('review M-1: a correction withdrawing a correction restores the original (E, C1⊃E, C2⊃C1 → E in effect)', () => {
+    const e = ev({ eventType: 'CANCEL_REQUEST_OBSERVED', occurredAt: '2027-01-10T09:00:00Z', observedAt: '2027-01-10T10:00:00Z' });
+    const c1 = ev({ eventType: 'CORRECTION_RECORDED', observedAt: '2027-01-11T00:00:00Z', supersedes: e.id });
+    const c2 = ev({ eventType: 'CORRECTION_RECORDED', observedAt: '2027-01-12T00:00:00Z', supersedes: c1.id });
+    expect(deriveStatus([e, c1]).flags).toEqual(['DRAFT']);
+    expect(deriveStatus([e, c1, c2]).flags).toEqual(['CANCEL_REQUESTED']);
+    // replace a charge, then withdraw the replacement → the original charge is back
+    const r = receiptFor('intro');
+    const ch = ev({ eventType: 'CHARGE_OBSERVED', occurredAt: '2027-02-26T12:00:00Z', amount: usd(1499), planLabel: 'Plus monthly', observedAt: '2027-02-27T00:00:00Z' });
+    const rep = ev({ eventType: 'CHARGE_OBSERVED', occurredAt: '2027-02-26T12:00:00Z', amount: usd(999), planLabel: 'Plus monthly', observedAt: '2027-02-28T00:00:00Z', supersedes: ch.id });
+    const wd = ev({ eventType: 'CORRECTION_RECORDED', observedAt: '2027-03-01T00:00:00Z', supersedes: rep.id });
+    const s3 = deriveStatus([ch, rep, wd], { receipt: r });
+    expect(s3.flags).toEqual(['ACTIVE_OBSERVED', 'RENEWAL_OBSERVED']);
+  });
+
+  it('review M-5: conflicting versions under one dedupeKey support no renewal/discrepancy claim', () => {
+    const r = receiptFor('intro');
+    const a = ev({ eventType: 'CHARGE_OBSERVED', occurredAt: '2027-02-26T12:00:00Z', amount: usd(1499), planLabel: 'Plus monthly', dedupeKey: 'stmt-9' });
+    const b = { ...a, id: 'evt_conflictb001', observedAt: '2027-03-02T00:00:00Z', amount: usd(2499) };
+    const s2 = deriveStatus([a, b], { receipt: r });
+    expect(s2.flags).toEqual(['NEEDS_EVIDENCE']);
+    expect(s2.timeline.every((t) => t.conflict && t.reconciliation === null)).toBe(true);
+  });
+
+  it('review L-5: a user report superseding an observation is flagged', () => {
+    const o = ev({ eventType: 'CHARGE_OBSERVED', occurredAt: '2027-02-26T12:00:00Z', amount: usd(1499), observedAt: '2027-02-27T00:00:00Z' });
+    const u = ev({ eventType: 'CORRECTION_RECORDED', observedAt: '2027-02-28T00:00:00Z', supersedes: o.id, source: 'user_report' });
+    expect(deriveStatus([o, u]).warnings).toContainEqual({ kind: 'user_report_overrides_observation', id: u.id, target: o.id });
   });
 
   it('a correction recorded before its target, or of an unknown event, is not applied and needs evidence', () => {

@@ -17,6 +17,7 @@ import {
   type Duration, type EvidenceRef, type Fact, type Instant, type Money, type ReceiptEvent, type TimePoint, type Verdict,
 } from '@sd/domain';
 import type { ReceiptRecord, SnapshotWorld } from './receipt.js';
+import { boundsOver, type InstantBounds, type TimeRef } from './zone.js';
 
 export type ObservedCharge = {
   amount: Money | null;
@@ -220,26 +221,46 @@ export type DriftCheck = {
 
 type InEffect = { amount: Money; refs: EvidenceRef[]; period: Duration | null } | { unknown: string };
 
-function resolveRef(t: { kind: 'absolute'; at: Instant } | { kind: 'after_purchase'; offset: Duration }, r: ReceiptRecord): Instant {
-  return t.kind === 'absolute' ? t.at : addDuration(r.purchaseAt, t.offset, r.decision.zone);
-}
-
-/** Price in effect at `t` under the saved terms (intro → fixed → recurring), or why it is unknown. */
+/**
+ * Price in effect at `t` under the saved terms (intro → fixed → recurring), or why it is unknown.
+ * Boundaries that use calendar units are zone-dependent: without an evidenced merchant zone they are
+ * a range over every possible zone, and `t` inside that range is unknown (review H-1).
+ */
 export function savedPriceInEffect(r: ReceiptRecord, t: Instant): InEffect {
   if (t < r.purchaseAt) return { unknown: 'before_purchase' };
   const { dueNow, fixedCharges, recurring } = r.terms;
   const det = <T>(f: Fact<T>): f is Extract<Fact<T>, { kind: 'observed' | 'derived' }> => f.kind === 'observed' || f.kind === 'derived';
-  let recStart: Instant | null = null;
+  const zone = r.decision.zone;
+  const resolveIn = (ref: TimeRef, z: string): Instant => (ref.kind === 'absolute' ? ref.at : addDuration(r.purchaseAt, ref.offset, z));
+  const isCal = (d: Duration): boolean => d.unit !== 'seconds';
+  const refCal = (ref: TimeRef): boolean => ref.kind === 'after_purchase' && isCal(ref.offset);
+  const bound = (f: (z: string) => Instant, calendar: boolean): InstantBounds => {
+    if (calendar && !r.decision.zoneEvidenced) return boundsOver(f, zone);
+    const v = f(zone);
+    return { earliest: v, latest: v, exact: true };
+  };
+  /** Is t at/after the boundary? true / false / null (zone-dependent). */
+  const atOrAfter = (b: InstantBounds): boolean | null => (t >= b.latest ? true : t < b.earliest ? false : null);
+  const ZONE = { unknown: 'zone_unknown_near_saved_price_change' };
+
+  let hasRecurring = false;
   if (det(recurring)) {
-    recStart = resolveRef(recurring.value.first, r);
-    if (t >= recStart) return { amount: recurring.value.amount, refs: recurring.refs, period: recurring.value.period };
+    const first = recurring.value.first;
+    const p = atOrAfter(bound((z) => resolveIn(first, z), refCal(first)));
+    if (p === null) return ZONE;
+    if (p) return { amount: recurring.value.amount, refs: recurring.refs, period: recurring.value.period };
+    hasRecurring = true;
   } else if (recurring.kind !== 'not_applicable') return { unknown: 'saved_recurring_terms_not_determinate' };
   if (det(fixedCharges) && fixedCharges.value.count > 0) {
-    const f0 = resolveRef(fixedCharges.value.first, r);
-    const zone = r.decision.zone;
-    const end = nthOccurrence(f0, fixedCharges.value.period, fixedCharges.value.count, zone);
-    if (t >= f0 && (t < end || (recStart !== null && t < recStart))) return { amount: fixedCharges.value.amount, refs: fixedCharges.refs, period: fixedCharges.value.period };
-    if (t >= end && recStart === null) return { unknown: 'no_price_in_effect_after_saved_charges' };
+    const fx = fixedCharges.value;
+    const started = atOrAfter(bound((z) => resolveIn(fx.first, z), refCal(fx.first)));
+    if (started === null) return ZONE;
+    if (started) {
+      if (hasRecurring) return { amount: fx.amount, refs: fixedCharges.refs, period: fx.period }; // until the recurring start
+      const ended = atOrAfter(bound((z) => nthOccurrence(resolveIn(fx.first, z), fx.period, fx.count, z), refCal(fx.first) || isCal(fx.period)));
+      if (ended === null) return ZONE;
+      return ended ? { unknown: 'no_price_in_effect_after_saved_charges' } : { amount: fx.amount, refs: fixedCharges.refs, period: fx.period };
+    }
   } else if (!det(fixedCharges) && fixedCharges.kind !== 'not_applicable') return { unknown: 'saved_fixed_terms_not_determinate' };
   if (det(dueNow)) return { amount: dueNow.value, refs: dueNow.refs, period: null };
   return { unknown: 'saved_due_now_not_determinate' };
@@ -259,8 +280,10 @@ export function driftCheck(snap: PlanPriceSnapshot, r: ReceiptRecord): DriftChec
   const now = savedPriceInEffect(r, snap.observedAt);
   if ('unknown' in now) return un(now.unknown);
   const saved = { amount: now.amount, refs: now.refs };
-  if (snap.period !== null && now.period !== null && !samePeriod(snap.period, now.period)) return un('different_billing_period', saved);
-  if (snap.period !== null && now.period === null) return un('saved_period_unknown', saved);
+  // Review M-2: without a stated billing period the observed amount is not comparable ("$149.90 billed yearly").
+  if (snap.period === null) return un('observed_period_unknown', saved);
+  if (now.period === null) return un('saved_period_unknown', saved);
+  if (!samePeriod(snap.period, now.period)) return un('different_billing_period', saved);
   if (now.amount.currency !== observed.currency) return un('currency_mismatch_not_converted', saved);
   if (now.amount.minor !== observed.minor) return { verdict: 'price_change_detected', reasons: ['observed_price_differs_from_saved_terms'], saved, observed };
   const initial = savedPriceInEffect(r, r.purchaseAt);
