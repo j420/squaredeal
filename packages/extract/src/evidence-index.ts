@@ -51,7 +51,7 @@ export function groundValue(field: FieldId, cite: Cite, idx: CaptureIndex): { ok
   const c = checkCite(cite, idx);
   if (!c.ok) return c;
   const norm = idx.byId.get(c.cite.evidenceId)?.norm ?? '';
-  const q = qualifierReason(norm, c.cite.quote, NEGATION_IN_VALUE.has(field), field === 'deadline');
+  const q = qualifierReason(norm, c.cite.quote, NEGATION_IN_VALUE.has(field), field === 'deadline', field === 'processingMaxHours');
   if (q) return { ok: false, reason: q };
   const d = DERIVERS[field](c.cite.quote);
   if (!d.ok) return { ok: false, reason: `value_not_derivable_from_quote:${d.reason}` };

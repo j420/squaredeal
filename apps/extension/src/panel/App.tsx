@@ -7,9 +7,10 @@
  * a same-origin blob: download of the calendar reminder, and chrome.tabs.query for the
  * full-tab fallback's tab picker (titles and origins only).
  */
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
-import type { Instant, Intent, LocalCapability } from '@sd/domain';
-import { DecisionFlow, clarificationView, localLaneView, type CaptureStatus, type LocalLaneInput, type PrivacyEvent } from '@sd/ui';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import type { CaptureResult, Instant, Intent, LocalCapability } from '@sd/domain';
+import { scanPatterns } from '@sd/extract';
+import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type LocalLaneInput, type PrivacyEvent } from '@sd/ui';
 import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
 import type { PanelController, PanelState } from './controller.js';
 import { ReceiptPanel } from './ReceiptPanel.js';
@@ -146,6 +147,17 @@ export function App({ controller, local, privacy, target, records, clock }: AppP
   const [, setPickTick] = useState(0);
   const result = s.phase === 'ready' || s.phase === 'stale' ? s : null;
   const registry = useMemo(() => new Map((result?.evidence ?? []).map((e) => [e.id, e])), [result?.evidence]);
+  /**
+   * F29: the first capture of each page (sanitized URL) this panel saw in this session — the only
+   * "initial observation" the preselected check may rely on. In memory only; gone when the panel closes.
+   */
+  const firstSeen = useRef(new Map<string, CaptureResult>());
+  const findings = useMemo(() => {
+    if (!result) return null;
+    const url = result.capture.sanitizedUrl;
+    if (!firstSeen.current.has(url)) firstSeen.current.set(url, result.capture);
+    return scanPatterns({ capture: result.capture, offer: result.offer, firstCapture: firstSeen.current.get(url) ?? null });
+  }, [result?.capture, result?.offer]);
 
   useEffect(() => { setSave({ kind: 'idle' }); }, [result?.capture.revision]);
 
@@ -209,6 +221,13 @@ export function App({ controller, local, privacy, target, records, clock }: AppP
         onIntentConfirmed={(i) => { setIntent(i); controller.setIntent(i); }}
         onSaveRecord={onSaveRecord}
       />
+      {/* F29 (step 1 notes) and F10 (step 3) render after the flow: DecisionFlow has no slot for them yet. */}
+      {result ? (
+        <ScanFindings findings={findings} stale={s.phase === 'stale'} registry={registry} currentRevision={controller.currentRevision} />
+      ) : null}
+      {result && hasExitTerms(result.offer) ? (
+        <ReversibilityMap offer={result.offer} intent={result.intent} now={result.verify?.computedAt ?? clock()} stale={s.phase === 'stale'} />
+      ) : null}
       {result && result.verify ? <EvidenceHunter result={result} onUse={() => { void controller.useSelection(); }} /> : null}
       <section className="sd-card sd-panel__records" aria-label="Saved records">
         {records.persistence === 'ephemeral' ? (

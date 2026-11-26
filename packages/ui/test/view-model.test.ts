@@ -138,6 +138,20 @@ describe('unknown is never $0', () => {
   });
 });
 
+describe('SP-6: "What makes up this total" never puts an unknown component in today’s charge', () => {
+  it('unknown renewal (engine inDueNow = "may be due now") → "may be part of …"; the known $0.00 due-now stays in today’s charge', () => {
+    const c = missingPriceB();
+    const rows = trueTotalView(c.total, c.offer).components.map((x) => [x.label, x.amount, x.detail]);
+    expect(rows).toContainEqual(['Renewal charge (avoidable only by cancelling in time)', 'unknown', 'may be part of today’s charge · may be part of the minimum']);
+    expect(rows).toContainEqual(['Due now', '$0.00', 'in today’s charge · in the minimum']);
+    for (const [, amount, detail] of rows) if (amount === 'unknown') expect(detail).not.toMatch(/(^|· )in today’s charge/);
+  });
+  it('known components keep the definite wording when the engine computed today’s charge', () => {
+    const t = trueTotalView(mealKitA().total, mealKitA().offer);
+    expect(t.components.map((x) => x.detail)).toEqual(['in today’s charge · in the minimum', '2 times · in the minimum']);
+  });
+});
+
 describe('meal kit A (F12/F31)', () => {
   it('true total 999 + 2×2999 = $69.97 and definite conflicts in plain words', () => {
     const c = mealKitA();

@@ -1,0 +1,65 @@
+/* Square Deal web preview layout. Plain CSS (style-src 'self'); the store and @sd/ui keep their own styles. */
+.pv-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.5rem 1rem;
+  background: #e8eefc;
+  border-bottom: 2px solid #1d4ed8;
+  color: #1b1f24;
+}
+.pv-top p { margin: 0; }
+.pv-skip {
+  padding: 0.35rem 0.7rem;
+  border: 1px solid #1d4ed8;
+  border-radius: 0.25rem;
+  background: #ffffff;
+  color: #1d4ed8;
+}
+
+.pv-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+/* The store column: its own two-column layout follows the column width, not the viewport. */
+.pv-store { container: pvstore / inline-size; min-width: 0; }
+.pv-store .layout { grid-template-columns: minmax(0, 1fr); }
+.pv-store .controls { position: static; }
+@container pvstore (min-width: 58rem) {
+  .pv-store .layout { grid-template-columns: minmax(0, 1fr) 22rem; align-items: start; }
+}
+
+.pv-panel {
+  border-top: 3px solid #1d4ed8;
+  padding: 1rem;
+  min-width: 0;
+}
+.pv-panel:focus { outline: none; }
+.pv-panel:focus-visible { outline: 3px solid var(--sd-focus); outline-offset: -3px; }
+.pv-panel__title { font-size: 1.15rem; margin: 0 0 0.5rem; }
+.pv-banner {
+  margin: 0 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 2px solid var(--sd-accent);
+  border-radius: var(--sd-radius);
+  background: var(--sd-surface);
+  font-weight: 600;
+}
+.pv-about { margin: 0 0 0.75rem; }
+.pv-foot { margin-top: 0.75rem; }
+/* The store's global input/select rules would otherwise restyle the panel's form fields. */
+.pv-panel input[type="text"], .pv-panel input[type="datetime-local"], .pv-panel select, .pv-panel textarea {
+  width: auto;
+  max-width: 100%;
+}
+
+@media (min-width: 1100px) {
+  .pv-layout { grid-template-columns: minmax(0, 1fr) minmax(22rem, 30rem); }
+  .pv-panel { border-top: 0; border-left: 3px solid #1d4ed8; min-height: 100vh; }
+  .pv-skip { display: none; }
+}

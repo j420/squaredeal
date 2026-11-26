@@ -1,0 +1,10 @@
+body { font: 16px/1.4 system-ui, sans-serif; color: #111; background: #fff; margin: 16px; width: 40rem; }
+.row { display: flex; justify-content: space-between; gap: 1rem; margin: 0.25rem 0; }
+.grid-row { display: grid; grid-template-columns: 1fr auto; margin: 0.25rem 0; }
+.col { flex-direction: column; }
+.wrap { flex-wrap: wrap; width: 7rem; }
+.faint { color: #fdfdfd; }
+.rows { margin: 0; }
+.rows dd { margin: 0; }
+.plan-card { border: 1px solid #ccc; margin: 0.5rem 0; padding: 0.5rem; }
+label.row { display: flex; }
