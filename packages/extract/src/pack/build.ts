@@ -31,11 +31,28 @@ export async function packDigest(pack: Omit<PolicyPack, 'digest'> | PolicyPack):
   return jcsDigest(rest);
 }
 
+/** Drop keys whose value is `undefined` (JSON has no undefined; JCS refuses it). */
+function dropUndefined<T>(v: T): T {
+  if (Array.isArray(v)) return v.map(dropUndefined) as T;
+  if (v === null || typeof v !== 'object') return v;
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) if (x !== undefined) out[k] = dropUndefined(x);
+  return out as T;
+}
+
 export async function buildPack(input: BuildPackInput): Promise<BuildResult> {
+  try {
+    return await buildPackUnsafe(input);
+  } catch {
+    return { ok: false, issues: ['non_canonical_value'] };
+  }
+}
+
+async function buildPackUnsafe(input: BuildPackInput): Promise<BuildResult> {
   const sourceDocs = [];
   for (const d of input.docs) sourceDocs.push({ docId: d.id, title: d.title, textDigest: `sha256:${await sha256Hex(d.text)}`, text: d.text, rightsNote: d.rightsNote });
   const assumptions = (input.ambiguities ?? []).slice(0, 10).map((a) => `Cloud flagged ${a.key} as ambiguous at characters ${a.ref.start ?? 0}-${a.ref.end ?? 0} of ${a.ref.evidenceId}.`);
-  const body = {
+  const body = dropUndefined({
     schemaVersion: 1 as const,
     packId: input.packId,
     version: input.version,
@@ -47,7 +64,7 @@ export async function buildPack(input: BuildPackInput): Promise<BuildResult> {
     unsupported: [...(input.unsupported ?? [])],
     createdWith: { provider: 'firebase-ai-logic' as const, ...input.createdWith },
     reviewState: 'candidate' as const,
-  };
+  });
   const pack = { ...body, digest: await packDigest(body) };
   const parsed = PolicyPackSchema.safeParse(pack);
   if (!parsed.success) return { ok: false, issues: parsed.error.issues.slice(0, 10).map((i) => `schema:${i.path.join('.')}:${i.message}`) };
