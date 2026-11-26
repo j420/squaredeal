@@ -18,6 +18,8 @@ test.afterAll(async () => { await srv.close(); });
 
 const DECISION_STATES = ['SUPPORTED_IN_MODEL', 'VIOLATION_FOUND', 'NO_SUPPORTED_PLAN', 'UNRESOLVED', 'UNAVAILABLE'];
 const ANSWER_KEY = /oracle|answer[ _-]?key|expected[ _-]?(outcome|result|state|decision|answer|verdict)|expected\s*[:=]/i;
+/** Descriptive variant keys that would tell a reader what each page is meant to exercise (review item 4). */
+const VARIANT_LABELS = /ambiguous|priceShown|processingBounded|addOnPreselected|preselected|faqOtherPlan|hiddenInstruction|hiddenText|(access|effective)\s*:\s*["'](immediate|completion|request|through)["']/i;
 
 function isLocal(u: string): boolean {
   const url = new URL(u);
@@ -107,6 +109,7 @@ test('built store bundle: no answer-key markers, no decision states, no firebase
   for (const f of files) {
     for (const s of DECISION_STATES) expect(f.text.includes(s), `${s} in ${f.name}`).toBe(false);
     expect(f.text, f.name).not.toMatch(ANSWER_KEY);
+    expect(f.text, f.name).not.toMatch(VARIANT_LABELS);
     expect(f.text, f.name).not.toMatch(/firebase|firestore|googleapis|gstatic|recaptcha|appcheck/i);
     expect(f.text, f.name).not.toMatch(/fonts\.googleapis|cdn\.|unpkg|jsdelivr|analytics|gtag/i);
   }
@@ -129,6 +132,7 @@ test('first-party store source never contains "expected", "oracle" or decision-s
   for (const n of readdirSync(dir)) {
     const text = readFileSync(join(dir, n), 'utf8');
     expect(text, n).not.toMatch(/expected|oracle/i);
+    expect(text, n).not.toMatch(VARIANT_LABELS);
     for (const s of DECISION_STATES) expect(text.includes(s), `${s} in ${n}`).toBe(false);
   }
 });

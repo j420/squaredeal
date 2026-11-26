@@ -6,7 +6,8 @@
  */
 export const DAY_MS = 86_400_000;
 export const HOUR_MS = 3_600_000;
-export const DEFAULT_CLOCK_MS = Date.UTC(2026, 11, 1, 0, 0); // 2026-12-01T00:00Z
+/** Used only if the browser's own clock is outside the supported range. */
+export const FALLBACK_CLOCK_MS = Date.UTC(2026, 11, 1, 0, 0); // 2026-12-01T00:00Z
 export const MIN_YEAR = 2000;
 export const MAX_YEAR = 2099;
 
@@ -18,6 +19,15 @@ export function inRange(ms: number): boolean {
   if (!Number.isFinite(ms) || ms % 60_000 !== 0) return false;
   const y = new Date(ms).getUTCFullYear();
   return y >= MIN_YEAR && y <= MAX_YEAR;
+}
+
+/**
+ * The demo clock's default: the viewer's current time, rounded down to the whole minute (UTC).
+ * Pages therefore never go stale; judges can still move the clock for lifecycle demos.
+ */
+export function currentClockMs(nowMs: number = Date.now()): number {
+  const floored = Math.floor(nowMs / 60_000) * 60_000;
+  return inRange(floored) ? floored : FALLBACK_CLOCK_MS;
 }
 
 /** Parses "YYYY-MM-DDTHH:MMZ" (URL form) or "YYYY-MM-DDTHH:MM" (input form, read as UTC). Strict: no rollover. */
