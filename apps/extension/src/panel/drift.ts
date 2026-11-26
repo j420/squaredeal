@@ -59,6 +59,7 @@ const REASON_COPY: Readonly<Record<string, string>> = {
   no_price_in_effect_after_saved_charges: 'the saved terms have no price in effect at that time',
   page_currency_not_usd: 'the page shows prices in another currency',
   unattributed_amount: 'the page states an amount that Square Deal can\u2019t tie to this plan alone (no plan named, or another plan named in the same sentence)',
+  mention_period_unclear: 'the page states the renewal amount without saying how often it is charged (or with more than one period)',
   unparsed_amount: 'the page states an amount Square Deal can\u2019t read exactly (for example with a decimal comma)',
 };
 
@@ -107,7 +108,11 @@ export function savedRenewalAt(r: ReceiptRecord): Instant | null {
  * names another plan (or several) — never skipped, always unresolved (re-review R2).
  */
 export type AmountMention =
-  | { amount: Money; quote: string; attribution: 'this_plan' | 'unattributed' | 'other_plan' }
+  | {
+    amount: Money; quote: string; attribution: 'this_plan' | 'unattributed' | 'other_plan';
+    /** Billing period the clause states for its amounts (re-review B2): one unit, 'mixed', or null (none stated). */
+    period: 'week' | 'month' | 'year' | 'mixed' | null;
+  }
   | { foreign: string; quote: string }
   | { unparsed: string; quote: string };
 
@@ -118,6 +123,23 @@ const AMOUNT_SUFFIX = new RegExp(String.raw`(?<![\d.,$])` + NUM + String.raw`\s?
 /** Any number with a decimal part, or a decimal comma ("149,88"). */
 const DECIMALISH = /\d+[.,]\d+/;
 const MONEY_CUE = /\$|\busd\b|\bdollars?\b|\bprice\b|\bcharge[sd]?\b|\bcost\b|\bfee\b|\bpa(?:y|id)\b|\brenew/i;
+/** Period cues in a clause (B2). */
+const PERIOD_CUES: readonly ['week' | 'month' | 'year', RegExp][] = [
+  ['week', /\b(?:per|every|each|a|an|one)\s+week\b|\/\s?(?:wk|week)\b|\bweekly\b/i],
+  ['month', /\b(?:per|every|each|a|an|one)\s+month\b|\/\s?(?:mo|mon|month)\b|\bmonthly\b/i],
+  ['year', /\b(?:per|every|each|a|an|one)\s+year\b|\/\s?(?:yr|year)\b|\b(?:yearly|annually|annual|per annum)\b/i],
+];
+const OTHER_CADENCE = /\b(?:daily|bi-?weekly|fortnightly|quarterly|every\s+\d+\s+(?:days?|weeks?|months?|years?)|(?:per|every|each)\s+(?:day|quarter))\b/i;
+function clausePeriod(clause: string): 'week' | 'month' | 'year' | 'mixed' | null {
+  const found = PERIOD_CUES.filter(([, re]) => re.test(clause)).map(([u]) => u);
+  if (OTHER_CADENCE.test(clause)) return 'mixed';
+  if (found.length > 1) return 'mixed';
+  return found[0] ?? null;
+}
+/** Amounts written as words or bare integers next to a money word (B3): never read, never ignored. */
+const NUMBER_WORD = '(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)';
+const WORD_AMOUNT = new RegExp(`\\b${NUMBER_WORD}(?:[\\s-]+(?:and[\\s-]+)?${NUMBER_WORD})*[\\s-]+(?:dollars?|cents?|bucks|usd)\\b`, 'i');
+const INT_AMOUNT = /\b\d+\s*(?:dollars?|cents?|bucks|usd)\b|\b(?:charged|charge|charges|pay|pays|paid|costs?|price|fee|renews? at|billed)\s+(?:of\s+|at\s+|is\s+)?\d+\b(?![.,]\d)(?!\s*(?:hours?|days?|weeks?|months?|years?|%))/i;
 const escRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
@@ -150,16 +172,19 @@ export function amountMentions(capture: CaptureResult, offer: Offer, optionId: s
       const attribution: 'this_plan' | 'unattributed' | 'other_plan' = s.controlId !== undefined ? 'this_plan'
         : others ? 'other_plan' : named.has(optionId) || offer.options.length === 1 ? 'this_plan' : 'unattributed';
       let rest = clause;
+      // Plan names ("Plus monthly", "Annual") are not billing-period cues.
+      const period = clausePeriod(labels.reduce((c, l) => c.replace(new RegExp(l.re.source, 'giu'), ' '), clause));
       for (const re of [AMOUNT_PREFIX, AMOUNT_SUFFIX]) {
         for (const m of clause.matchAll(re)) {
           const minor = BigInt((m[1] ?? '0').replace(/,/g, '')) * 100n + BigInt(m[2] ?? '0');
-          out.push({ amount: money('USD', minor), quote, attribution });
+          out.push({ amount: money('USD', minor), quote, attribution, period });
           rest = rest.replace(m[0], ' ');
         }
       }
-      // Anything number-like left near a money word could be an amount Square Deal can't read exactly.
-      const left = DECIMALISH.exec(rest) ?? /\d+,\d{2}(?!\d)/.exec(rest);
-      if (left && MONEY_CUE.test(clause)) out.push({ unparsed: left[0], quote });
+      // Anything number-like left near a money word could be an amount Square Deal can't read exactly:
+      // decimals, a decimal comma, integers next to "dollars"/"charged"…, or amounts in words (B3).
+      const left = DECIMALISH.exec(rest) ?? /\d+,\d{2}(?!\d)/.exec(rest) ?? INT_AMOUNT.exec(rest) ?? WORD_AMOUNT.exec(rest);
+      if (left && (MONEY_CUE.test(clause) || /dollars?|cents?|bucks/i.test(left[0]))) out.push({ unparsed: left[0], quote });
     }
   }
   return out;
@@ -173,6 +198,13 @@ function savedAmounts(r: ReceiptRecord): Set<string> {
   if (det(r.terms.fixedCharges)) out.add(r.terms.fixedCharges.value.amount.minor);
   if (det(r.terms.recurring)) out.add(r.terms.recurring.value.amount.minor);
   return out;
+}
+
+function periodUnit(d: Duration): 'week' | 'month' | 'year' | null {
+  if (d.unit === 'calendar_year' && d.n === 1) return 'year';
+  if (d.unit === 'calendar_month' && d.n === 1) return 'month';
+  if (d.unit === 'calendar_day' && d.n === 7) return 'week';
+  return null;
 }
 
 const priceWords = (m: Money, period: Duration | null): string => `${fmtMoney(m)}${period ? ` ${fmtPeriod(period)}` : ''}`;
@@ -206,6 +238,15 @@ export function driftView(input: DriftInput): DriftView {
   const known = savedAmounts(r);
   const mentions = input.capture ? amountMentions(input.capture, input.offer, option.id) : [];
   const claimMinors = new Set(prices.map((p) => p.amount.minor));
+  // B2: a mention of the saved renewal amount must state the saved billing period. A different period
+  // is a change; no period or several periods (where the saved terms have one) is unresolved.
+  const savedRec = r.terms.recurring.kind === 'observed' || r.terms.recurring.kind === 'derived' ? r.terms.recurring.value : null;
+  const savedUnit = savedRec ? periodUnit(savedRec.period) : null;
+  const renewalMinors = new Set([...(savedRec ? [savedRec.amount.minor] : [])]);
+  const periodChanged = mentions.filter((m): m is Extract<AmountMention, { amount: Money }> => 'amount' in m && m.attribution !== 'other_plan'
+    && renewalMinors.has(m.amount.minor) && savedUnit !== null && m.period !== null && m.period !== 'mixed' && m.period !== savedUnit);
+  const periodOpen = mentions.filter((m): m is Extract<AmountMention, { amount: Money }> => 'amount' in m && m.attribution !== 'other_plan'
+    && renewalMinors.has(m.amount.minor) && savedUnit !== null && (m.period === null || m.period === 'mixed'));
   const mentionChanged = mentions.filter((m): m is Extract<AmountMention, { amount: Money }> => 'amount' in m && m.attribution === 'this_plan' && !known.has(m.amount.minor) && !claimMinors.has(m.amount.minor));
   const mentionOpen = mentions.filter((m) => !('amount' in m) || m.attribution === 'other_plan'
     || (m.attribution === 'unattributed' && !known.has(m.amount.minor) && !claimMinors.has(m.amount.minor)));
@@ -227,6 +268,14 @@ export function driftView(input: DriftInput): DriftView {
   const changed = checks.filter((c) => c.d.verdict === 'price_change_detected');
   const mentionNow = (ms: typeof mentionChanged): DriftView['now'] => ms.map((m) => ({ words: fmtMoney(m.amount), quote: m.quote }))
     .filter((x, i, a) => a.findIndex((y) => y.words === x.words && y.quote === x.quote) === i);
+  if (changed.length === 0 && mentionChanged.length === 0 && periodChanged.length > 0) {
+    return {
+      ...base, verdict: 'price_change_detected', saved,
+      now: periodChanged.map((m) => ({ words: `${fmtMoney(m.amount)} every ${m.period ?? '?'}`, quote: m.quote })).filter((x, i, a) => a.findIndex((y) => y.quote === x.quote) === i),
+      headline: 'Change detected: the page now shows a different billing period for this plan than the terms you saved.',
+      details: [...several, 'This compares page text only. It is not a charge, and not a statement by the merchant about your account.'],
+    };
+  }
   if (changed.length > 0 || mentionChanged.length > 0) {
     return {
       ...base, verdict: 'price_change_detected', saved, now: [...nowOf(changed), ...mentionNow(mentionChanged)],
@@ -235,13 +284,14 @@ export function driftView(input: DriftInput): DriftView {
     };
   }
   const open = checks.filter((c) => c.d.verdict === 'unresolved');
-  if (open.length > 0 || mentionOpen.length > 0) {
+  if (open.length > 0 || mentionOpen.length > 0 || periodOpen.length > 0) {
     const reasons = [...open.flatMap((c) => c.d.reasons),
+      ...(periodOpen.length ? ['mention_period_unclear'] : []),
       ...(mentionOpen.some((m) => 'foreign' in m) ? ['page_currency_not_usd'] : []),
       ...(mentionOpen.some((m) => 'unparsed' in m) ? ['unparsed_amount'] : []),
       ...(mentionOpen.some((m) => 'amount' in m) ? ['unattributed_amount'] : [])];
     const words = (m: AmountMention): string => ('foreign' in m ? m.foreign : 'unparsed' in m ? m.unparsed : fmtMoney(m.amount));
-    const v = unresolved(reasons.filter((x, i, a) => a.indexOf(x) === i), saved, [...nowOf(checks), ...mentionOpen.map((m) => ({ words: words(m), quote: m.quote }))]);
+    const v = unresolved(reasons.filter((x, i, a) => a.indexOf(x) === i), saved, [...nowOf(checks), ...[...mentionOpen, ...periodOpen].map((m) => ({ words: words(m), quote: m.quote }))]);
     return { ...v, details: [...several, ...v.details] };
   }
   if (checks.every((c) => c.d.verdict === 'disclosed_scheduled_change')) {

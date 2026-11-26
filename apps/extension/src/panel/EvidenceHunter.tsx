@@ -67,6 +67,7 @@ export function EvidenceHunter({ result, onUse, onConfirm, onCancel }: { result:
   const target = huntTarget(result.verify, result.plan);
   const places = observedPlaces(result.hunt.checkout);
   const h = result.hunt;
+  const planName = `\u201c${result.offer.options.find((o) => o.id === result.offer.selectedOptionId)?.label ?? 'selected'}\u201d`;
   return (
     <section className="sd-card sd-hunt" aria-labelledby={`${id}-t`}>
       <h2 className="sd-card__title" id={`${id}-t`}>Find it in the merchant&rsquo;s terms</h2>
@@ -87,8 +88,9 @@ export function EvidenceHunter({ result, onUse, onConfirm, onCancel }: { result:
       <p className="sd-muted">Square Deal reads only the selected text, on this device, and shows it to you before using it. It never opens links or visits pages for you. Text about another plan, region, date or version is not used, and text that disagrees with the checkout or your notes is shown as a conflict.</p>
       {h.pending ? (
         <div className="sd-hunt__confirm" role="group" aria-label="Use this text?">
-          <p><strong>Use this text?</strong> <q>{h.pending.selection.text}</q></p>
+          <p><strong>Use this text for the {planName} plan?</strong> <q>{h.pending.selection.text}</q></p>
           <p className="sd-muted">The page you are on can change what is selected. Check this is the sentence you chose.</p>
+          <p className="sd-muted">Before using it, Square Deal checks the text just before and after it, the headings above it and any selected tabs for another plan, place, date or version, and refuses it if anything there is unclear. It can&rsquo;t read pictures or styling. Use it only if you can see on the page that this text is about the {planName} plan by name.</p>
           {result.extraction.source === 'on_device' ? <p className="sd-muted">Using it re-runs Square Deal&rsquo;s fixed rules only; the on-device AI reading will not be repeated.</p> : null}
           <button type="button" className="sd-button" disabled={h.busy} onClick={onConfirm}>Use this text</button>
           <button type="button" className="sd-button sd-button--secondary" disabled={h.busy} onClick={onCancel}>Cancel</button>

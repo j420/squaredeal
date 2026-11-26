@@ -137,4 +137,27 @@ describe('driftView (F16/F34 narrow)', () => {
     expect(v.verdict).not.toBe('disclosed_scheduled_change');
     expect(v.verdict).not.toBe('unchanged');
   });
+  // Re-review round 3: B2 billing period of a mention; B3 amounts in words / bare integers.
+  const B: [string, string, string][] = [
+    ['P1 renewal amount now "every year" → "every month"', 'Your Plus monthly plan renews: you will be charged $14.99 every week after the intro.', 'price_change_detected'],
+    ['P2 renewal amount with no period', 'Your Plus monthly plan renews: you will be charged $14.99 after the intro.', 'unresolved'],
+    ['P3 renewal amount with two periods', 'Your Plus monthly plan renews at $14.99 per month (billed yearly).', 'unresolved'],
+    ['W1 amount in words', 'Your Plus monthly plan renews: you will be charged fourteen dollars and ninety-nine cents every month.', 'unresolved'],
+    ['W2 integer "17 dollars"', 'Your Plus monthly plan renews: you will be charged 17 dollars every month.', 'unresolved'],
+    ['W3 "charged 17"', 'Your Plus monthly plan renews and you will be charged 17 every month.', 'unresolved'],
+  ];
+  it.each(B)('%s → %s (never consistent)', (_n, text, verdict) => {
+    const v = driftView(input({ capture: cap([{ text }]) }));
+    expect(v.verdict).toBe(verdict);
+  });
+  it('B2: the period-change headline names the period, both quotes are kept', () => {
+    const v = driftView(input({ capture: cap([{ text: 'Your Plus monthly plan renews: you will be charged $14.99 every week after the intro.' }]) }));
+    expect(v.headline).toBe('Change detected: the page now shows a different billing period for this plan than the terms you saved.');
+    expect(v.now[0]).toMatchObject({ words: '$14.99 every week' });
+    expect(v.saved?.quote).toBe('$9.99/month for your first 3 months, then $14.99/month');
+  });
+  it('controls: the saved renewal amount with the saved period stays consistent; durations are not amounts', () => {
+    expect(driftView(input({ capture: cap([{ text: 'Your Plus monthly plan renews at $14.99 per month. Requests are processed within 72 hours.' }]) })).verdict).toBe('disclosed_scheduled_change');
+  });
 });
+

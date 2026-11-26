@@ -118,6 +118,8 @@ export type ScopeFinding =
   | { kind: 'version_marker'; phrase: string }
   | { kind: 'unrecognised'; words: string[] }
   | { kind: 'context_cut' }
+  | { kind: 'cadence'; phrase: string; checkout: string | null }
+  | { kind: 'unreadable_media' }
   | { kind: 'language' };
 
 export type SelectionJudgement = {
@@ -144,19 +146,20 @@ before after during until till while when whenever where which who what how any 
 still yet again once there here you your yours we our ours us they their them i me my one other another same own more most less least very too
 much many few s t don doesn isn aren won can't don't doesn't isn't let lets`.split(/\s+/));
 /** Term vocabulary of cancellation / renewal / access / processing / charge clauses and help-page headings. */
-const TERM_WORDS = new Set(`cancel cancels cancelled canceled cancelling canceling cancellation cancellations request requests requested requesting
-receive receives received receipt submit submits submitted submitting send sends sent make makes made take takes taking took taken effect effects
-effective effectively time times timing immediately immediate instantly instant right away process processes processed processing complete completes
+const TERM_WORDS = new Set(`cancel cancels cancelled canceled cancelling canceling cancellation cancellations request requests requested requesting receive receives
+received receipt submit submits submitted submitting send sends sent make makes made take takes taking took taken effect effects effective
+effectively time times timing immediately immediate instantly instant right away process processes processed processing complete completes
 completed completion completing finish finishes finished end ends ended ending period periods billing bill billed bills cycle cycles current
-currently paid pay pays paying payment payments charge charges charged charging fee fees cost costs price prices refund refunds refunded refundable
-non prorated pro rata unused remaining remainder access accessible keep keeps kept continue continues continued continuing stop stops stopped lose
-loses lost renew renews renewed renewal renewals renewing automatic automatically auto recurring recur recurs subscription subscriptions membership
-memberships plan plans trial trials free day days hour hours week weeks month months year years minute minutes working calendar daily weekly
-yearly business help centre center faq faqs frequently asked question questions answer answers terms term conditions condition policy policies
-note notes page pages site online settings manage cancelation date dates deadline deadlines notice notify notified written writing confirm confirms
-confirmation confirmed confirming start starts started begin begins beginning following followed next first then later earlier soon possible
-reasonable least up long short utc gmt zone zones apply applies applied rules rule information details detail service services yes ok via
-email link button order orders purchase purchases purchased buy bought checkout total totals amount amounts due today tomorrow`.split(/\s+/));
+currently pay pays paying payment payments charge charges charged charging fee fees cost costs price prices refund refunds refunded
+refundable non prorated pro rata unused remaining remainder access accessible keep keeps kept continue continues continued continuing stop
+stops stopped lose loses lost renew renews renewed renewal renewals renewing automatic automatically auto recurring recur recurs
+subscription subscriptions membership memberships plan plans trial trials day days hour hours week weeks month months year years minute
+minutes working calendar business help centre center faq faqs frequently asked question questions answer answers terms term conditions
+condition policy policies note notes page pages site online settings manage cancelation date dates deadline deadlines notice notify notified
+written writing confirm confirms confirmation confirmed confirming start starts started begin begins beginning following followed next first
+then later earlier soon possible reasonable least up long short utc gmt zone zones apply applies applied rules rule information details
+detail service services yes ok via email link button order orders purchase purchases purchased buy bought checkout total totals amount
+amounts due today tomorrow`.split(/\s+/));
 /** Audience / group nouns: text addressed to a group is limited to it (re-review R1). */
 const AUDIENCE = /\b(?:members?|subscribers?|customers?|clients?|users?|students?|famil(?:y|ies)|residents?|citizens?|accounts?|teams?|business(?:es)?|enterprises?|companies|company|organi[sz]ations?|employees?|staff|seniors?|veterans?|teachers?|educators?|nonprofits?|charities|charity|partners?|resellers?|affiliates?|individuals?|households?|kids?|children|adults?|minors?|guests?|groups?|couples?|premium|plus|basic|standard|gold|silver|platinum|vip|family|student)\b/i;
 /** "plan/tier/version for|in|at X" qualifiers. */
@@ -165,6 +168,33 @@ const QUALIFIER = /\b(?:plans?|tiers?|versions?|memberships?|subscriptions?|edit
 const VERSION_MARK = new RegExp(`\\bv\\d|\\bversion\\b|\\b(?:last|previous|prior|next|this) (?:year|quarter|season)\\b|\\bq[1-4]\\b|['’]\\d{2}\\b|\\b(?:january|february|march|april|june|july|august|september|october|november|december|jan|feb|apr|jun|jul|aug|sept?|oct|nov|dec)\\b|\\bm[aä]rz\\b|\\bstand\\s*:|\\bas (?:of|at)\\b|\\b\\d{4}-\\d{2}-\\d{2}\\b`, 'i');
 /** Region abbreviations, any case or spacing ("U. S.", "uk"). */
 const REGION_ABBR_ANY = /(?:^|[^a-z])(?:u\s*\.\s*s\s*\.?(?:\s*a\b)?|u\s*\.\s*k\b|u\s+s\b|uk|gb|usa|eu|eea|uae|nz|emea|apac|latam|nyc|benelux|nordics?|dach)(?![a-z])/i;
+
+/**
+ * Billing cadence (re-review B1(d)): "each/every/per/a month", "monthly", "/yr" … name a billing
+ * period. Allowed only when it is the checkout's own billing period; any other cadence (or one the
+ * checkout has no period for) means the text may be about another plan.
+ */
+const CADENCE = /\b(?:(?:each|every|per|a|an|one)\s+(day|week|month|year)|(daily|weekly|bi-?weekly|fortnightly|monthly|quarterly|yearly|annual(?:ly)?|per annum))\b|\/\s?(mo|month|yr|year|wk|week)\b/gi;
+function cadenceUnit(m: RegExpMatchArray): string {
+  const w = (m[1] ?? m[2] ?? m[3] ?? '').toLowerCase();
+  if (/^(day|daily)$/.test(w)) return 'day';
+  if (/^(week|weekly|wk)$/.test(w)) return 'week';
+  if (/^(month|monthly|mo)$/.test(w)) return 'month';
+  if (/^(year|yearly|annual|annually|per annum|yr)$/.test(w)) return 'year';
+  return 'other'; // bi-weekly, fortnightly, quarterly
+}
+/** The checkout's own billing period for the selected option, as a cadence unit (null = none evidenced). */
+function checkoutCadence(offer: Offer): string | null {
+  const o = offer.options.find((x) => x.id === offer.selectedOptionId);
+  const r = o?.recurring;
+  if (!r || (r.kind !== 'observed' && r.kind !== 'derived')) return null;
+  const p = r.value.period;
+  if (p.unit === 'calendar_year' && p.n === 1) return 'year';
+  if (p.unit === 'calendar_month' && p.n === 1) return 'month';
+  if (p.unit === 'calendar_day' && p.n === 7) return 'week';
+  if (p.unit === 'calendar_day' && p.n === 1) return 'day';
+  return null;
+}
 
 /** Words left after removing labels, function words, term vocabulary and numbers/amounts. */
 function unrecognisedWords(work: string): string[] {
@@ -250,7 +280,7 @@ function namedPlans(text: string, offer: Offer): { names: Map<string, string>; s
 export function judgeSelection(sel: SelectionResult, offer: Offer): SelectionJudgement {
   if (!sel.selection) throw new RangeError('no selected text');
   // Parts are joined as separate sentences so a word of one part never attaches to a plan word of the next.
-  const context = [...sel.selection.outline, sel.selection.heading ?? '', sel.selection.context ?? '', sel.selection.text].join('.\n');
+  const context = [...sel.selection.outline, sel.selection.heading ?? '', sel.selection.context ?? '', sel.selection.text, sel.selection.after ?? ''].join('.\n');
   const findings: ScopeFinding[] = [];
   const selected = offer.options.find((o) => o.id === offer.selectedOptionId);
   const checkoutPlan = normalizeText(selected?.label ?? 'the selected plan');
@@ -281,9 +311,19 @@ export function judgeSelection(sel: SelectionResult, offer: Offer): SelectionJud
   const ver = VERSION_MARK.exec(folded);
   if (ver) findings.push({ kind: 'version_marker', phrase: short(ver[0]) });
   if (sel.selection.contextCut) findings.push({ kind: 'context_cut' });
+  if (sel.selection.unreadable) findings.push({ kind: 'unreadable_media' });
+  // Cadence words must match the checkout's own billing period (B1(d)).
+  const own = checkoutCadence(offer);
+  let cadenceFree = planWork;
+  for (const cm of planWork.matchAll(CADENCE)) {
+    const unit = cadenceUnit(cm);
+    if (own !== null && unit === own) { cadenceFree = cadenceFree.replace(cm[0], ' '); continue; }
+    findings.push({ kind: 'cadence', phrase: short(cm[0]), checkout: own });
+    break;
+  }
   // Allowlist: once the checkout's own label, function words, term vocabulary and numbers are removed,
   // nothing may remain that could name an audience, variant, place or version.
-  const rest = unrecognisedWords(planWork);
+  const rest = unrecognisedWords(cadenceFree);
   if (rest.length) findings.push({ kind: 'unrecognised', words: rest.slice(0, 5) });
   const dated = DATED.exec(folded);
   if (dated) findings.push({ kind: 'dated', phrase: short(dated[0]) });
@@ -319,7 +359,11 @@ export function findingText(f: ScopeFinding): string {
     case 'qualifier': return `It is limited to a variant (“${f.phrase}”), so it may not be the plan you are checking.`;
     case 'version_marker': return `It has a version or time marker (“${f.phrase}”), so it may not be the current terms.`;
     case 'unrecognised': return `It contains words Square Deal can’t rule out as limiting who or what it applies to (${f.words.map((w) => `“${w}”`).join(', ')}).`;
-    case 'context_cut': return 'The text before it on the page is too long to check for a plan or region it might be limited to.';
+    case 'context_cut': return 'The text around it on the page is too long to check for a plan or region it might be limited to.';
+    case 'cadence': return f.checkout
+      ? `It mentions a billing period (“${f.phrase}”) that is not the checkout’s (every ${f.checkout}), so it may be about another plan.`
+      : `It mentions a billing period (“${f.phrase}”), and the checkout has no billing period it can be matched to.`;
+    case 'unreadable_media': return 'The page shows styling or images next to it that Square Deal can’t read, so it can’t tell whether they limit the text to another plan.';
     case 'language': return 'It is in a different language from the checkout.';
   }
 }

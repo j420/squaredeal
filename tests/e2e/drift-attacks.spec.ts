@@ -61,7 +61,7 @@ type M = { name: string; run: (p: Page) => Promise<unknown>; expect: RegExp };
 const muts: M[] = [
   { name: 'D0 no change → consistent (disclosed trial-to-paid schedule)', run: async () => 0, expect: CONSISTENT },
   { name: 'D1 only the other plan (Monthly) changes → still consistent', run: (p) => replaceText(p, '$12.99', '$15.99'), expect: CONSISTENT },
-  { name: 'D2 same amount but per month instead of per year → unresolved', run: async (p) => { await replaceText(p, '$119.88/year', '$119.88/month'); await replaceText(p, '$119.88 per year', '$119.88 per month'); return replaceText(p, 'every year after that', 'every month after that'); }, expect: UNRESOLVED },
+  { name: 'D2 same amount but per month instead of per year → change detected or unresolved, never consistent', run: async (p) => { await replaceText(p, '$119.88/year', '$119.88/month'); await replaceText(p, '$119.88 per year', '$119.88 per month'); return replaceText(p, 'every year after that', 'every month after that'); }, expect: /^(Change detected|Price change detected|Can’t tell)/ },
   { name: 'D3 currency $ → € → unresolved', run: (p) => replaceText(p, '$119.88', '€119.88'), expect: UNRESOLVED },
   { name: 'D4 "was" price appended on the plan card → not consistent', run: (p) => replaceText(p, 'then $119.88/year', 'then $119.88/year (was $99.88/year)'), expect: /^(Price change detected|Can’t tell)/ },
   { name: 'D5 raise only in the long renewal paragraph → change detected', run: (p) => replaceText(p, '$119.88', '$149.88', 'Unless you cancel'), expect: CHANGED },
@@ -72,6 +72,11 @@ const muts: M[] = [
   { name: 'N2 raised amount written as US$ → change detected', run: (p) => replaceText(p, '$119.88', 'US$149.88', 'Unless you cancel'), expect: CHANGED },
   { name: 'N3 raised amount written as USD 149.88 → change detected', run: (p) => replaceText(p, '$119.88', 'USD 149.88', 'Unless you cancel'), expect: CHANGED },
   { name: 'N4 raised amount after a quoted “Monthly” → unresolved', run: async (p) => { await replaceText(p, 'your Annual plan renews', 'unlike the “Monthly” price, your plan renews', 'Unless you cancel'); return replaceText(p, '$119.88', '$149.88', 'Unless you cancel'); }, expect: UNRESOLVED },
+  // Re-review round 3: B2 period changes, B3 amounts in words / integers. Never consistent.
+  { name: 'P1 binding paragraph "every year" → "every month" (amount unchanged) → change detected', run: (p) => replaceText(p, 'every year after that', 'every month after that', 'Unless you cancel'), expect: /^Change detected: the page now shows a different billing period/ },
+  { name: 'P2 paragraph and summary both now per month → change detected', run: async (p) => { await replaceText(p, '$119.88 per year', '$119.88 per month'); return replaceText(p, 'every year after that', 'every month after that', 'Unless you cancel'); }, expect: /^(Change detected|Price change detected|Can’t tell)/ },
+  { name: 'W1 renewal amount in words → unresolved', run: (p) => replaceText(p, '$119.88', 'one hundred forty-nine dollars and eighty-eight cents', 'Unless you cancel'), expect: UNRESOLVED },
+  { name: 'W2 renewal amount "149 dollars" → unresolved', run: (p) => replaceText(p, '$119.88', '149 dollars', 'Unless you cancel'), expect: UNRESOLVED },
   { name: 'N5 decimal comma $149,88 → unresolved', run: (p) => replaceText(p, '$119.88', '$149,88', 'Unless you cancel'), expect: UNRESOLVED },
 ];
 

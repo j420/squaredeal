@@ -17,7 +17,7 @@
 import { MAX_SELECTION_CHARS, MAX_SELECTION_CONTEXT_CHARS, MAX_SELECTION_HEADING_CHARS, SelectionResultSchema, type SelectionRequest, type SelectionResult } from '@sd/domain';
 import { DEMO_CONTROLS_ATTR, snapshot, type SnapshotOptions } from './collect.js';
 import {
-  anyShadowRoot, attr, clientWidth, closest, hasChildren, rootNode, contains, docBody, docElement, docURL, firstLineRect, hasAttr, isContentEditable, isDisplayed, isRendered,
+  anyShadowRoot, attr, clientWidth, rectOf, closest, hasChildren, rootNode, contains, docBody, docElement, docURL, firstLineRect, hasAttr, isContentEditable, isDisplayed, isRendered,
   nodeType, parentElement, qsaDoc, scrollHeight, scrollOffsets, scrollWidth, style, tagName, textAssignedSlot, textData, textRect, treeWalker,
 } from './dom.js';
 import { VisibilityOracle } from './visibility.js';
@@ -48,6 +48,8 @@ const nodeCompare = Node.prototype.compareDocumentPosition;
 const innerText = getter<HTMLElement, string>(HTMLElement.prototype, 'innerText');
 const textContent = getter<Node, string | null>(Node.prototype, 'textContent');
 const docDesignMode = getter<Document, string>(Document.prototype, 'designMode');
+const nodeChildNodes = getter<Node, NodeListOf<ChildNode>>(Node.prototype, 'childNodes');
+const nodeLastChild = getter<Node, ChildNode | null>(Node.prototype, 'lastChild');
 
 const INVISIBLE_CHARS = /\p{Cf}/gu;
 const normalize = (s: string): string => s.normalize('NFC').replace(INVISIBLE_CHARS, '').replace(/\s+/g, ' ').trim();
@@ -56,7 +58,7 @@ const NOT_PAGE_TEXT = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'OPTGROU
 const NEVER_RENDERED = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE', 'META', 'LINK']);
 const INLINE_DISPLAY = /^(inline|inline-block|inline-flex|inline-grid|contents|ruby|ruby-text)$/;
 
-type Read = { status: 'ok'; text: string; heading: string | null; context: string | null; contextCut: boolean; outline: string[]; redactions: number } | { status: Exclude<SelectionResult['status'], 'ok' | 'context_only'> };
+type Read = { status: 'ok'; text: string; heading: string | null; context: string | null; contextCut: boolean; outline: string[]; after: string | null; unreadable: boolean; redactions: number } | { status: Exclude<SelectionResult['status'], 'ok' | 'context_only'> };
 
 function blockOf(el: Element): Element {
   for (let e: Element | null = el; e; e = parentElement(e)) if (!INLINE_DISPLAY.test(style(e).display)) return e;
@@ -118,16 +120,50 @@ const headingText = (h: Element | null): string | null => {
  * heading, at most MAX_SELECTION_CONTEXT_CHARS (redacted). A styled title that is not a heading
  * element ("<div class=title>Family plan</div>") is therefore still seen when judging scope.
  */
-function contextBefore(doc: Document, start: Node, stopAt: Element | null, excluded: (el: Element) => boolean, visible: Visible): { text: string | null; cut: boolean } {
-  const body = docBody(doc);
-  if (!body) return { text: null, cut: false };
-  const w = treeWalker(doc, body, (n: Node) => {
+/** Form fields: their VALUES are never read (button/summary/tab LABELS are read for scope). */
+const FORM_FIELDS = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'OPTGROUP', 'DATALIST']);
+const MEDIA_TAGS = new Set(['IMG', 'SVG', 'PICTURE', 'CANVAS', 'OBJECT', 'EMBED', 'VIDEO']);
+const gcsPseudo = globalThis.getComputedStyle.bind(globalThis);
+
+/** Text Square Deal cannot read next to the selection (re-review B1(c)): ::before/::after content, images, svg. */
+function unreadableAt(el: Element): boolean {
+  const tag = tagName(el).toUpperCase();
+  if ((MEDIA_TAGS.has(tag) || (attr(el, 'role') ?? '').toLowerCase() === 'img') && isRendered(el)) {
+    const r = rectOf(el);
+    if (r.width > 0 && r.height > 0) return true;
+  }
+  for (const pseudo of ['::before', '::after']) {
+    let c: string;
+    try { c = gcsPseudo(el, pseudo).content; } catch { c = ''; }
+    if (c && c !== 'none' && c !== 'normal' && !/^(?:""|'')$/.test(c.trim())) return true;
+  }
+  return false;
+}
+
+type Scan = { text: string | null; cut: boolean; unreadable: boolean };
+
+function scanFilter(excluded: (el: Element) => boolean, flag: () => void): (n: Node) => number {
+  return (n: Node) => {
     if (nodeType(n) === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
     const el = n as Element;
     const tag = tagName(el).toUpperCase();
-    if (NEVER_RENDERED.has(tag) || NOT_PAGE_TEXT.has(tag) || excluded(el) || (el instanceof HTMLElement && isContentEditable(el))) return NodeFilter.FILTER_REJECT;
+    if (NEVER_RENDERED.has(tag) || FORM_FIELDS.has(tag) || excluded(el) || (el instanceof HTMLElement && isContentEditable(el))) return NodeFilter.FILTER_REJECT;
+    if (!isDisplayed(el) && style(el).display !== 'contents') return NodeFilter.FILTER_REJECT;
+    if (unreadableAt(el)) flag();
     return NodeFilter.FILTER_SKIP;
-  });
+  };
+}
+
+/**
+ * The positively visible text just before the selection, back to (not including) the chosen
+ * heading, at most MAX_SELECTION_CONTEXT_CHARS (redacted). Button, summary and tab LABELS count
+ * (form values never do). A styled title that is not a heading element is therefore still seen.
+ */
+function contextBefore(doc: Document, start: Node, stopAt: Element | null, excluded: (el: Element) => boolean, visible: Visible): Scan {
+  const body = docBody(doc);
+  let unreadable = false;
+  if (!body) return { text: null, cut: false, unreadable };
+  const w = treeWalker(doc, body, scanFilter(excluded, () => { unreadable = true; }));
   const parts: string[] = [];
   let len = 0;
   let lastBlock: Element | null = null;
@@ -135,6 +171,7 @@ function contextBefore(doc: Document, start: Node, stopAt: Element | null, exclu
   w.currentNode = start;
   for (let n = w.previousNode(); n; n = w.previousNode()) {
     if (stopAt && contains(stopAt, n)) break;
+    if (nodeType(n) !== Node.TEXT_NODE) continue;
     if (len >= MAX_SELECTION_CONTEXT_CHARS) {
       // More visible text before the window: scope above it can't be cleared (re-review R1).
       if (normalize(textData(n as Text)) && visible(n as Text)) { cut = true; break; }
@@ -154,7 +191,68 @@ function contextBefore(doc: Document, start: Node, stopAt: Element | null, exclu
   const t = redact(joined).text;
   if (t.length > MAX_SELECTION_CONTEXT_CHARS) cut = true;
   const out = t.length > MAX_SELECTION_CONTEXT_CHARS ? t.slice(t.length - MAX_SELECTION_CONTEXT_CHARS).trim() : t.trim();
-  return { text: out || null, cut };
+  return { text: out || null, cut, unreadable };
+}
+
+const AFTER_WINDOW = 200;
+/**
+ * The positively visible text right after the selection (re-review B1(a)): the rest of the
+ * selection's block plus the next visible block, ≤AFTER_WINDOW characters (redacted). More text in
+ * those blocks than the window holds → cut.
+ */
+function contextAfter(doc: Document, end: Node, endOffset: number, excluded: (el: Element) => boolean, visible: Visible): Scan {
+  const body = docBody(doc);
+  let unreadable = false;
+  if (!body) return { text: null, cut: false, unreadable };
+  const parts: string[] = [];
+  let len = 0;
+  let cut = false;
+  const startEl = nodeType(end) === Node.TEXT_NODE ? parentElement(end) : end as Element;
+  const blocks: Element[] = startEl ? [blockOf(startEl)] : [];
+  if (nodeType(end) === Node.TEXT_NODE && visible(end as Text)) {
+    const rest = normalize(textData(end as Text).slice(endOffset));
+    if (rest) { parts.push(rest); len += rest.length; }
+  }
+  const w = treeWalker(doc, body, scanFilter(excluded, () => { unreadable = true; }));
+  // Continue after the last node INSIDE the selection: (element, offset) ends point between children.
+  let last: Node = end;
+  if (nodeType(end) !== Node.TEXT_NODE) {
+    const kids = nodeChildNodes(end);
+    const k = endOffset > 0 ? kids[endOffset - 1] : undefined;
+    if (k) { last = k; for (let c = nodeLastChild(last); c; c = nodeLastChild(last)) last = c; }
+  }
+  w.currentNode = last;
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    if (nodeType(n) !== Node.TEXT_NODE) continue;
+    const t = n as Text;
+    const piece = normalize(textData(t));
+    if (!piece || !visible(t)) continue;
+    const parent = parentElement(t);
+    const block = parent ? blockOf(parent) : null;
+    if (block && !blocks.includes(block)) {
+      if (blocks.length >= 2) break; // the rest of the block + the next block only
+      blocks.push(block);
+      parts.push('.');
+    }
+    if (len >= AFTER_WINDOW) { cut = true; break; }
+    parts.push(piece);
+    len += piece.length + 1;
+  }
+  const t = redact(normalize(parts.join(' ')).replace(/^\.\s*/, '').replace(/([.!?:;])\s+\.(?=\s|$)/g, '$1')).text.trim();
+  if (t.length > AFTER_WINDOW) cut = true;
+  const out = t.slice(0, AFTER_WINDOW + 100).trim();
+  return { text: out || null, cut, unreadable };
+}
+
+/** Labels of visible active tabs (role=tab, aria-selected=true): they scope the panel content below them. */
+function activeTabs(doc: Document, excluded: (el: Element) => boolean): string[] {
+  const out: string[] = [];
+  for (const t of qsaDoc(doc, '[role="tab"][aria-selected="true"]')) {
+    if (!isRendered(t) || excluded(t) || !(t instanceof HTMLElement)) continue;
+    const s = redact(normalize(innerText(t))).text.slice(0, MAX_SELECTION_HEADING_CHARS).trim();
+    if (s && out.length < 4) out.push(s);
+  }
+  return out;
 }
 
 function readRange(doc: Document, range: Range, excluded: (el: Element) => boolean): Read {
@@ -192,6 +290,7 @@ function readRange(doc: Document, range: Range, excluded: (el: Element) => boole
     if (el instanceof HTMLElement && isContentEditable(el)) return { status: 'not_page_text' };
   }
   let bad: Read['status'] | null = null;
+  let inside = false;
   const root = nodeType(common) === Node.TEXT_NODE ? (parentElement(common) ?? body) : common;
   const walker = treeWalker(doc, root, (n: Node) => {
     if (!rangeIntersects.call(range, n)) return NodeFilter.FILTER_REJECT;
@@ -204,6 +303,7 @@ function readRange(doc: Document, range: Range, excluded: (el: Element) => boole
     }
     const sr = anyShadowRoot(el);
     if (sr && hasChildren(sr)) { bad ??= 'embedded'; return NodeFilter.FILTER_REJECT; }
+    if (isDisplayed(el) && unreadableAt(el)) inside = true;
     if (!isDisplayed(el) && style(el).display !== 'contents') {
       // Not rendered: if it holds any text the selection would silently differ from what is seen.
       if (normalize(textContent(el) ?? '')) bad ??= 'not_visible';
@@ -242,7 +342,15 @@ function readRange(doc: Document, range: Range, excluded: (el: Element) => boole
   const hs = headingsBefore(doc, sc, excluded, visible);
   const h = hs[hs.length - 1] ?? null;
   const ctx = contextBefore(doc, sc, h, excluded, visible);
-  return { status: 'ok', text, heading: headingText(h), context: ctx.text, contextCut: ctx.cut, outline: outlineAbove(hs), redactions };
+  const aft = contextAfter(doc, ec, eo, excluded, visible);
+  // The selection's ancestor chain (its paragraph, a title wrapper …) may carry ::before/::after text.
+  let chain = false;
+  for (let e: Element | null = nodeType(common) === Node.ELEMENT_NODE ? common as Element : parentElement(common); e && e !== body; e = parentElement(e)) if (unreadableAt(e)) { chain = true; break; }
+  const outline = [...outlineAbove(hs), ...activeTabs(doc, excluded)].slice(0, 8);
+  return {
+    status: 'ok', text, heading: headingText(h), context: ctx.text, contextCut: ctx.cut || aft.cut, outline, after: aft.text,
+    unreadable: inside || chain || ctx.unreadable || aft.unreadable, redactions,
+  };
 }
 
 function instantNow(): string {
@@ -273,7 +381,7 @@ export function readSelection(doc: Document, req: SelectionRequest, opts: Snapsh
     out = read.status === 'ok'
       ? { ...base, status: 'ok', selection: {
           evidenceId: `ev_sel_${sha256Hex(`${snap.sanitizedUrl}\u0000${read.text}`).slice(0, 20)}`, text: read.text,
-          heading: read.heading, context: read.context, contextCut: read.contextCut, outline: read.outline, visibility: 'visible', redactions: read.redactions,
+          heading: read.heading, context: read.context, contextCut: read.contextCut, outline: read.outline, after: read.after, unreadable: read.unreadable, visibility: 'visible', redactions: read.redactions,
         } }
       : { ...base, status: read.status, selection: null };
   }

@@ -126,7 +126,7 @@ test('scenario C: a selected help-page clause answers the open cancellation ques
     document.title = 'Help · Fictional Fitness Plus (fictional)';
     const h = document.createElement('h1'); h.textContent = 'Help centre: cancelling';
     const p1 = document.createElement('p'); p1.id = 'answer'; p1.textContent = 'Cancellation takes effect at the time we receive your request.';
-    const p2 = document.createElement('p'); p2.textContent = 'You can cancel from your account page.';
+    const p2 = document.createElement('p'); p2.textContent = 'You can cancel at any time.';
     document.body.replaceChildren(h, p1, p2);
   });
   expect(await selectText(page, '#answer')).toBe('Cancellation takes effect at the time we receive your request.');

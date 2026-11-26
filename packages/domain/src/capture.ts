@@ -83,6 +83,7 @@ export type RevisionChanged = z.infer<typeof RevisionChangedSchema>;
 export const MAX_SELECTION_CHARS = MAX_SNIPPET_CHARS;
 export const MAX_SELECTION_HEADING_CHARS = 200;
 export const MAX_SELECTION_CONTEXT_CHARS = 400;
+export const MAX_SELECTION_AFTER_CHARS = 300;
 
 /**
  * Panel → content: read the user's CURRENT text selection in the top frame (`want: 'selection'`),
@@ -119,7 +120,11 @@ export const SelectedTextSchema = z.strictObject({
   /** True when the visible text before the selection was longer than the context window (scope cannot be cleared). */
   contextCut: z.boolean(),
   /** Visible section titles above the nearest heading (higher heading levels, nearest last; redacted), used only to judge scope. */
-  outline: z.array(z.string().min(1).max(MAX_SELECTION_HEADING_CHARS)).max(4),
+  outline: z.array(z.string().min(1).max(MAX_SELECTION_HEADING_CHARS)).max(8),
+  /** Visible text right after the selection (rest of its block + the next block, ≤300, redacted), used only to judge scope. */
+  after: z.string().min(1).max(MAX_SELECTION_AFTER_CHARS).nullable(),
+  /** True when pseudo-element text (::before/::after) or an image/svg is in or around the selection: unreadable scope. */
+  unreadable: z.boolean(),
   /** Only positively visible selections are ever returned. */
   visibility: z.literal('visible'),
   redactions: z.number().int().min(0),

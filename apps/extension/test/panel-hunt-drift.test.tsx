@@ -121,7 +121,8 @@ describe('Evidence Hunter card (F08)', { timeout: 30_000 }, () => {
     reads.push(selection('Cancellation takes effect at the time we receive your request.', { url: 'https://store.example.test/help/cancel' }));
     await click(button(hunt(el), 'Use selected text'));
     // Review #5: shown first; Cancel applies nothing.
-    await vi.waitFor(async () => { await flush(); expect(text(hunt(el))).toContain('Use this text?'); }, WAIT);
+    await vi.waitFor(async () => { await flush(); expect(text(hunt(el))).toContain('Use this text for the “Annual membership” plan?'); }, WAIT);
+    expect(text(hunt(el))).toContain('Use it only if you can see on the page that this text is about the “Annual membership” plan by name.');
     await click(button(hunt(el), 'Cancel'));
     await vi.waitFor(async () => { await flush(); expect(text(hunt(el))).toContain('Nothing was used.'); }, WAIT);
     reads.push(selection('Cancellation takes effect at the time we receive your request.', { url: 'https://store.example.test/help/cancel' }));

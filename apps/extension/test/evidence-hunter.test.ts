@@ -235,3 +235,48 @@ describe('re-review R1: scope is an allowlist (every reviewer bypass is refused,
   });
 });
 
+describe('re-review round 3, B1: text the judge must also read (cadence, after-context, media, tabs)', () => {
+  const A = 'Cancellation takes effect at the time we receive your request.';
+  const refused: [string, string, Parameters<typeof selection>[1]?][] = [
+    ['pay each month (Annual checkout)', `If you pay each month, ${A}`],
+    ['billed every month (Annual checkout)', `If you are billed every month, ${A}`],
+    ['pay weekly', `If you pay weekly, ${A}`],
+    ['during a free trial', `During a free trial, ${A}`],
+    ['Paid plans:', `Paid plans: ${A}`],
+    ['Month1y digit look-alike', `If you are on Month1y, ${A}`],
+    ['Annuai look-alike', `If you are on Annuai, ${A}`],
+    ['Free plan', `On the Free plan, ${A}`],
+    ['Trial plan', `Trial plan: ${A}`],
+    ['Business plan', `Business plan: ${A}`],
+    ['yearly plan (a plan named by its cadence)', `On the yearly plan, ${A}`],
+    ['Daily plan', `Daily plan: ${A}`],
+    ['Online plan', `Online plan: ${A}`],
+    ['Help plan', `Help plan: ${A}`],
+    ['Checkout plan', `Checkout plan: ${A}`],
+    ['Today plan', `Today plan: ${A}`],
+    ['Renewal plan', `Renewal plan: ${A}`],
+    ['Auto plan', `Auto plan: ${A}`],
+    ['heading "Weekly"', A, { heading: 'Weekly' }],
+    ['heading "Paid plans"', A, { heading: 'Paid plans' }],
+    ['heading "Free trial plan"', A, { heading: 'Free trial plan' }],
+    ['text after the selection names another plan', A, { after: 'This applies to Family plans only.' }],
+    ['next paragraph "(Family plan only.)"', A, { after: '(Family plan only.)' }],
+    ['active tab "Family plan" (outline)', A, { outline: ['Family plan'] }],
+    ['::before / image next to it', A, { unreadable: true }],
+  ];
+  it.each(refused)('refused: %s', async (_n, text, o) => {
+    const j = judgeSelection(selection(text, o ?? {}), await offerFor());
+    expect(j.applicability).not.toBe('applies');
+    expect(j.findings.length).toBeGreaterThan(0);
+  });
+  it('the unreadable-media reason is stated plainly', async () => {
+    const j = judgeSelection(selection(A, { unreadable: true }), await offerFor());
+    expect(j.findings.map(findingText)).toContain('The page shows styling or images next to it that Square Deal can’t read, so it can’t tell whether they limit the text to another plan.');
+  });
+  it('a cadence equal to the checkout\'s own billing period does not block; a neutral after-text does not block', async () => {
+    const offer = await offerFor();
+    const own = offer.options.find((o) => o.id === offer.selectedOptionId)?.recurring;
+    if (own?.kind === 'observed') expect(judgeSelection(selection(`If you are billed every year, ${A.toLowerCase()}`), offer).applicability).toBe('applies');
+    expect(judgeSelection(selection(A, { after: 'You can cancel at any time.' }), offer).applicability).toBe('applies');
+  });
+});

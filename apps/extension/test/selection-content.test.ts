@@ -38,6 +38,9 @@ beforeAll(async () => {
     let mode = 'off';
     Object.defineProperty(Document.prototype, 'designMode', { get: () => mode, set: (v: string) => { mode = v; }, configurable: true });
   }
+  // jsdom has no layout: give <img> a box so the media check can see it (other elements keep jsdom's zero rect).
+  const origRect = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function (this: Element): DOMRect { return this.tagName === 'IMG' ? rect() : origRect.call(this); };
   ({ readSelection } = await import('../src/content/selection.js') as { readSelection: Read });
 });
 
@@ -174,6 +177,22 @@ describe('readSelection (content script, F08)', () => {
     page(`<h1>Help centre</h1><p>${'Some long earlier text. '.repeat(30)}</p><p id="a">Cancellation takes effect at the time we receive your request.</p>`);
     select(document.getElementById('a'));
     expect(read().selection?.contextCut).toBe(true);
+  });
+  it('round 3 B1: the text after the selection (rest of the block + next block) is returned; active tab labels join the outline; an image nearby marks it unreadable', () => {
+    page('<h2>Help</h2><p><span id="a">Cancellation takes effect at the time we receive your request.</span> This applies to Family plans only.</p><p>(Family plan only.)</p><p>Far away.</p>');
+    select(document.getElementById('a'));
+    const r = read().selection;
+    expect(r?.after).toBe('This applies to Family plans only. (Family plan only.)');
+    page('<div role="tablist"><button role="tab" aria-selected="true">Family plan</button><button role="tab" aria-selected="false">Annual</button></div><p id="a">Cancellation takes effect at the time we receive your request.</p>');
+    select(document.getElementById('a'));
+    expect(read().selection?.outline).toContain('Family plan');
+    expect(read().selection?.context).toContain('Family plan'); // button labels are read as context (never form values)
+    page('<h2>Help</h2><img alt="Family plan" src="data:,"><p id="a">Cancellation takes effect at the time we receive your request.</p>');
+    select(document.getElementById('a'));
+    expect(read().selection?.unreadable).toBe(true);
+    page('<h2>Help</h2><p id="a">Cancellation takes effect at the time we receive your request.</p>');
+    select(document.getElementById('a'));
+    expect(read().selection).toMatchObject({ unreadable: false, after: null });
   });
 });
 
