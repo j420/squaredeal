@@ -1,9 +1,9 @@
 /** F03 Promise Tests: "cancel anytime" → three plans, each hold / fail / unknown from the pure engine. */
 import { describe, expect, it } from 'vitest';
-import { seconds } from '@sd/domain';
+import { calendarMonths, seconds } from '@sd/domain';
 import { EngineInputError, testPromise, type PromiseInput, type PromiseTest } from '../src/index.js';
 import {
-  A_NOW, B_NOW, B_RENEWAL, F10_NOW, caseAIntent, caseAOffer, caseBIntent, caseBOffer, f10Intent, f10Offer, na, obs, ref, unk, usd,
+  A_NOW, B_NOW, B_RENEWAL, F10_NOW, caseAIntent, caseAOffer, caseBIntent, caseBOffer, f10Intent, f10Offer, intent, na, obs, offer, option, ref, scope, unk, usd,
 } from './fixtures.js';
 
 const promise: PromiseInput = { kind: 'cancel_anytime', ref: ref('Cancel anytime', 'ev_terms') };
@@ -162,6 +162,31 @@ describe('F03 cancel-anytime promise tests', () => {
     const t = testPromise({ offer: o, intent: caseBIntent({ horizonEnd: '2026-11-26T00:01:00Z' }), now: B_NOW, promise });
     expect(t.cases.map((c) => c.caseId)).toEqual(['at_purchase']);
     expect(new Set(t.cases.map((c) => c.requestAt)).size).toBe(t.cases.length);
+  });
+
+  it('(A) a renewal violation that rests on an unevidenced time zone is never a definite fail; with an evidenced UTC zone it is', () => {
+    const NOW = '2027-01-01T00:00:00Z';
+    const mk = (zone: boolean) => offer({
+      scope: zone ? { ...scope, observedAt: NOW } : { merchantKey: 'fictional-store', observedAt: NOW, language: 'en' },
+      options: [option('monthly', {
+        dueNow: na('first month billed as the first monthly charge'),
+        recurring: obs({ amount: usd(2000), period: calendarMonths(1), first: { kind: 'after_purchase', offset: seconds(0) } }, '$20/month billed in advance'),
+      })],
+      cancellation: {
+        effectiveOn: obs<'request' | 'completion'>('completion', 'effective once processed'),
+        processing: obs({ maxSec: '60', maxClosed: true }, 'processed within a minute'),
+        cutoff: obs({ kind: 'after_purchase', offset: seconds(0) }, 'before the next billing date'),
+        inclusivity: obs<'before' | 'at_or_before'>('before', 'before the next billing date'),
+        accessEnd: obs<'on_request' | 'on_completion' | 'at_period_end'>('at_period_end', 'until the end of the paid month'),
+      },
+    });
+    const i = intent({ horizonEnd: '2027-06-01T00:00:00Z', confirmedAt: NOW });
+    const noZone = byCase(testPromise({ offer: mk(false), intent: i, now: NOW, promise })).before_renewal;
+    expect(noZone?.status).toBe('unknown');
+    expect(noZone?.dependsOn).toContain('scope.zone');
+    const utc = byCase(testPromise({ offer: mk(true), intent: i, now: NOW, promise })).before_renewal;
+    expect(utc?.status).toBe('fail');
+    expect(utc?.refs.map((r) => r.quote)).toContain('processed within a minute');
   });
 
   it('deterministic and JSON-serialisable (no BigInt in the output)', () => {

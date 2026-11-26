@@ -134,6 +134,54 @@ describe('F03 extractPromises', () => {
     expect(r.skipped).toEqual([{ evidenceId: 'ev_terms', reason: 'quoted' }]);
   });
 
+  // ── re-review B: scope anywhere on the page (fail closed for page-level text) ──────────────
+  const T = (text: string, role: Sn['role'] = 'terms'): Sn => ({ id: 'terms', role, text });
+  it.each([
+    ['heading two levels up', [{ id: 'reg', role: 'heading', text: 'UK customers' }, { id: 'sub', role: 'heading', text: 'Cancelling' }, T('You can cancel at any time.')]],
+    ['region heading, other text, then a neutral heading', [{ id: 'reg', role: 'heading', text: 'Offer for UK residents' }, { id: 'x', role: 'terms', text: 'Membership renews yearly.' }, { id: 'sub', role: 'heading', text: 'Your membership' }, T('You can cancel at any time.')]],
+    ['notice AFTER the text', [T('You can cancel at any time.'), { id: 'n', role: 'notice', text: 'Offer available to UK residents only.' }]],
+    ['region label with role other', [{ id: 'lbl', role: 'other', text: 'UK residents:' }, T('You can cancel at any time.')]],
+    ['reviews two levels up', [{ id: 'rv', role: 'heading', text: 'What people are saying' }, { id: 'sub', role: 'heading', text: 'Jamie' }, T('Cancel anytime, it was so easy!', 'other')]],
+    ['testimonials heading after the text', [T('You can cancel at any time.'), { id: 'rv', role: 'heading', text: 'Testimonials' }]],
+  ] as [string, Sn[]][])('%s → skipped as unscoped', async (_n, snips) => {
+    const { r } = await run(cap([...BASE, ...snips]));
+    expect(r.promises).toEqual([]);
+    expect(r.skipped).toEqual([{ evidenceId: 'ev_terms', reason: 'unscoped' }]);
+  });
+
+  it('a reviews heading directly above, without quotation marks ("Happy members") → quoted', async () => {
+    const { r } = await run(cap([...BASE, { id: 'rv', role: 'heading', text: 'Happy members' }, T('I love that I can cancel anytime.', 'other')]));
+    expect(r.skipped).toEqual([{ evidenceId: 'ev_terms', reason: 'quoted' }]);
+  });
+
+  it('plan cards without radios (two recurring prices): page-level text is unscoped', async () => {
+    const { r } = await run(cap([
+      { id: 'head', role: 'heading', text: 'Plans' }, { id: 'c1', role: 'price', text: 'Basic $9.99 per month.' }, { id: 'c2', role: 'price', text: 'Flex $14.99 per month.' }, T('Cancel anytime.'),
+    ]));
+    expect(r.promises).toEqual([]);
+    expect(r.skipped).toEqual([{ evidenceId: 'ev_terms', reason: 'unscoped' }]);
+  });
+
+  it('still extracted: one plan with an optional add-on price; a single radio with page-level text; the selected card\'s own text on a scoped page', async () => {
+    const addOn = await run(cap([...BASE, { id: 'lab_x', role: 'control_label', text: 'Add support for $2.00 per month' }, T('You can cancel at any time.')], [checkbox('x', 'lab_x', false)]));
+    expect(addOn.r.promises.map((p) => p.ref.evidenceId)).toEqual(['ev_terms']);
+    const single = await run(cap([{ id: 'head', role: 'heading', text: 'Plan' }, { id: 'lab_m', role: 'control_label', text: 'Monthly $9.99 per month', controlId: 'ctl_m' }, T('Cancel anytime.')], [radio('m', 'lab_m', true)]));
+    expect(single.r.promises.map((p) => p.ref.evidenceId)).toEqual(['ev_terms']);
+    const card = await run(cap([
+      { id: 'head', role: 'heading', text: 'Choose a plan' },
+      { id: 'lab_m', role: 'control_label', text: 'Monthly $9.99 per month', controlId: 'ctl_m' },
+      { id: 'm_terms', role: 'terms', text: 'Cancel anytime.', controlId: 'ctl_m' },
+      { id: 'lab_a', role: 'control_label', text: 'Flex $14.99 per month', controlId: 'ctl_a' },
+      { id: 'n', role: 'notice', text: 'Offer available to UK residents only.' },
+    ], [radio('m', 'lab_m', true), radio('a', 'lab_a', false)]));
+    expect(card.r.promises.map((p) => p.ref.evidenceId)).toEqual(['ev_m_terms']);
+    // "accounts"/"orders" are not an audience on their own (demo banner); only "for … accounts" scopes.
+    const banner = await run(cap([...BASE, { id: 'bn', role: 'notice', text: 'Fictional demo store — no real payments, no real accounts.' }, T('You can cancel at any time.')]));
+    expect(banner.r.promises.map((p) => p.ref.evidenceId)).toEqual(['ev_terms']);
+    const forAccounts = await run(cap([...BASE, { id: 'bn', role: 'notice', text: 'Offer for business accounts.' }, T('You can cancel at any time.')]));
+    expect(forAccounts.r.promises).toEqual([]);
+  });
+
   it('a hedge in another sentence of the same snippet does not block an unconditional sentence', async () => {
     const r = await quotes('You can cancel at any time. Refunds only apply to unused months.');
     expect(r.promises.map((p) => p.ref.quote)).toEqual(['You can cancel at any time.']);

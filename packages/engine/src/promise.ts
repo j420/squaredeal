@@ -107,6 +107,8 @@ const PROMISE_CONSTRAINTS: readonly ConstraintId[] = ['recurrence', 'max_exit_fe
 /** Trace steps whose evidence explains a cancellation outcome. */
 const CANCEL_STEPS = new Set(['effective', 'processing', 'cutoff', 'inclusivity', 'interpretation']);
 const FEE_STEPS = new Set(['exit_fee', 'effective', 'processing']);
+/** Unevidenced calendar interpretations recorded on a world's open fields. */
+const CALENDAR_FIELDS = new Set(['scope.zone', 'calendar.month_end', 'calendar.dst']);
 
 /**
  * The promise's expectation, from the caller's confirmed intent: cancelling at the tested time
@@ -172,7 +174,12 @@ function effectiveBy(worlds: readonly EngineWorld[]): Instant | 'unknown' | null
   return best === null ? null : instantFromEpochSec(best);
 }
 
-const isRenewal = (c: CashFlow): boolean => c.kind === 'charge' && c.id.includes('/recurring#');
+/**
+ * A renewal-series payment. Where a mandatory follow-on charge falls on the same instant as a
+ * renewal, the engine merges both into one `fixed#k` flow labelled "… / Recurring charge k" (the
+ * renewal occurs under either reading), so the label marks that flow as a renewal too.
+ */
+const isRenewal = (c: CashFlow): boolean => c.kind === 'charge' && (c.id.includes('/recurring#') || c.label.includes('Recurring charge'));
 
 /**
  * The renewal expectation of the promise in one world. The engine's recurrence verdict counts every
@@ -226,7 +233,10 @@ function classify(caseId: PromiseCaseId, plan: Plan, pe: PlanEval, x: ClassifyCt
 
   // Definiteness on the world tree with the promise's own leaf reading (a renewal VIOL counts only
   // where a renewal charge after the request occurs), so every reading/delay rule of the engine holds.
-  const renewalLeaf = (w: EngineWorld): boolean => renewalVerdict(w, req) === 'VIOL';
+  // The engine's calendar robustness counts every renewal-series charge, including one at or before
+  // the request that F03 excludes, so a world that read an unevidenced calendar term (zone, month
+  // end, DST) never contributes a definite promise violation.
+  const renewalLeaf = (w: EngineWorld): boolean => renewalVerdict(w, req) === 'VIOL' && !w.openFields.some((f) => CALENDAR_FIELDS.has(f.field));
   const renewalDefinite = definiteViolation(pe.root, 'recurrence', renewalLeaf);
   const feeDefinite = definiteViolation(pe.root, 'max_exit_fee');
   const fixedOver = x.fee.kind === 'fixed' && x.maxExitFee !== undefined && x.maxExitFee.currency === x.fee.amount.currency

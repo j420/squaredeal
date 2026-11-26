@@ -13,6 +13,9 @@
  *    one option per radio, a single implicit option without radios);
  *  - under a nearest preceding heading/notice that scopes it to an audience or region, or that
  *    introduces reviews;
+ *  - page-level (not tied to a control) on a page where any heading, notice or other label —
+ *    anywhere, before or after — scopes to an audience/region or introduces reviews, or on a page
+ *    without radios that shows two or more distinct recurring prices (plan cards);
  *  - in possibly-hidden text or in the user's own notes.
  */
 import { checkRef, normalizeText, type CaptureResult, type Evidence, type EvidenceRef, type Snippet } from '@sd/domain';
@@ -47,11 +50,13 @@ const NEG_RE = /(?<![\p{L}])(?:not|never|no|cannot|unable|nor)(?![\p{L}])|n['’
 const NUM_WORD = '(?:\\d{1,4}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fourteen|thirty|sixty|ninety)';
 const MONTH = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?';
 const AUDIENCE = '(?:customers|members|users|orders|residents|subscribers|accounts|students|businesses)';
+/** People a term can be limited to, as a bare noun ("UK residents"); "accounts"/"orders" scope only after "for". */
+const PEOPLE = '(?:customers|members|users|residents|subscribers|students|businesses)';
 /** Audience / region / plan scope (sentence and nearest preceding heading or notice). */
 const SCOPE_RE = new RegExp([
   String.raw`\bfor\s+(?:[a-z0-9-]+\s+){0,4}${AUDIENCE}\b`,
   String.raw`\bon\s+the\s+(?:[a-z0-9-]+\s+){1,3}plan\b`,
-  String.raw`\b(?:[a-z0-9-]+\s+){0,2}${AUDIENCE}\b`,
+  String.raw`\b(?:[a-z0-9-]+\s+){0,2}${PEOPLE}\b`,
   String.raw`\b(?:united kingdom|united states|canada|australia|new zealand|ireland|europe|european union|germany|france|india|japan)\b`,
 ].join('|'), 'i');
 /** Region abbreviations are case-sensitive ("US", never the pronoun "us"). */
@@ -66,7 +71,9 @@ const HEDGE_RE = new RegExp([
 ].join('|'), 'i');
 /** Quotations, reviews and testimonials. */
 const QUOTE_MARK_RE = /[“”«»„"]/;
-const REVIEW_RE = /\b(?:customers?|members?|users?|subscribers?|people|reviewers?|everyone)\s+(?:say|said|love|loves|tell|told|agree)\b|\b(?:reviews?|testimonials?|rated|verified\s+(?:buyer|customer|purchase))\b|★|☆/i;
+const REVIEW_RE = /\b(?:customers?|members?|users?|subscribers?|people|reviewers?|everyone)\s+(?:are\s+)?(?:say|says|saying|said|love|loves|tell|told|agree)\b|\b(?:reviews?|testimonials?|rated|verified\s+(?:buyer|customer|purchase))\b|★|☆/i;
+/** Headings that introduce reviews ("What people are saying", "What our customers say", "Happy members"). */
+const REVIEW_HEADING_RE = /\bwhat\s+(?:our\s+)?(?:customers|members|users|people|subscribers)\b|\b(?:happy|satisfied)\s+(?:customers|members|users|subscribers)\b/i;
 /** "… — Jamie, verified customer" / "– J. Doe" at the end of a snippet. */
 const ATTRIBUTION_RE = /(?:^|\s)[—–-]{1,2}\s*[A-Z][a-z]+(?:\s+[A-Z][a-z.]*)?\.?\s*(?:,[^.!?]*)?$/;
 
@@ -83,14 +90,19 @@ function clauseAround(sentence: string, a: number, b: number): string {
 }
 
 const scoped = (t: string): boolean => SCOPE_RE.test(t) || REGION_ABBR_RE.test(t);
+const reviewish = (t: string): boolean => REVIEW_RE.test(t) || REVIEW_HEADING_RE.test(t);
 
-/** Snippet-level scope check: which checkout control the text belongs to, and what heads it. */
+/** "$9.99 per month", "$14.99/month", "$119.88 a year": recurring price amounts in a text. */
+const RECURRING_PRICE_RE = /\$\s?(\d[\d,]*(?:\.\d{1,2})?)\s*(?:\/\s*|per\s+|a\s+|an\s+|every\s+|each\s+)(?:month|mo|year|yr|week|wk|day)\b/gi;
+
+/** Snippet-level scope check: which checkout control the text belongs to, and what scopes the page. */
 type Scope = { reason: PromiseSkipReason | null };
 function scopeOf(s: Snippet, capture: CaptureResult, byOrder: readonly Snippet[]): Scope {
   const radios = capture.controls.filter((c) => c.kind === 'radio');
   const checked = radios.filter((c) => c.state === 'checked');
   const selected = radios.length === 0 ? null : checked.length === 1 ? (checked[0]?.controlId ?? null) : '';
-  const ctl = s.controlId ?? capture.controls.find((c) => c.labelEvidenceId === s.evidenceId)?.controlId;
+  const controlOf = (x: Snippet): string | undefined => x.controlId ?? capture.controls.find((c) => c.labelEvidenceId === x.evidenceId)?.controlId;
+  const ctl = controlOf(s);
   if (ctl !== undefined) {
     // Attributed text counts only for the selected plan's own radio (add-ons and selects are other scopes).
     if (selected === null || ctl !== selected) return { reason: 'other_scope' };
@@ -103,9 +115,30 @@ function scopeOf(s: Snippet, capture: CaptureResult, byOrder: readonly Snippet[]
     const h = byOrder[k];
     if (!h || (h.role !== 'heading' && h.role !== 'notice')) continue;
     const t = normalizeText(h.text);
-    if (REVIEW_RE.test(t) || /\bwhat\s+(?:our\s+)?(?:customers|members|users)\b/i.test(t)) return { reason: 'quoted' };
+    if (reviewish(t)) return { reason: 'quoted' };
     if (scoped(t)) return { reason: 'hedged' };
     break;
+  }
+  if (ctl === undefined) {
+    // Page-level text has no structural scope of its own. Fail closed if anything on the page — a
+    // heading, notice or other label, before or after it, at any level — scopes the page to an
+    // audience or region or introduces reviews.
+    for (const x of byOrder) {
+      if (x.evidenceId === s.evidenceId || (x.role !== 'heading' && x.role !== 'notice' && x.role !== 'other')) continue;
+      const t = normalizeText(x.text);
+      if (scoped(t) || reviewish(t)) return { reason: 'unscoped' };
+    }
+    // Plan cards without radios: two or more distinct recurring prices outside add-on controls mean
+    // the page offers several plans, and page-level text cannot be tied to one of them.
+    if (radios.length === 0) {
+      const prices = new Set<string>();
+      for (const x of byOrder) {
+        const c = controlOf(x);
+        if (c !== undefined && capture.controls.some((k) => k.controlId === c && k.kind !== 'radio')) continue;
+        for (const m of normalizeText(x.text).matchAll(RECURRING_PRICE_RE)) prices.add((m[1] ?? '').replace(/,/g, ''));
+      }
+      if (prices.size >= 2) return { reason: 'unscoped' };
+    }
   }
   return { reason: null };
 }
