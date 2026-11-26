@@ -6,7 +6,7 @@
  * not a fake model). FAKE: the capture orchestrator (synthetic fictional CaptureResult) and the tab
  * target, since jsdom has no chrome.* runtime.
  */
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { CaptureResultSchema, type CaptureResult } from '@sd/domain';
@@ -187,5 +187,128 @@ describe('panel App (real extract + engine + guarded adapter; fake capture)', ()
     expect(text(el)).toContain('Record saved (1 in this session).');
     const loaded = await records.loadReceipt(ids[0] ?? '');
     expect(loaded.receipt.scope.merchantKey).toBe('store.example.test');
+  });
+});
+
+// ── WP4: F11 profile change on one captured page + non-persistence; F06 next question ───────────
+const crashPill = (el: HTMLElement): string => el.querySelector('.sd-crash .sd-card__head .sd-pill__word')?.textContent?.trim() ?? '';
+function input(el: HTMLElement, label: string): HTMLInputElement {
+  const l = [...el.querySelectorAll('label')].find((x) => x.textContent === label);
+  const i = l && document.getElementById(l.htmlFor) as HTMLInputElement | null;
+  if (!i) throw new Error(`no input ${label}`);
+  return i;
+}
+
+describe('F11 (WP4): changing the requirements on one captured page changes the outcome; nothing is persisted', () => {
+  type Spied = { mock: { calls: unknown[] } };
+  let spies: Spied[] = [];
+  const g = globalThis as unknown as { chrome?: unknown; indexedDB?: unknown };
+  let savedChrome: unknown, savedIdb: unknown, hadChrome = false, hadIdb = false;
+  beforeEach(() => {
+    hadChrome = 'chrome' in g; savedChrome = g.chrome;
+    hadIdb = 'indexedDB' in g; savedIdb = g.indexedDB;
+    // jsdom has no chrome.* and no indexedDB: install spy-only shapes so any write attempt is counted.
+    const area = () => ({ set: vi.fn(async () => undefined), get: vi.fn(async () => ({})) });
+    const storage = { local: area(), session: area(), sync: area() };
+    g.chrome = { storage };
+    const idb = { open: vi.fn(() => { throw new Error('indexedDB.open must not be called'); }) };
+    g.indexedDB = idb;
+    spies = [
+      storage.local.set, storage.session.set, storage.sync.set, idb.open,
+      vi.spyOn(Storage.prototype, 'setItem'),
+      vi.spyOn(window.localStorage, 'setItem'), vi.spyOn(window.sessionStorage, 'setItem'),
+    ];
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (hadChrome) g.chrome = savedChrome; else delete g.chrome;
+    if (hadIdb) g.indexedDB = savedIdb; else delete g.indexedDB;
+  });
+  const writes = (): number => spies.reduce((n, s) => n + s.mock.calls.length, 0);
+
+  it('F11: intent A → Conflicts; "Change requirements" → intent B (renewing OK, no budget) → a different pill; remount → empty form; zero storage writes', async () => {
+    const first = setup();
+    await checkPage(first.el, first.controller);
+    await confirmIntent(first.el);
+    await flush();
+    expect(crashPill(first.el)).toBe('Conflicts');
+    expect(first.controller.state.phase === 'ready' && first.controller.state.verify?.state).toBe('VIOLATION_FOUND');
+    const revisionA = first.controller.state.phase === 'ready' ? first.controller.state.capture.revision : '';
+
+    // Intent B through the real IntentForm, on the same captured page (no re-check).
+    await click(button(first.el, 'Change requirements'));
+    expect(input(first.el, 'Most you want to pay in total (US dollars, optional)').value).toBe('');
+    fill(first.el, 'Check charges up to (UTC)', '2027-12-01T00:00');
+    act(() => { input(first.el, 'Renewing is fine').click(); });
+    expect(input(first.el, 'Renewing is fine').checked).toBe(true);
+    await click(button(first.el, 'Review requirements'));
+    expect(text(first.el)).toContain('No overall budget limit.');
+    await click(button(first.el, 'Confirm requirements'));
+    await flush();
+    const s = first.controller.state;
+    if (s.phase !== 'ready') throw new Error(s.phase);
+    expect(s.capture.revision).toBe(revisionA);
+    expect(s.intent?.recurrencePolicy).toBe('recurring_ok');
+    expect(s.intent?.maxTotal).toBeUndefined();
+    const pillB = crashPill(first.el);
+    expect(pillB).not.toBe('');
+    expect(pillB).not.toBe('Conflicts');
+    // Renewals and any budget are now fine; the page is silent on mandatory follow-on charges, so the
+    // honest outcome is "Depends" (UNRESOLVED), not a match.
+    expect(pillB).toBe('Depends');
+    expect(s.verify?.state).toBe('UNRESOLVED');
+    console.log(`[observation] F11 intent B pill="${pillB}" state=${s.verify?.state}`);
+
+    // Remount: a fresh panel has no intent and an empty form.
+    act(() => root?.unmount()); host?.remove(); root = null; host = null;
+    const second = setup();
+    await flush();
+    expect(second.controller.state.phase === 'ready' ? second.controller.state.intent : null).toBeNull();
+    expect(input(second.el, 'Most you want to pay in total (US dollars, optional)').value).toBe('');
+    expect(input(second.el, 'Check charges up to (UTC)').value).toBe('');
+    expect(input(second.el, 'I need access until (UTC, optional)').value).toBe('');
+    expect(input(second.el, 'No renewal charge').checked).toBe(true);
+    expect(text(second.el)).not.toContain('Change requirements');
+    await checkPage(second.el, second.controller);
+    expect(second.el.querySelector('.sd-crash')).toBeNull();
+    expect(text(second.el)).toContain('Check a page and confirm what you want to see the crash test.');
+
+    expect(writes()).toBe(0);
+  });
+});
+
+describe('F06 (WP4): answering a clarification moves the panel to the next question', () => {
+  it('F06: after answering "when cancelling takes effect", the next question is about a different field (asserted exactly)', async () => {
+    const { el, controller } = setup([...TRIAL, { id: 'proc', role: 'terms', text: 'Cancellation requests are processed within 72 hours.' }]);
+    await confirmIntent(el);
+    await checkPage(el, controller);
+    fill(el, 'Exact time (UTC)', '2026-12-02T12:00:00Z');
+    await click(button(el, 'Set time'));
+    await flush();
+    const s0 = controller.state;
+    if (s0.phase !== 'ready') throw new Error(s0.phase);
+    const before = s0.verify?.nextQuestion?.field ?? null;
+    const topicBefore = el.querySelector('.sd-clarify .sd-muted')?.textContent ?? '';
+    const qBefore = el.querySelector('.sd-clarify .sd-question')?.textContent ?? '';
+    console.log(`[observation] F06 before: field=${before} topic="${topicBefore}" q="${qBefore}"`);
+    expect(before).toBe('cancellation.effectiveOn');
+    const answer = el.querySelector('[role="group"][aria-label="If you have checked, which is it?"] button');
+    if (!answer) throw new Error('no clarification answer buttons');
+    const label = answer.textContent ?? '';
+    await click(answer as HTMLElement);
+    await vi.waitFor(async () => { await flush(); expect(controller.state.phase === 'ready' && controller.state.evidence.at(-1)?.sourceKind).toBe('user_report'); }, WAIT);
+    const s1 = controller.state;
+    if (s1.phase !== 'ready') throw new Error(s1.phase);
+    const after = s1.verify?.nextQuestion?.field ?? null;
+    const topicAfter = el.querySelector('.sd-clarify .sd-muted')?.textContent ?? null;
+    const qAfter = el.querySelector('.sd-clarify .sd-question')?.textContent ?? null;
+    console.log(`[observation] F06 answered "${label}": field=${after} topic="${topicAfter}" q="${qAfter}" state=${s1.verify?.state}`);
+    expect(after).not.toBe(before);
+    // The page says nothing about mandatory follow-on charges, so that is the next open question.
+    expect(after).toBe('option:main.fixedCharges');
+    expect(topicAfter).toBe('About: The mandatory follow-on charges');
+    expect(qAfter).toBe('Are there mandatory follow-on charges, and how much and when?');
+    expect(topicAfter).not.toBe(topicBefore);
+    expect(qAfter).not.toBe(qBefore);
   });
 });

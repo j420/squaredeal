@@ -29,8 +29,12 @@ const DAY = 86_400_000;
 const T = Math.floor(Date.now() / 60_000) * 60_000;
 const HORIZON = addUtcMonths(T, 13);
 
-/** meal: budget $25 + quantity exactly 1; access: also "I need access until" T + 6 days (oracle C). */
-type Case = { scenario: string; mutation: string; meal?: boolean; access?: boolean };
+/**
+ * meal: budget $25 + quantity exactly 1; access: also "I need access until" T + 6 days (oracle C).
+ * plan: the shopper selects that plan on the store before checking (the store's own radio, as a user
+ * would); budget overrides the meal budget (oracle A, "user raises budget to $30").
+ */
+type Case = { scenario: string; mutation: string; meal?: boolean; access?: boolean; plan?: string; budget?: string };
 const TRIALS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'].map((v) => `trial-annual-${v}`);
 const CASES: Case[] = [
   ...TRIALS.map((s) => ({ scenario: s, mutation: 'none' })),
@@ -41,10 +45,11 @@ const CASES: Case[] = [
   { scenario: 'trial-annual-a', mutation: 'none', access: true },
   { scenario: 'trial-annual-a', mutation: 'access-clause', access: true },
   { scenario: 'mealkit-intro-a', mutation: 'none', meal: true },
+  { scenario: 'mealkit-intro-a', mutation: 'none', meal: true, plan: 'one-time', budget: '30.00' },
   { scenario: 'mealkit-intro-b', mutation: 'none', meal: true },
   { scenario: 'stream-monthly-a', mutation: 'none' },
 ];
-const keyOf = (c: Case): string => `${c.scenario}${c.mutation === 'none' ? '' : ` + ${c.mutation}`}${c.access ? ' [needs access 6d]' : ''}`;
+const keyOf = (c: Case): string => `${c.scenario}${c.mutation === 'none' ? '' : ` + ${c.mutation}`}${c.access ? ' [needs access 6d]' : ''}${c.plan ? ` [plan ${c.plan}${c.budget ? `, budget $${c.budget}` : ''}]` : ''}`;
 const obs = new Map<string, Observation>();
 /** Observation for a case; re-measured if this worker has none (e.g. after a worker restart). */
 async function get(k: string): Promise<Observation> {
@@ -81,6 +86,10 @@ async function openStore(c: Case): Promise<{ page: Page; url: string; summary: s
   const url = `${SHOP}/store/#s=${c.scenario}&t=${utcMinute(T)}Z&m=${c.mutation}`;
   await page.goto(url);
   await page.waitForSelector('[data-sd-demo-controls]');
+  if (c.plan) {
+    await page.locator(`#plan-${c.plan}`).check();
+    await expect(page.locator(`#plan-${c.plan}`)).toBeChecked();
+  }
   const summary = await page.evaluate(() => {
     const dl = document.querySelector('main') ?? document.body;
     return [...dl.querySelectorAll('dt, dd, th, td')].map((x) => (x.textContent ?? '').trim()).filter(Boolean).slice(0, 16).join(' | ');
@@ -103,7 +112,7 @@ async function runCase(c: Case): Promise<Observation> {
   await panel.getByRole('button', { name: 'Check this page' }).click();
   await expect(panel.getByText(/^Read: |Couldn.t read the page/).first()).toBeVisible({ timeout: 15_000 });
 
-  await panel.getByLabel('Most you want to pay in total (US dollars, optional)').fill(c.meal ? '25.00' : '0.00');
+  await panel.getByLabel('Most you want to pay in total (US dollars, optional)').fill(c.budget ?? (c.meal ? '25.00' : '0.00'));
   await panel.getByLabel('Check charges up to (UTC)').fill(utcMinute(HORIZON));
   if (c.access) await panel.getByLabel('I need access until (UTC, optional)').fill(utcMinute(T + 6 * DAY));
   if (c.meal) {
@@ -136,7 +145,7 @@ async function runCase(c: Case): Promise<Observation> {
     const now = instant(Date.now() - (Date.now() % 1000));
     const intent: Intent = {
       id: 'intent_replay', revision: 'r1', currency: 'USD', horizonEnd: `${utcMinute(HORIZON)}:00Z`, recurrencePolicy: 'no_renewal_charge',
-      explicitlyConfirmed: true, confirmedAt: now, maxTotal: { currency: 'USD', minor: c.meal ? '2500' : '0' },
+      explicitlyConfirmed: true, confirmedAt: now, maxTotal: { currency: 'USD', minor: c.budget ? String(Math.round(Number(c.budget) * 100)) : c.meal ? '2500' : '0' },
       ...(c.meal ? { quantity: { op: 'eq' as const, n: 1 } } : {}),
       ...(c.access ? { accessUntil: `${utcMinute(T + 6 * DAY)}:00Z` } : {}),
     };
@@ -289,4 +298,32 @@ test('F28: a same-meaning paraphrase keeps the rendered outcome of unmutated A',
   const a = await get(A), p = await get('trial-annual-a + paraphrase');
   expect(outcome(p)).toBe(outcome(a));
   expect(p.plain.find((x) => x.topic === 'The renewal price and schedule (Annual)')?.paraphrase).toBe('In plain words: Renews automatically at $119.88 every year.');
+});
+
+// ── WP4 (F12): intent matching on the real meal-kit page ────────────────────────────────────────
+test.describe('F12 intent matching on the real store (WP4)', () => {
+  test('F12 meal kit A, intro plan, one box ≤ $25: "Conflicts" (VIOLATION_FOUND) with budget and quantity mismatch rows', async () => {
+    const o = await get('mealkit-intro-a');
+    console.log(`[observation] F12 meal A: pill=${o.crash.pill} headline="${o.crash.headline}" expectations=${JSON.stringify(o.crash.expectations)} conflicts=${JSON.stringify(o.crash.conflicts)}`);
+    expect(o.crash.pill).toBe('Conflicts');
+    expect(o.crash.headline).toBe('Conflicts with what you asked for');
+    expect(o.crash.expectations).toContain('✕ Mismatch Your budget: The terms conflict with your budget.');
+    expect(o.crash.expectations).toContain('✕ Mismatch The quantity you want: The terms conflict with the quantity you want.');
+    expect(o.crash.conflicts).toEqual(['Modeled total $69.97 is over your budget of $25.00.', 'This option includes 3; you asked for exactly 1.']);
+    expect(fig(o, /^Minimum/)).toBe('$69.97');
+  });
+
+  test('F12 meal kit A, one-time box selected on the store, one box ≤ $30: "Matches" within coverage', async () => {
+    const o = await get('mealkit-intro-a [plan one-time, budget $30.00]');
+    console.log(`[observation] F12 meal A one-time: pill=${o.crash.pill} headline="${o.crash.headline}" chips=${JSON.stringify(o.crash.chips)} expectations=${JSON.stringify(o.crash.expectations)} unknowns="${o.crash.unknowns}" due=${fig(o, /^Due now/)} notStated=${JSON.stringify(o.notStated)}`);
+    expect(o.capture).toBe(`Read: ${TITLE}`);
+    expect(fig(o, /^Due now/)).toBe('$26.99');
+    expect(o.crash.pill).toBe('Matches');
+    expect(o.crash.headline).toBe('Matches what you asked for — within what we could check');
+    expect(o.crash.conflicts).toEqual([]);
+    expect(o.crash.expectations.some((x) => x.includes('Mismatch'))).toBe(false);
+    expect(o.crash.expectations).toContain('✓ Consistent Your budget: The terms are consistent with your budget in every modeled case.');
+    expect(o.crash.expectations).toContain('✓ Consistent The quantity you want: The terms are consistent with the quantity you want in every modeled case.');
+    expect(fig(o, /^Minimum/)).toBe('$26.99');
+  });
 });

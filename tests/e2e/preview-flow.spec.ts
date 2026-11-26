@@ -268,3 +268,102 @@ for (const width of [1280, 390]) {
     expect(preAxeViolations).toEqual([]);
   });
 }
+
+// ── WP4 (F02): FutureLab operated by keyboard only, in real Chromium ─────────────────────────────
+// Demo clock T = 26 Nov 2026 12:00 UTC; trial A ends 3 Dec 2026 12:00 UTC; cancelling counts once
+// processed, up to 72 h. So a request at or before 30 Nov 2026 11:59:59 UTC avoids the $119.88 renewal
+// (the exit-plan latest time); between then and the renewal the outcome is a range (processing may be
+// faster); a request after the renewal instant is exactly $119.88. Horizon (confirmIntent): 1 Dec 2027
+// 00:00 UTC, before the second renewal, so the modeled total after the cutoff is exactly one renewal.
+test.describe('F02 FutureLab keyboard (WP4)', () => {
+  const lab = (page: Page) => panel(page).locator('.sd-lab');
+  const live = (page: Page) => lab(page).locator('.sd-live');
+  const focusedLabel = (page: Page) => page.evaluate(() => {
+    const a = document.activeElement as HTMLElement | null;
+    if (!a) return '';
+    const l = a.id ? document.querySelector(`label[for="${CSS.escape(a.id)}"]`) : null;
+    return (l?.textContent ?? a.textContent ?? '').trim();
+  });
+  async function tabTo(page: Page, name: string, key: 'Tab' | 'Shift+Tab', max = 80): Promise<void> {
+    for (let i = 0; i < max; i++) {
+      if (await focusedLabel(page) === name) return;
+      await page.keyboard.press(key);
+    }
+    throw new Error(`could not reach "${name}" with ${key} in ${max} presses; at "${await focusedLabel(page)}"`);
+  }
+
+  test('F02 keyboard: Exact time + Enter across the cutoff ($0.00 → $119.88), "1 h later" by Enter, out-of-horizon alert, horizon + due-now rows, axe clean', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const w = await watch(page);
+    await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
+    await check(page);
+    await confirmIntent(page);
+    await expect(pillOf(crash(page))).toHaveText('Conflicts');
+    await expect(lab(page)).toBeVisible();
+
+    // Keyboard only from here: focus sits on the confirmed-status line; Tab forward to the exact-time field.
+    await tabTo(page, 'Exact time (UTC)', 'Tab');
+    const exact = lab(page).getByLabel('Exact time (UTC)');
+    await expect(exact).toBeFocused();
+
+    // Before the modeled cutoff → $0.00.
+    await page.keyboard.type('2026-11-30T11:59:59Z');
+    await page.keyboard.press('Enter');
+    await expect(lab(page).locator('.sd-text-equivalent time')).toHaveAttribute('datetime', '2026-11-30T11:59:59Z');
+    await expect(live(page)).toHaveAttribute('aria-live', 'polite');
+    await expect(live(page).locator('.sd-lab__totals dd')).toHaveText('$0.00');
+    await expect(live(page)).toContainText('Modeled total if you request cancellation at');
+
+    // Inside the processing window (processing takes UP TO 72 h, so it may or may not finish before the
+    // renewal): never a definite figure — the engine's bounded range.
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type('2026-11-30T12:00:01Z');
+    await page.keyboard.press('Enter');
+    await expect(lab(page).locator('.sd-text-equivalent time')).toHaveAttribute('datetime', '2026-11-30T12:00:01Z');
+    await expect(live(page).locator('.sd-lab__totals dd')).toHaveText('$0.00 to $119.88, depending on the case');
+
+    // After the renewal instant itself (3 Dec 2026 12:00 UTC) → exactly $119.88 (one renewal inside the horizon).
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type('2026-12-03T12:00:01Z');
+    await page.keyboard.press('Enter');
+    await expect(lab(page).locator('.sd-text-equivalent time')).toHaveAttribute('datetime', '2026-12-03T12:00:01Z');
+    await expect(live(page).locator('.sd-lab__totals dd')).toHaveText('$119.88');
+    console.log(`[observation] F02 after cutoff live region: ${(await live(page).textContent())?.replace(/\s+/g, ' ').trim()}`);
+
+    // Shift+Tab back to the "1 h later" stepper; Enter activates it (12:00:01 → 13:00:01, still $119.88).
+    await tabTo(page, '1 h later', 'Shift+Tab');
+    await expect(lab(page).getByRole('button', { name: '1 h later' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(lab(page).locator('.sd-text-equivalent time')).toHaveAttribute('datetime', '2026-12-03T13:00:01Z');
+    await expect(live(page).locator('.sd-lab__totals dd')).toHaveText('$119.88');
+
+    // Out of horizon: refused with role=alert; the modeled request time is unchanged.
+    await tabTo(page, 'Exact time (UTC)', 'Tab');
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type('2028-06-01T00:00:00Z');
+    await page.keyboard.press('Enter');
+    const alert = lab(page).getByRole('alert');
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText('after the end of the period you’re checking');
+    await expect(exact).toHaveAttribute('aria-invalid', 'true');
+    await expect(lab(page).locator('.sd-text-equivalent time')).toHaveAttribute('datetime', '2026-12-03T13:00:01Z');
+
+    // Explicit horizon line and the due-now row.
+    const horizon = lab(page).locator('.sd-lab__horizon');
+    await expect(horizon).toBeVisible();
+    await expect(horizon).toContainText('Period checked:');
+    await expect(horizon).toContainText('1 Dec 2027');
+    await expect(horizon).toContainText('Nothing is modeled beyond it.');
+    const dueNow = lab(page).locator('.sd-lab__totals > div').filter({ has: page.locator('dt', { hasText: /^Due now$/ }) });
+    await expect(dueNow).toBeVisible();
+    console.log(`[observation] F02 FutureLab due-now row: ${(await dueNow.textContent())?.trim()}`);
+
+    const preAxe = await w.violations();
+    const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    expect(severe(r.violations as AxeViolation[])).toEqual([]);
+    console.log(`[axe] F02 FutureLab after keyboard use: ${r.passes.length} passed, lower-impact: ${r.violations.map((v) => `${v.id}/${v.impact}`).join(', ') || 'none'}`);
+    expect(w.external).toEqual([]);
+    expect(preAxe).toEqual([]);
+    expect(w.errors).toEqual([]);
+  });
+});
