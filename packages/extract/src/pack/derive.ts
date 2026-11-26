@@ -56,11 +56,35 @@ export function matchedValues<V extends string>(quote: string, table: Readonly<R
   return out;
 }
 
+/**
+ * Negation / condition / exception tokens. A quote that still contains any of these after the
+ * phrases that support the value are masked out is rejected: its wording may contradict or limit
+ * the value ("does not under any circumstances become effective upon request", "only if you are a
+ * premium member"). This rejects some true statements; false rejection is acceptable, false
+ * acceptance is not.
+ */
+export const CONTRADICTION_TOKENS = /\b(not|never|no|none|nor|cannot|can't|won't|doesn't|don't|isn't|aren't|wasn't|weren't|shan't|without|unless|except|excluding|exception|if|only if|provided|subject to|otherwise|but|however|although|instead)\b/i;
+/** Exact benign phrases removed before the contradiction check (they state the default rule). */
+export const BENIGN_CONDITIONS: readonly string[] = ['unless cancelled', 'unless canceled', 'unless you cancel'];
+
+/** Mask every keyword phrase of `table` in `quote`, return the remainder (lower-cased). */
+export function unmaskedRemainder<V extends string>(quote: string, table: Readonly<Record<V, readonly string[]>>, benign: readonly string[] = []): string {
+  let q = normalizeText(quote).toLowerCase();
+  const phrases = [...benign, ...Object.values<readonly string[]>(table).flat()].map((p) => p.toLowerCase()).sort((a, b) => b.length - a.length);
+  for (const p of phrases) q = q.split(p).join(' ');
+  return q;
+}
+
+export function hasContradiction(remainder: string): boolean {
+  return CONTRADICTION_TOKENS.test(remainder);
+}
+
 export type EnumCheck = { ok: true } | { ok: false; reason: 'enum_not_supported_by_quote' | 'enum_ambiguous_in_quote' };
-export function enumSupported<V extends string>(quote: string, table: Readonly<Record<V, readonly string[]>>, value: V): EnumCheck {
+export function enumSupported<V extends string>(quote: string, table: Readonly<Record<V, readonly string[]>>, value: V, benign: readonly string[] = []): EnumCheck | { ok: false; reason: 'negation_or_condition_in_quote' } {
   const m = matchedValues(quote, table);
   if (!m.has(value)) return { ok: false, reason: 'enum_not_supported_by_quote' };
   if (m.size > 1) return { ok: false, reason: 'enum_ambiguous_in_quote' };
+  if (hasContradiction(unmaskedRemainder(quote, table, benign))) return { ok: false, reason: 'negation_or_condition_in_quote' };
   return { ok: true };
 }
 
@@ -111,21 +135,29 @@ export const REGIONS: Readonly<Record<string, readonly string[]>> = {
 /** Topic guards: the quote must be about the field it is cited for. */
 export const TOPIC: Readonly<Record<string, RegExp>> = {
   'cancellation.effectiveOn': /\b(takes? effect|effective)\b/i,
-  'cancellation.processingMaxHours': /\b(process\w*|complet\w*|handled)\b/i,
+  // Processing must be the processing of a CANCELLATION (not refunds, orders, …): both words required.
+  'cancellation.processingMaxHours': /^(?=.*\bcancel\w*)(?=.*\b(process\w*|complet\w*|handled)\b)/i,
   'cancellation.accessEnd': /\baccess\b/i,
   'renewal.automatic': /\b(renew\w*|auto-renew\w*)\b/i,
   'scope.region': /\b(offered|available|customers|residents|only|sold)\b/i,
 };
 
 export const BOUND_WORDS = /\b(within|up to|no more than|no later than|at most|maximum|may take|as long as)\b/i;
+/** Lower-bound / open-ended wording: the stated duration is NOT a maximum. */
+export const LOWER_BOUND_WORDS = /\b(at least|minimum|min\.|more than|or more|or longer|over|exceeds?|exceeding|after|beyond|longer than|not less than)\b/i;
+/** Benign upper-bound phrases containing 'no' removed before the contradiction check. */
+export const BOUND_PHRASES: readonly string[] = ['no more than', 'no later than'];
 
 export type DurationHit = { seconds: bigint; fixed: boolean; text: string };
+/** Any decimal or digit-grouped number ("1.5", "2,160"): we never parse these (fail closed). */
+export const NON_INTEGER_NUMBER = /\d[.,]\d/;
 const UNIT_SEC: Readonly<Record<string, bigint>> = { minute: 60n, min: 60n, hour: 3600n, hr: 3600n, day: 86400n, week: 604800n };
 
 /** Durations stated with digits and a unit ("72 hours", "7-day"). Business/working days are not fixed-length. */
 export function durationsIn(quote: string): DurationHit[] {
   const q = normalizeText(quote).toLowerCase();
-  const re = /\b(\d{1,5})(?:\s+|-)?(business\s+|working\s+)?(minutes?|mins?|hours?|hrs?|days?|weeks?)\b/g;
+  // The number must not be part of a larger number: no digit, '.' or ',' directly before it.
+  const re = /(?<![\d.,])(\d{1,5})(?:\s+|-)?(business\s+|working\s+)?(minutes?|mins?|hours?|hrs?|days?|weeks?)\b/g;
   const out: DurationHit[] = [];
   for (const m of q.matchAll(re)) {
     const n = BigInt(m[1] ?? '0');
@@ -138,4 +170,4 @@ export function durationsIn(quote: string): DurationHit[] {
 }
 
 /** Rationale/note prose: forbid URLs, markup, code-like content and selectors. */
-export const FORBIDDEN_PROSE = /(https?:|www\.|\bfile:|data:|<\s*[a-z/!]|`|\$\{|=>|\bfunction\b|\beval\b|\bselector\b|\bquerySelector|document\.|window\.|\bregex\b|\\[dws])/i;
+export const FORBIDDEN_PROSE = /(\b(safe|safely|safety|guarantee[ds]?|guaranteeing|verified|approved|certified|risk-free)\b|https?:|www\.|\bfile:|data:|<\s*[a-z/!]|`|\$\{|=>|\bfunction\b|\beval\b|\bselector\b|\bquerySelector|document\.|window\.|\bregex\b|\\[dws])/i;

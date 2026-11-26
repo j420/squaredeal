@@ -24,6 +24,9 @@ export type CloudOptions = {
 };
 
 const ALLOWED_MODEL = /^gemini-[0-9.]+-[a-z-]+$/;
+/** Keys/values the studio may attach beside the allowlisted document (C2 enum tokens only). */
+const EXTRA_KEY = /^(templates|fact_\d{1,2})$/;
+const EXTRA_VALUE = /^[A-Za-z0-9_.,=]{1,80}$/;
 
 export class PublicCloudModel {
   readonly #opts: CloudOptions;
@@ -60,18 +63,21 @@ export class PublicCloudModel {
     return m;
   }
 
-  async generate<T>(p: CloudPromptSpec<T>, doc: PublicDoc, extra: Record<string, unknown> = {}): Promise<InferenceOutcome<T>> {
+  async generate<T>(p: CloudPromptSpec<T>, doc: PublicDoc, extra: Readonly<Record<string, string>> = {}): Promise<InferenceOutcome<T>> {
     if (!(await this.#allowlisted(doc))) {
       return { ok: false, reason: 'capability_missing', source: SOURCE.UNAVAILABLE, detail: 'input_not_in_public_allowlist' };
     }
-    // `extra` may only carry ids/enums produced by our own validator, never free text.
-    for (const v of Object.values(extra)) if (typeof v === 'string' && v.length > 80) {
-      return { ok: false, reason: 'input_too_large', source: SOURCE.UNAVAILABLE, detail: 'extra_field_too_long' };
+    // `extra` may only carry ids/enums produced by our own validator, never free text (review M-5):
+    // fixed key names, enum-token values, and it can never override the allowlisted document.
+    for (const [k, v] of Object.entries(extra)) {
+      if (typeof v !== 'string' || v.length > 80) return { ok: false, reason: 'input_too_large', source: SOURCE.UNAVAILABLE, detail: 'extra_field_too_long' };
+      if (!EXTRA_KEY.test(k)) return { ok: false, reason: 'capability_missing', source: SOURCE.UNAVAILABLE, detail: 'extra_key_not_allowed' };
+      if (!EXTRA_VALUE.test(v)) return { ok: false, reason: 'capability_missing', source: SOURCE.UNAVAILABLE, detail: 'extra_value_not_enum' };
     }
     const t0 = this.#clock();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const body = JSON.stringify({ public_document: { id: doc.id, text: doc.text }, ...extra });
+      const body = JSON.stringify({ ...extra, public_document: { id: doc.id, text: doc.text } });
       const res = await Promise.race([
         this.#modelFor(p).generateContent(body),
         new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), p.timeoutMs); }),

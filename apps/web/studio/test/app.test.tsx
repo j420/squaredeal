@@ -60,4 +60,19 @@ describe('Policy Studio page', () => {
     expect(host.textContent).toContain('Added material witnesses');
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it('M-4 regression: document radios are disabled while a cloud call is in flight', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => { release = r; });
+    const inner = fakeGenerator({ C1_interpretPublicPolicy: FAKE_C1 });
+    const slow = { generate: async (...a: Parameters<typeof inner.generate>) => { await gate; return inner.generate(...a); } };
+    const cloud = { state: 'ready', model: slow, modelId: 'gemini-3.5-flash-lite', projectId: 'p', appCheck: 'recaptcha-enterprise' } as unknown as CloudStatus;
+    await act(async () => root.render(<App cloud={cloud} clock={() => Date.parse('2026-11-26T10:00:00Z')} />));
+    await click(/interpret policy/);
+    const radios = [...host.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    expect(radios.every((r) => r.disabled)).toBe(true);
+    await act(async () => { release(); });
+    await until(() => host.querySelectorAll('.badge-cloud').length > 0);
+    expect([...host.querySelectorAll<HTMLInputElement>('input[type="radio"]')].every((r) => !r.disabled)).toBe(true);
+  });
 });

@@ -10,10 +10,10 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "test:unit": "vitest run --project unit --project unit-browser-sdk",
+    "test:unit": "vitest run --project unit --project unit-browser-sdk --project studio",
     "test:property": "vitest run --project property",
     "test:security": "pnpm build && playwright test --project security",
-    "test:e2e": "pnpm build && playwright test --project e2e",
+    "test:e2e": "pnpm build && playwright test --project e2e --project records-browser --project studio",
     "check:boundaries": "depcruise packages apps --config .dependency-cruiser.cjs",
     "check:secrets": "secretlint \"**/*\"",
     "build": "node apps/extension/build.mjs all && pnpm --filter @sd/web build",

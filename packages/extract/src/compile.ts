@@ -1,0 +1,356 @@
+/**
+ * Compiler (F25): validated proposal/claims + capture → domain Offer + Evidence registry.
+ *
+ * Fact mapping:
+ *  - one agreed value (≥1 cite)         → observed, refs = every cite (≤8, with exact offsets)
+ *  - ≥2 distinct values for one field   → conflict, refs from each side
+ *  - no claim                           → unknown { missing: <field> }
+ *  - evidenced absence                  → not_applicable with the cite:
+ *      one-time purchase wording        → recurring, fixedCharges, minimumTermPeriods, exitFee n/a
+ *      no-renewal wording               → recurring n/a only (a fixed series may still exist)
+ *      "taxes and delivery included"    → extraFees n/a
+ * Timing (calendar units, never converted):
+ *  - trialDays n                        → recurring.first = after_purchase { calendar_day n }
+ *  - deadline 'before_trial_end' / 'before_renewal' → cutoff = that same TimeRef, inclusivity
+ *    'before' (the deadline quote literally says "before"); without deadline wording cutoff and
+ *    inclusivity are unknown.
+ *  - a fixed series ("2 more boxes at $29.99 each, delivered weekly") needs its cadence in the
+ *    cited series wording; first charge = one cadence period after purchase (documented
+ *    assumption); no cadence → fixedCharges unknown.
+ *  - processing "within N hours" → { maxSec: N×3600, maxClosed: true }.
+ * optionsComplete is always false: a capture never proves every option was seen.
+ * Claims are re-checked here (cite + re-derivation); anything failing is dropped, never trusted.
+ */
+import {
+  EvidenceSchema, calendarDays, calendarMonths, money, normalizeText,
+  type CaptureResult, type Cancellation, type ChargeSeries, type Evidence, type EvidenceRef, type Fact,
+  type Instant, type Offer, type OfferAddOn, type OfferOption, type OfferProposal, type Recurrence, type SourceScope, type TimeRef,
+} from '@sd/domain';
+import { asClaims, distinctValues, valueKey, type ClaimSet, type Claims, type OptionClaims } from './claims.js';
+import {
+  DERIVERS, deriveAddOnAppliesTo, deriveProcessingMaxHours, deriveZone, deriveSeriesCadence, isOneTimePurchaseQuote, sameValue,
+  type FieldId, type FieldValue, type Period,
+} from './derive.js';
+import { checkCite, indexCapture, type CaptureIndex } from './evidence-index.js';
+import { candidateQuotes, lc, moneyTokens } from './text.js';
+import type { Rejection } from './validate.js';
+
+export type CompileContext = { now: Instant; merchantKey: string; zone: 'UTC' };
+export type CompileResult = { offer: Offer; evidence: Evidence[]; unsupported: string[]; dropped: Rejection[] };
+
+const MAX_REFS = 8;
+
+/** Evidence keeps the origin only (data minimisation); the path stays in the capture. */
+function originOf(url: string): string {
+  try { const o = new URL(url).origin; return o === 'null' ? '' : o; } catch { return ''; }
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const usd = (amountText: string) => {
+  const m = moneyTokens(`$${amountText}`).amounts[0];
+  if (!m) throw new RangeError('unparseable validated amount');
+  return money('USD', m.minor);
+};
+
+function refOf(c: { evidenceId: string; quote: string }, idx: CaptureIndex): EvidenceRef {
+  const norm = idx.byId.get(c.evidenceId)?.norm ?? '';
+  const start = norm.indexOf(c.quote);
+  return start >= 0 ? { evidenceId: c.evidenceId, quote: c.quote, start, end: start + c.quote.length } : { evidenceId: c.evidenceId, quote: c.quote };
+}
+
+function refsOfClaims(idx: CaptureIndex, ...lists: Claims<FieldValue>[]): EvidenceRef[] {
+  const out: EvidenceRef[] = [];
+  const seen = new Set<string>();
+  for (const c of lists.flat()) {
+    const k = `${c.cite.evidenceId}\u0000${c.cite.quote}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(refOf(c.cite, idx));
+  }
+  return out.slice(0, MAX_REFS);
+}
+
+/** Conflict refs: first cite of each distinct value first (so every side is represented), then the rest. */
+function conflictRefs(idx: CaptureIndex, cs: Claims<FieldValue>): EvidenceRef[] {
+  const firsts = new Map<string, Claims<FieldValue>[number]>();
+  for (const c of cs) if (!firsts.has(valueKey(c.value))) firsts.set(valueKey(c.value), c);
+  return refsOfClaims(idx, [...firsts.values()], cs);
+}
+
+const unknownF = <T>(missing: string, reason = 'not stated on the captured page'): Fact<T> => ({ kind: 'unknown', missing, reason });
+const conflictF = <T>(refs: EvidenceRef[], reason = 'captured text states different values'): Fact<T> =>
+  (refs.length >= 2 ? { kind: 'conflict', refs, reason } : unknownF<T>('conflict', reason));
+
+function factFrom<V extends FieldValue, T>(idx: CaptureIndex, cs: Claims<V>, missing: string, map: (v: V) => T): Fact<T> {
+  const vals = distinctValues(cs);
+  if (vals.length === 0) return unknownF(missing);
+  if (vals.length > 1) return conflictF(conflictRefs(idx, cs as Claims<FieldValue>));
+  return { kind: 'observed', value: map(vals[0] as V), refs: refsOfClaims(idx, cs as Claims<FieldValue>) };
+}
+
+/** Defensive re-check of every claim against the capture (cite + re-derivation). */
+function recheck<T extends FieldValue>(field: FieldId, cs: Claims<T>, path: string, idx: CaptureIndex, dropped: Rejection[]): Claims<T> {
+  return cs.filter((c) => {
+    const ck = checkCite(c.cite, idx);
+    if (!ck.ok) { dropped.push({ path, reason: ck.reason }); return false; }
+    const d = DERIVERS[field](ck.cite.quote);
+    if (!d.ok || !sameValue(field, d.value, c.value)) { dropped.push({ path, reason: 'value_not_derivable_from_quote' }); return false; }
+    c.cite = ck.cite;
+    return true;
+  });
+}
+
+function periodDuration(p: Exclude<Period, 'one_time'>): Recurrence['period'] {
+  return p === 'year' ? { unit: 'calendar_year', n: 1 } : p === 'month' ? calendarMonths(1) : calendarDays(7);
+}
+
+type BuiltOption = { option: OfferOption; trial: Claims<number>; recurringFromTrial: boolean };
+
+function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string>): BuiltOption {
+  const oneTimeCites = o.recurringPeriod.filter((c) => c.value === 'one_time' && isOneTimePurchaseQuote(c.cite.quote));
+  const periods = distinctValues(o.recurringPeriod);
+  const onlyOneTime = periods.length === 1 && periods[0] === 'one_time';
+  const oneTimePurchase = onlyOneTime && oneTimeCites.length > 0;
+  const naRefs = refsOfClaims(idx, oneTimeCites);
+  const hasSeries = o.fixedChargeCount.length > 0 || o.fixedChargeAmount.length > 0;
+
+  // fixed charges
+  let fixedCharges: Fact<ChargeSeries>;
+  const counts = distinctValues(o.fixedChargeCount);
+  const amts = distinctValues(o.fixedChargeAmount);
+  if (!hasSeries) fixedCharges = oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : unknownF('fixedCharges');
+  else if (counts.length > 1 || amts.length > 1) fixedCharges = conflictF(conflictRefs(idx, [...o.fixedChargeCount, ...o.fixedChargeAmount] as Claims<FieldValue>));
+  else if (counts.length === 1 && counts[0] === 0) fixedCharges = { kind: 'not_applicable', refs: refsOfClaims(idx, o.fixedChargeCount) };
+  else if (counts.length === 0) fixedCharges = unknownF('fixedCharges.count');
+  else if (amts.length === 0) fixedCharges = unknownF('fixedCharges.amount');
+  else {
+    const cadences = new Set<string>();
+    for (const c of [...o.fixedChargeCount, ...o.fixedChargeAmount]) { const d = deriveSeriesCadence(c.cite.quote); if (d.ok) cadences.add(d.value); }
+    const cad = [...cadences];
+    if (cad.length !== 1) fixedCharges = cad.length === 0 ? unknownF('fixedCharges.period', 'series cadence not stated in the cited wording') : conflictF(refsOfClaims(idx, o.fixedChargeCount, o.fixedChargeAmount));
+    else {
+      const period = cad[0] === 'week' ? calendarDays(7) : calendarMonths(1);
+      fixedCharges = {
+        kind: 'observed',
+        value: { amount: usd(amts[0] as string), count: counts[0] as number, period, first: { kind: 'after_purchase', offset: period } },
+        refs: refsOfClaims(idx, o.fixedChargeCount, o.fixedChargeAmount),
+      };
+    }
+  }
+
+  // recurrence
+  let recurring: Fact<Recurrence>;
+  let recurringFromTrial = false;
+  const trials = distinctValues(o.trialDays);
+  if (periods.length > 1) recurring = conflictF(conflictRefs(idx, o.recurringPeriod as Claims<FieldValue>));
+  else if (onlyOneTime) {
+    recurring = o.recurringAmount.length > 0
+      ? conflictF(refsOfClaims(idx, o.recurringPeriod, o.recurringAmount), 'renewal amount stated alongside no-renewal wording')
+      : { kind: 'not_applicable', refs: refsOfClaims(idx, o.recurringPeriod) };
+  } else if (periods.length === 1) {
+    const ra = distinctValues(o.recurringAmount);
+    if (ra.length > 1) recurring = conflictF(conflictRefs(idx, o.recurringAmount as Claims<FieldValue>));
+    else if (ra.length === 0) recurring = unknownF('recurring.amount', 'renewal price not stated');
+    else if (trials.length > 1) recurring = conflictF(conflictRefs(idx, o.trialDays as Claims<FieldValue>));
+    else if (hasSeries) { unsupported.add('recurrence_after_intro_series'); recurring = unknownF('recurring.first', 'recurrence after a fixed series is not modelled'); }
+    else if (trials.length === 0) recurring = unknownF('recurring.first', 'first renewal date not evidenced');
+    else {
+      recurringFromTrial = true;
+      recurring = {
+        kind: 'observed',
+        value: { amount: usd(ra[0] as string), period: periodDuration(periods[0] as Exclude<Period, 'one_time'>), first: { kind: 'after_purchase', offset: calendarDays(trials[0] as number) } },
+        refs: refsOfClaims(idx, o.recurringAmount, o.recurringPeriod, o.trialDays),
+      };
+    }
+  } else recurring = o.recurringAmount.length > 0 ? unknownF('recurring.period') : unknownF('recurring');
+
+  // extra fees
+  const fees = distinctValues(o.extraFeesIncluded);
+  const extraFees: Fact<OfferOption['extraFees'] extends Fact<infer M> ? M : never> = fees.length > 1
+    ? conflictF(conflictRefs(idx, o.extraFeesIncluded as Claims<FieldValue>))
+    : fees[0] === true ? { kind: 'not_applicable', refs: refsOfClaims(idx, o.extraFeesIncluded) }
+      : fees[0] === false ? unknownF('extraFees', 'stated as extra; amount not stated') : unknownF('extraFees');
+
+  const option: OfferOption = {
+    id: o.optionKey,
+    label: o.label,
+    quantity: factFrom(idx, o.quantity, 'quantity', (v) => v),
+    dueNow: factFrom(idx, o.dueNow, 'dueNow', (v) => usd(v)),
+    fixedCharges,
+    recurring,
+    extraFees,
+    minimumTermPeriods: oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : unknownF('minimumTermPeriods'),
+    exitFee: oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : unknownF('exitFee'),
+  };
+  return { option, trial: o.trialDays, recurringFromTrial };
+}
+
+/**
+ * Merchant zone from explicit page wording ("All times are UTC"), shortest quote per snippet.
+ * No wording → undefined (scope.zone absent = not evidenced). Disagreement → conflict.
+ */
+function zoneFact(idx: CaptureIndex): Fact<string> | undefined {
+  const cs: Claims<string> = [];
+  for (const s of idx.visible) {
+    let best: string | null = null;
+    for (const q of candidateQuotes(s.text)) {
+      const d = deriveZone(q);
+      if (!d.ok || !checkCite({ evidenceId: s.evidenceId, quote: q }, idx).ok) continue;
+      if (best === null || q.length < best.length) best = q;
+    }
+    if (best !== null) cs.push({ value: 'UTC', cite: { evidenceId: s.evidenceId, quote: normalizeText(best) }, source: 'rules' });
+  }
+  return cs.length === 0 ? undefined : factFrom(idx, cs, 'scope.zone', (v) => v);
+}
+
+/** Deterministic scan for constructs the H model cannot represent (any entry blocks SUPPORTED). */
+function scanUnsupported(capture: CaptureResult, idx: CaptureIndex, ctx: CompileContext, out: Set<string>): void {
+  if (capture.coverage.truncated) out.add('capture_truncated');
+  if (capture.coverage.crossOriginFrames > 0) out.add('cross_origin_frames_not_captured');
+  if (!/^en\b/i.test(capture.language)) out.add('language_not_supported');
+  if (capture.capturedAt > ctx.now) out.add('capture_after_now');
+  if (capture.controls.some((c) => c.kind === 'select')) out.add('select_control_options_not_enumerated');
+  for (const s of idx.visible) {
+    const t = lc(s.text);
+    if (/\bper (?:use|minute|gb|message|request)\b|\busage[- ]based\b|\bmetered\b/.test(t)) out.add('usage_tiers');
+    if (/\bprice (?:will )?(?:increase|change)s?\b|\bintroductory (?:price|rate) (?:ends|expires)\b/.test(t)) out.add('scheduled_price_change');
+    for (const q of candidateQuotes(s.text)) {
+      const d = deriveProcessingMaxHours(q);
+      if (!d.ok && d.reason === 'business_days_not_hours') out.add('processing_in_business_days');
+      if (!d.ok && d.reason === 'days_not_hours') out.add('processing_in_days');
+    }
+  }
+  for (const s of capture.snippets) {
+    if (s.visibility !== 'suspicious') continue;
+    const t = lc(s.text);
+    if (/\$|\busd\b|\bcancel|\brenew|\btrial\b|\bcharge|\brefund|\bprice\b|\bfee\b/.test(t)) out.add('suspicious_material_text_ignored');
+  }
+}
+
+export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: CaptureResult, ctx: CompileContext): Promise<CompileResult> {
+  if (ctx.zone !== 'UTC') throw new RangeError('only UTC is supported in H');
+  const idx = indexCapture(capture);
+  const dropped: Rejection[] = [];
+  const unsupported = new Set<string>();
+  const src = asClaims(proposal, 'model');
+
+  // Re-check every claim (defence in depth; validateProposal/rules already did this).
+  const options = src.options.filter((o) => {
+    const lcCheck = checkCite(o.labelCite, idx);
+    if (!lcCheck.ok) { dropped.push({ path: `option:${o.optionKey}.labelCite`, reason: lcCheck.reason }); return false; }
+    if (!/^[a-z0-9_]{1,32}$/.test(o.optionKey)) { dropped.push({ path: `option:${o.optionKey.slice(0, 40)}`, reason: 'invalid_option_key' }); return false; }
+    return true;
+  }).map((o) => {
+    const r = <T extends FieldValue>(f: FieldId, cs: Claims<T>, k: string): Claims<T> => recheck(f, cs.map((c) => ({ ...c, cite: { ...c.cite } })), `option:${o.optionKey}.${k}`, idx, dropped);
+    return {
+      ...o,
+      dueNow: r('dueNow', o.dueNow, 'dueNow'), trialDays: r('trialDays', o.trialDays, 'trialDays'),
+      recurringAmount: r('recurringAmount', o.recurringAmount, 'recurringAmount'), recurringPeriod: r('recurringPeriod', o.recurringPeriod, 'recurringPeriod'),
+      fixedChargeCount: r('fixedChargeCount', o.fixedChargeCount, 'fixedChargeCount'), fixedChargeAmount: r('fixedChargeAmount', o.fixedChargeAmount, 'fixedChargeAmount'),
+      quantity: r('quantity', o.quantity, 'quantity'), extraFeesIncluded: r('extraFeesIncluded', o.extraFeesIncluded, 'extraFeesIncluded'),
+    };
+  });
+  const seenKeys = new Set<string>();
+  const uniqueOptions = options.filter((o) => (seenKeys.has(o.optionKey) ? false : (seenKeys.add(o.optionKey), true))).slice(0, 6);
+  if (uniqueOptions.length === 0) throw new RangeError('no valid option to compile');
+  const cc = src.cancellation;
+  const cancel = {
+    effectiveOn: recheck('effectiveOn', cc.effectiveOn.map((c) => ({ ...c, cite: { ...c.cite } })), 'cancellation.effectiveOn', idx, dropped),
+    processingMaxHours: recheck('processingMaxHours', cc.processingMaxHours.map((c) => ({ ...c, cite: { ...c.cite } })), 'cancellation.processingMaxHours', idx, dropped),
+    accessEnd: recheck('accessEnd', cc.accessEnd.map((c) => ({ ...c, cite: { ...c.cite } })), 'cancellation.accessEnd', idx, dropped),
+    deadline: recheck('deadline', cc.deadline.map((c) => ({ ...c, cite: { ...c.cite } })), 'cancellation.deadline', idx, dropped),
+  };
+
+  scanUnsupported(capture, idx, ctx, unsupported);
+  const built = uniqueOptions.map((o) => buildOption(o, idx, unsupported));
+
+  // selected option: the checked radio whose label is the option's label evidence.
+  const radios = capture.controls.filter((c) => c.kind === 'radio');
+  const checked = uniqueOptions.filter((o) => radios.some((c) => c.labelEvidenceId === o.labelCite.evidenceId && c.state === 'checked'));
+  let selectedOptionId: string;
+  const firstOption = uniqueOptions[0] as (typeof uniqueOptions)[number];
+  if (checked.length === 1 && checked[0]) selectedOptionId = checked[0].optionKey;
+  else {
+    selectedOptionId = firstOption.optionKey;
+    if (!(uniqueOptions.length === 1 && radios.length === 0)) unsupported.add('selected_option_not_observed');
+  }
+
+  // cancellation
+  const selected = built.find((b) => b.option.id === selectedOptionId) ?? built[0];
+  const deadlines = distinctValues(cancel.deadline);
+  const trialVals = distinctValues(built.flatMap((b) => b.trial));
+  let cutoff: Fact<TimeRef>;
+  if (deadlines.length > 1) cutoff = conflictF(conflictRefs(idx, cancel.deadline as Claims<FieldValue>));
+  else if (deadlines.length === 0) cutoff = unknownF('cancellation.cutoff', 'no cancellation deadline wording');
+  else if (!selected || selected.trial.length === 0 || trialVals.length !== 1) cutoff = unknownF('cancellation.cutoff', 'deadline refers to a date that is not evidenced');
+  else if (deadlines[0] === 'before_renewal' && !selected.recurringFromTrial) cutoff = unknownF('cancellation.cutoff', 'renewal date not evidenced');
+  else cutoff = { kind: 'observed', value: { kind: 'after_purchase', offset: calendarDays(trialVals[0] as number) }, refs: refsOfClaims(idx, cancel.deadline, selected.trial) };
+  const cancellation: Cancellation = {
+    effectiveOn: factFrom(idx, cancel.effectiveOn, 'cancellation.effectiveOn', (v) => v),
+    processing: factFrom(idx, cancel.processingMaxHours, 'cancellation.processing', (h) => ({ maxSec: (BigInt(h) * 3600n).toString(), maxClosed: true })),
+    cutoff,
+    inclusivity: cancel.deadline.length > 0 ? { kind: 'observed', value: 'before', refs: refsOfClaims(idx, cancel.deadline) } : unknownF('cancellation.inclusivity'),
+    accessEnd: factFrom(idx, cancel.accessEnd, 'cancellation.accessEnd', (v) => v),
+  };
+
+  // add-ons
+  const addOns: OfferAddOn[] = [];
+  const usedIds = new Set<string>();
+  for (const [i, a] of src.addOns.entries()) {
+    const lcCheck = checkCite(a.labelCite, idx);
+    if (!lcCheck.ok) { dropped.push({ path: `addOns[${i}].labelCite`, reason: lcCheck.reason }); continue; }
+    if (addOns.length >= 4) break;
+    const control = capture.controls.find((c) => c.kind === 'checkbox' && c.labelEvidenceId === lcCheck.cite.evidenceId);
+    let id = control ? control.controlId.replace(/^ctl_/, 'addon_').replace(/[^a-z0-9_]/g, '_').slice(0, 40) : `addon_${i}`;
+    while (usedIds.has(id) || seenKeys.has(id)) id = `${id}_x`;
+    usedIds.add(id);
+    const appliesTo = deriveAddOnAppliesTo(lcCheck.cite.quote);
+    if (appliesTo === null) unsupported.add(`addon_charge_timing_not_stated:${id}`);
+    if (!control) unsupported.add(`addon_selection_not_observed:${id}`);
+    const amount = recheck('addOnAmount', a.amount.map((c) => ({ ...c, cite: { ...c.cite } })), `addon:${id}.amount`, idx, dropped);
+    const optional = recheck('addOnOptional', a.optional.map((c) => ({ ...c, cite: { ...c.cite } })), `addon:${id}.optional`, idx, dropped);
+    addOns.push({
+      id, label: normalizeText(a.label).slice(0, 120) || lcCheck.cite.quote.slice(0, 120),
+      amount: factFrom(idx, amount, `addon:${id}.amount`, (v) => usd(v)),
+      appliesTo: appliesTo ?? 'due_now',
+      optional: factFrom(idx, optional, `addon:${id}.optional`, (v) => v),
+      initiallySelected: control?.state === 'checked',
+    });
+  }
+
+  // evidence registry (every captured snippet; suspicious ones keep their visibility flag)
+  const scope: SourceScope = { merchantKey: ctx.merchantKey, observedAt: capture.capturedAt, language: capture.language };
+  const zone = zoneFact(idx);
+  const evidence: Evidence[] = [];
+  for (const { snippet, norm } of idx.byId.values()) {
+    evidence.push(EvidenceSchema.parse({
+      id: snippet.evidenceId, sourceKind: 'checkout', scope: { ...scope }, revision: capture.revision, normalizedText: norm,
+      sanitizedOrigin: originOf(capture.sanitizedUrl), captureMethod: 'dom', contentDigest: `sha256:${await sha256Hex(norm)}`,
+      capturedAt: capture.capturedAt, visibility: snippet.visibility,
+      // Capture contract has no redaction flag yet (contract-change request); detect a redaction marker.
+      redaction: /\[redacted[^\]]*\]/i.test(norm) ? 'redacted' : 'none',
+    }));
+  }
+  evidence.sort((a, b) => (idx.byId.get(a.id)?.snippet.order ?? 0) - (idx.byId.get(b.id)?.snippet.order ?? 0) || (a.id < b.id ? -1 : 1));
+
+  const unsupportedList = [...unsupported].sort();
+  const offer: Offer = {
+    id: `offer_${capture.revision.slice(7, 23)}`,
+    revision: capture.revision,
+    scope: zone ? { ...scope, zone } : scope,
+    options: built.map((b) => b.option),
+    addOns,
+    selectedOptionId,
+    optionsComplete: false,
+    cancellation,
+    unsupported: unsupportedList,
+    evidenceIds: evidence.map((e) => e.id),
+  };
+  return { offer, evidence, unsupported: unsupportedList, dropped };
+}
+
+export type { OfferProposal };
