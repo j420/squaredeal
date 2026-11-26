@@ -1,0 +1,98 @@
+/**
+ * Square Deal content script (F19, F25 capture, F27 content half). Classic script, bundled as a
+ * self-contained IIFE by apps/extension/content.build.mjs. NOT declared in the manifest: the
+ * panel injects it into the top frame only, on a user click, via chrome.scripting.executeScript.
+ *
+ * Contract (ADR-005, packages/domain/src/capture.ts):
+ *   panel → content : `sd.capture` (CaptureRequestSchema, strict)        → reply CaptureResult
+ *   content → panel : `sd.revisionChanged` (RevisionChangedSchema) after a debounced mutation
+ *                     changes the semantic revision.
+ * Nothing else is accepted or sent. Messages are accepted only from this extension's own pages
+ * (sender.id === runtime id AND sender.url on the extension origin). Deviation from the brief's
+ * "no sender.tab" rule: ADR-004's fallback hosts the panel in a full extension TAB, which has a
+ * sender.tab; requiring an extension-origin sender.url rejects every content script (whose url
+ * is a web page) while still admitting that fallback.
+ *
+ * Privacy (T6): this world is NOT covered by the extension CSP. It performs no network I/O, no
+ * navigation, no DOM writes, no window.postMessage and no page-world injection (lint-banned in
+ * src/content/**, bundle-scanned and canary-tested in tests/security/content-egress.spec.ts).
+ */
+import './jitless.js'; // first: before @sd/domain constructs any schema
+import { CaptureRequestSchema, CaptureResultSchema, RevisionChangedSchema, type CaptureResult } from '@sd/domain';
+import { snapshot } from './collect.js';
+import { docElement } from './dom.js';
+
+const DEBOUNCE_MS = 300;
+const MAX_WAIT_MS = 1500;
+
+/** Symbol-keyed so a page cannot pre-empt installation by clobbering a string-named global. */
+const INSTALLED = Symbol.for('squaredeal.capture.installed.v1');
+
+function instantNow(): string {
+  return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function install(): void {
+  const g = globalThis as unknown as Record<symbol, unknown>;
+  if (g[INSTALLED]) return;
+  g[INSTALLED] = true;
+
+  const ownOrigin = chrome.runtime.getURL('');
+  let lastRevision: string | null = null;
+  let observer: MutationObserver | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let firstPending = 0;
+
+  const recheck = (): void => {
+    timer = null; firstPending = 0;
+    if (lastRevision === null) return;
+    const rev = snapshot(document).revision;
+    if (rev === lastRevision) return;
+    lastRevision = rev;
+    const msg = RevisionChangedSchema.safeParse({ type: 'sd.revisionChanged', revision: rev });
+    if (msg.success) chrome.runtime.sendMessage(msg.data).catch(() => undefined); // no listener → ignore
+  };
+  const schedule = (): void => {
+    const now = performance.now();
+    if (!firstPending) firstPending = now;
+    if (timer) clearTimeout(timer);
+    // Trailing debounce with a max wait so a page that mutates continuously cannot starve it.
+    timer = setTimeout(recheck, now - firstPending >= MAX_WAIT_MS ? 0 : DEBOUNCE_MS);
+  };
+  const onChange = (): void => schedule();
+  const startObserving = (): void => {
+    if (observer) return;
+    const root = docElement(document);
+    if (!root) return;
+    observer = new MutationObserver(schedule);
+    observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true,
+      attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'inert', 'open', 'checked', 'selected', 'disabled', 'lang'] });
+    // Checkbox/radio/select state changes are property changes that MutationObserver cannot see.
+    EventTarget.prototype.addEventListener.call(document, 'change', onChange, true);
+  };
+  const stopObserving = (): void => {
+    observer?.disconnect(); observer = null;
+    if (timer) { clearTimeout(timer); timer = null; }
+    EventTarget.prototype.removeEventListener.call(document, 'change', onChange, true);
+  };
+  globalThis.addEventListener('pagehide', stopObserving);
+
+  chrome.runtime.onMessage.addListener((message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (r: unknown) => void) => {
+    if (sender.id !== chrome.runtime.id || typeof sender.url !== 'string' || !sender.url.startsWith(ownOrigin)) return false;
+    const req = CaptureRequestSchema.safeParse(message);
+    if (!req.success) return false;
+    const snap = snapshot(document);
+    const result: CaptureResult = {
+      type: 'sd.captureResult', requestId: req.data.requestId, sanitizedUrl: snap.sanitizedUrl, revision: snap.revision,
+      capturedAt: instantNow(), language: snap.language, title: snap.title, snippets: snap.snippets, controls: snap.controls,
+      coverage: snap.coverage,
+    };
+    const checked = CaptureResultSchema.safeParse(result);
+    // An invalid self-produced result is a bug: answer null so the panel fails closed (invalid_response).
+    sendResponse(checked.success ? checked.data : null);
+    if (checked.success) { lastRevision = snap.revision; startObserving(); }
+    return false;
+  });
+}
+
+install();
