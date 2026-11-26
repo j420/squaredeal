@@ -1,7 +1,7 @@
 /** Property invariants (REVIEW §3, task I1–I8). Fixed seeds; synthetic generated offers only. */
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { addDuration, calendarDays, calendarMonths, epochSec, instantFromEpochSec, minorOf, type Cancellation, type Fact, type Intent, type Offer, type OfferAddOn, type OfferOption, type Plan } from '@sd/domain';
+import { addDuration, calendarDays, calendarMonths, epochSec, instantFromEpochSec, minorOf, type Cancellation, type Fact, type Intent, type Offer, type OfferAddOn, type Money, type OfferOption, type Plan } from '@sd/domain';
 import { evaluate, planExits, trueTotal, type EngineDecision } from '../src/index.js';
 import { obs, unk, usd } from './fixtures.js';
 
@@ -125,6 +125,25 @@ describe('engine properties', () => {
     }), runs(150));
   }, 600_000);
 
+  it('I1b: an unknown or conflicting exit fee on a cancelling plan with no positive minimum term never yields SUPPORTED and leaves a coverage gap', () => {
+    // Under a positive term the existing semantics read the fee only while the term is unfinished (F10).
+    const arb = fc.record({ c: caseArb, fee: fc.constantFrom<'unknown' | 'conflict'>('unknown', 'conflict'), term: fc.constantFrom<'na' | 'zero'>('na', 'zero'), at: fc.integer({ min: 0, max: 40 * 86400 }) });
+    fc.assert(fc.property(arb, ({ c, fee, term, at }) => {
+      const ef: Fact<unknown> = fee === 'unknown' ? unk('gen fee') : { kind: 'conflict', refs: [...ref('fee A'), ...ref('fee B')], reason: 'gen conflict' };
+      const mt: Fact<unknown> = term === 'na' ? { kind: 'not_applicable', refs: ref('no minimum term') } : obs(0);
+      const o = withOptionFact(withOptionFact(c.offer, 'exitFee', ef), 'minimumTermPeriods', mt);
+      const d = verify(o, c.intent, at);
+      expect(d.state).not.toBe('SUPPORTED_IN_MODEL');
+      const sel = o.options.find((x) => x.id === o.selectedOptionId);
+      if (!sel) throw new Error('no selected option');
+      // The recurring gap is accepted only when recurrence itself is not determinate (then the fee is unknown via it).
+      const recDeterminate = sel.recurring.kind === 'observed' || sel.recurring.kind === 'derived' || sel.recurring.kind === 'not_applicable';
+      const fields = d.coverage.gaps.flatMap((g) => ('field' in g ? [g.field] : []));
+      if (recDeterminate) expect(fields).toContain(`option:${sel.id}.exitFee`);
+      else expect(fields.includes(`option:${sel.id}.exitFee`) || fields.includes(`option:${sel.id}.recurring`)).toBe(true);
+    }), runs(1000));
+  }, 600_000);
+
   it('I3: determinism — identical input gives byte-identical JSON', () => {
     fc.assert(fc.property(caseArb, ({ offer, intent, cancel }) => {
       expect(JSON.stringify(verify(offer, intent, cancel))).toBe(JSON.stringify(verify(offer, intent, cancel)));
@@ -246,6 +265,73 @@ describe('engine properties', () => {
       if (t.projectedToHorizon !== null || t.projectedRange !== null) expect(deps).toEqual([]);
       if (d.uncertainty?.overallRange) expect(deps).toEqual([]);
     }), runs(600));
+  }, 600_000);
+
+  it('U1 (F05): group ranges are the min/max of their own world totals; the overall range is a max over groups, never a sum', () => {
+    const key = (c: Readonly<Record<string, string>>) => JSON.stringify(Object.keys(c).sort().map((k) => [k, c[k]]));
+    const minMax = (ts: (Money | null)[]): { min: Money; max: Money } | null => {
+      if (ts.length === 0 || ts.some((t) => t === null)) return null;
+      const ms = ts as Money[];
+      if (new Set(ms.map((t) => t.currency)).size !== 1) return null;
+      const sorted = [...ms].sort((a, b) => (minorOf(a) < minorOf(b) ? -1 : minorOf(a) > minorOf(b) ? 1 : 0));
+      return { min: sorted[0] as Money, max: sorted[sorted.length - 1] as Money };
+    };
+    let ranged = 0;
+    let overall = 0;
+    let multiGroup = 0;
+    let hypWithRefs = 0;
+    let current: Offer | null = null;
+    // Some hypothesis candidates carry a merchant quote (review of b7a9ba1): it must never be shown as the source.
+    const quoteHyp = (o: Offer, on: boolean): Offer => {
+      if (!on) return o;
+      const q = <T>(f: Fact<T>): Fact<T> => (f.kind === 'alternatives'
+        ? { ...f, candidates: f.candidates.map((c) => (c.source === 'hypothesis' ? { ...c, refs: ref(`hyp quote ${c.altId}`) } : c)) } : f);
+      return { ...o, cancellation: { ...o.cancellation, effectiveOn: q(o.cancellation.effectiveOn), inclusivity: q(o.cancellation.inclusivity) } };
+    };
+    const check = (d: EngineDecision): void => {
+      const u = d.uncertainty;
+      if (!u) return;
+      for (const g of u.groups) {
+        const ws = d.worlds.filter((w) => w.planId === g.planId && key(w.interpretation) === key(g.cause));
+        expect(g.outcomes.flatMap((o) => o.worldIds).sort()).toEqual(ws.map((w) => w.worldId).sort());
+        // Refs are exactly the wording-sourced refs of the chosen readings; a hypothesis reading
+        // contributes none even when it carries a quote (computed independently of src/).
+        const want = new Set<string>();
+        for (const [field, altId] of Object.entries(g.cause)) {
+          const k = /^cancellation\.(effectiveOn|inclusivity)$/.exec(field)?.[1] as 'effectiveOn' | 'inclusivity' | undefined;
+          const f = k && current ? current.cancellation[k] : undefined;
+          if (!f || f.kind !== 'alternatives') continue;
+          const c = f.candidates.find((x) => x.altId === altId);
+          if (c?.source === 'hypothesis' && c.refs.length > 0) hypWithRefs++;
+          if (c?.source === 'wording') for (const r of c.refs) want.add(r.quote);
+        }
+        expect((g.refs ?? []).map((r) => r.quote).sort()).toEqual([...want].sort());
+        if (g.range === null) continue;
+        ranged++;
+        // A range is shown only for a complete bounded group: no null total, and min/max are its own.
+        expect(minMax(ws.map((w) => w.total))).toEqual(g.range);
+      }
+      if (u.groups.some((g) => g.range === null)) expect(u.overallRange).toBeNull();
+      if (u.overallRange !== null) {
+        overall++;
+        const rs = u.groups.map((g) => g.range as { min: Money; max: Money });
+        const maxOf = rs.reduce((a, r) => (minorOf(r.max) > a ? minorOf(r.max) : a), -1n);
+        const minOf = rs.reduce((a, r) => (a === null || minorOf(r.min) < a ? minorOf(r.min) : a), null as bigint | null);
+        expect(minorOf(u.overallRange.max)).toBe(maxOf);
+        expect(minorOf(u.overallRange.min)).toBe(minOf);
+        if (rs.length >= 2) multiGroup++;
+      }
+    };
+    // Evidenced UTC zone so calendar readings do not block every range (FR-2): otherwise the property is vacuous.
+    const utcCase = fc.tuple(caseArb, fc.boolean()).map(([c, h]) => ({ ...c, offer: quoteHyp({ ...c.offer, scope: scopeOf('UTC') }, h) }));
+    fc.assert(fc.property(utcCase, ({ offer, intent, cancel }) => { current = offer; check(verify(offer, intent, cancel)); }), runs(800));
+    const anyCase = fc.tuple(caseArb, fc.boolean()).map(([c, h]) => ({ ...c, offer: quoteHyp(c.offer, h) }));
+    fc.assert(fc.property(anyCase, ({ offer, intent }) => { current = offer; check(planExits({ offer, intent, now: NOW, searchOptions: true, clarify: false })); }), runs(150));
+    expect(ranged).toBeGreaterThan(0);
+    expect(overall).toBeGreaterThan(0);
+    // Non-vacuous: the max-not-sum check ran on multi-group ranges, and quoted hypotheses were exercised.
+    expect(multiGroup).toBeGreaterThan(0);
+    expect(hypWithRefs).toBeGreaterThan(0);
   }, 600_000);
 
   it('Z1: an offer using calendar durations without an evidenced zone is never SUPPORTED (verify and plan query)', () => {

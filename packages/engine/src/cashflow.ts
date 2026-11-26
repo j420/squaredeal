@@ -543,10 +543,70 @@ export function simulate(ctx: SimCtx, choices: Readonly<Record<string, string>>,
     }
   }
 
-  // 7. Exit fee under a minimum term.
-  let exitFee: ExitFeeState = { kind: 'none' };
-  let feeLower: Amt | null = null; // known floor of an in-horizon fee whose rounding is not evidenced
+  // 7. Exit fee. Any cancelling plan accounts for option.exitFee: under a minimum term with the
+  // remaining-fraction / fixed semantics below; without a term (not applicable or 0 periods) a
+  // fixed fee applies at the effective instant, not applicable means none, and anything else is
+  // unknown (never zero).
+  let exitFee = { kind: 'none' } as ExitFeeState; // 'as': also assigned inside closures below
+  let feeLower = null as Amt | null; // (assigned in applyFee) known floor of an in-horizon fee whose rounding is not evidenced
   let feeTaint = false; // the fee (or whether it applies) rests on calendar-tainted statuses
+  /** Charge a fee of lo..hi minor (lo === hi when exact) at the effective instant. */
+  const applyFee = (lo: bigint, hi: bigint, cur: Currency, refs: EvidenceRef[], label: string, rangeLabel: string): void => {
+    if (hi > MAX_MINOR) {
+      s.gap({ kind: 'cap', factor: 'money', limit: 1e16, actual: Number(hi) });
+      exitFee = { kind: 'unknown', dependsOn: ['cap:money'] };
+    } else if (lo === hi) {
+      const amount = money(cur, lo);
+      if (eff.kind === 'exact') {
+        const inside = inH(eff.at);
+        exitFee = { kind: 'known', amount, at: at(eff.at), inHorizon: inside };
+        if (inside && lo > 0n) s.flow({ id: 'exit_fee', at: eff.at, amount, kind: 'fee', label, refs, taint: feeTaint });
+      } else {
+        const outside = eff.kind === 'range' && eff.lo >= H;
+        exitFee = { kind: 'known', amount, at: 'unknown', inHorizon: outside ? false : 'unknown' };
+        if (!outside && lo > 0n && eff.kind === 'range') for (const d of eff.deps) s.unknowns.add(d);
+      }
+    } else {
+      // MT-2: unevidenced rounding — a range, never the consumer-favourable floor.
+      const ff = f('exitFee');
+      s.gap({ kind: 'missing_field', field: ff });
+      s.open.set(ff, 'unknown');
+      const loM = money(cur, lo), hiM = money(cur, hi);
+      if (eff.kind === 'exact') {
+        const inside = inH(eff.at);
+        exitFee = { kind: 'range', lo: loM, hi: hiM, at: at(eff.at), inHorizon: inside, dependsOn: [ff] };
+        if (inside) {
+          s.unknowns.add(ff);
+          feeLower = { currency: cur, minor: lo };
+          s.uncertain.push({ id: 'exit_fee', at: at(eff.at), amount: null, label: rangeLabel, dependsOn: [ff] });
+        }
+      } else {
+        const outside = eff.kind === 'range' && eff.lo >= H;
+        exitFee = { kind: 'range', lo: loM, hi: hiM, at: 'unknown', inHorizon: outside ? false : 'unknown', dependsOn: [ff] };
+        if (!outside && eff.kind === 'range') { s.unknowns.add(ff); for (const d of eff.deps) s.unknowns.add(d); }
+      }
+    }
+  };
+  /** Exit fee when no minimum term applies (evidenced not applicable, or 0 periods). */
+  const feeWithoutTerm = (): void => {
+    const ef = s.read(f('exitFee'), option.exitFee);
+    if (ef.k === 'na') { s.step('exit_fee', 'No exit fee (evidenced not applicable)', ef.refs); return; }
+    if (ef.k === 'unk') { exitFee = { kind: 'unknown', dependsOn: [ef.field] }; return; }
+    if (ef.value.kind === 'fixed') {
+      const m = minorOf(s.money(ef.value.amount));
+      // Without a term the engine has no evidence of what triggers the fee (F10 "missing fee
+      // trigger → unknown"): 0..fee, never a definite charge on an assumed trigger.
+      s.step('exit_fee', `fixed exit fee of up to ${m} (no minimum term; whether this cancellation triggers it is not evidenced)`, ef.refs);
+      applyFee(0n, m, ef.value.amount.currency, ef.refs, 'Exit fee', 'Exit fee (trigger not evidenced)');
+      return;
+    }
+    // A fraction of the remaining term charges has no defined base without a term: unknown.
+    const ff = f('exitFee');
+    s.gap({ kind: 'missing_field', field: ff });
+    s.open.set(ff, 'unknown');
+    s.step('exit_fee', 'exit fee is a fraction of remaining term charges, but no minimum term applies: the fee base is not evidenced', ef.refs);
+    exitFee = { kind: 'unknown', dependsOn: [ff] };
+  };
   if (r !== null && rec.k === 'val') {
     const mt = s.read(f('minimumTermPeriods'), option.minimumTermPeriods);
     if (mt.k === 'unk') exitFee = { kind: 'unknown', dependsOn: [mt.field] };
@@ -588,45 +648,13 @@ export function simulate(ctx: SimCtx, choices: Readonly<Record<string, string>>,
               else { lo = q; hi = q + 1n; }
               s.step('exit_fee', `${N - m} of ${N} term charges remain; fee = ${ef.value.num}/${ef.value.den} × ${remaining} = ${lo === hi ? lo.toString() : `${lo}..${hi} (rounding not evidenced)`}${rounding ? ` (${rounding})` : ''}`, ef.refs);
             }
-            if (hi > MAX_MINOR) {
-              s.gap({ kind: 'cap', factor: 'money', limit: 1e16, actual: Number(hi) });
-              exitFee = { kind: 'unknown', dependsOn: ['cap:money'] };
-            } else if (lo === hi) {
-              const amount = money(cur, lo);
-              if (eff.kind === 'exact') {
-                const inside = inH(eff.at);
-                exitFee = { kind: 'known', amount, at: at(eff.at), inHorizon: inside };
-                if (inside && lo > 0n) s.flow({ id: 'exit_fee', at: eff.at, amount, kind: 'fee', label: 'Exit fee (minimum term)', refs: ef.refs, taint: feeTaint });
-              } else {
-                const outside = eff.kind === 'range' && eff.lo >= H;
-                exitFee = { kind: 'known', amount, at: 'unknown', inHorizon: outside ? false : 'unknown' };
-                if (!outside && lo > 0n && eff.kind === 'range') for (const d of eff.deps) s.unknowns.add(d);
-              }
-            } else {
-              // MT-2: unevidenced rounding — a range, never the consumer-favourable floor.
-              const ff = f('exitFee');
-              s.gap({ kind: 'missing_field', field: ff });
-              s.open.set(ff, 'unknown');
-              const loM = money(cur, lo), hiM = money(cur, hi);
-              if (eff.kind === 'exact') {
-                const inside = inH(eff.at);
-                exitFee = { kind: 'range', lo: loM, hi: hiM, at: at(eff.at), inHorizon: inside, dependsOn: [ff] };
-                if (inside) {
-                  s.unknowns.add(ff);
-                  feeLower = { currency: cur, minor: lo };
-                  s.uncertain.push({ id: 'exit_fee', at: at(eff.at), amount: null, label: 'Exit fee (minimum term; rounding not evidenced)', dependsOn: [ff] });
-                }
-              } else {
-                const outside = eff.kind === 'range' && eff.lo >= H;
-                exitFee = { kind: 'range', lo: loM, hi: hiM, at: 'unknown', inHorizon: outside ? false : 'unknown', dependsOn: [ff] };
-                if (!outside && eff.kind === 'range') { s.unknowns.add(ff); for (const d of eff.deps) s.unknowns.add(d); }
-              }
-            }
+            applyFee(lo, hi, cur, ef.refs, 'Exit fee (minimum term)', 'Exit fee (minimum term; rounding not evidenced)');
           } else s.step('exit_fee', 'No exit fee (evidenced not applicable)', ef.refs);
         } else s.step('exit_fee', `minimum term of ${N} charges completed before cancellation is effective`);
       }
-    }
+    } else feeWithoutTerm();
   } else if (r !== null && rec.k === 'unk') exitFee = { kind: 'unknown', dependsOn: [rec.field] };
+  else if (r !== null) feeWithoutTerm();
   // An unknown exit fee is never zero: it nulls the total unless it provably falls after the horizon.
   if (exitFee.kind === 'unknown') {
     const outside = (eff.kind === 'exact' && eff.at >= H) || (eff.kind === 'range' && eff.lo >= H);

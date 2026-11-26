@@ -2,9 +2,10 @@
  * Financial uncertainty mapping (F05): group world totals by cause (interpretation choices). A range
  * is reported only for complete bounded groups; never a sum of maxima, never an unbounded maximum.
  */
-import { isDeterminate, minorOf, type CoverageGap, type Money, type Offer } from '@sd/domain';
+import { isDeterminate, minorOf, type CoverageGap, type EvidenceRef, type Money, type Offer, type WorldChoices } from '@sd/domain';
 import type { PlanEval } from './aggregate.js';
 import { DST_FIELD, MONTH_END_FIELD, ZONE_FIELD } from './cashflow.js';
+import { fieldDescriptors } from './fields.js';
 import type { EngineWorld, Uncertainty, UncertaintyGroup, UncertaintyOutcome } from './types.js';
 import { choicesKey, cmpBig, cmpMoneyNullable, cmpStr, uniqSorted } from './util.js';
 
@@ -46,6 +47,26 @@ function rangeOf(totals: (Money | null)[]): { min: Money; max: Money } | null {
   return min && max ? { min, max } : null;
 }
 
+/**
+ * Evidence refs of the wording-sourced alternatives a cause selects (F05 "with source"). Only
+ * wording alternatives count: a hypothesis reading is not merchant evidence even if it carries a
+ * quote, and engine readings (zone, DST, month-end, overlap) and the unlisted remainder have none.
+ * Deduplicated and sorted by JSON key [evidenceId, quote, start, end], so output is independent of
+ * evidence order.
+ */
+export function causeRefs(cause: WorldChoices, offer: Offer): EvidenceRef[] {
+  const facts = new Map(fieldDescriptors(offer).map((d) => [d.id, d.fact]));
+  const seen = new Map<string, EvidenceRef>();
+  for (const [field, altId] of Object.entries(cause)) {
+    const f = facts.get(field);
+    if (!f || f.kind !== 'alternatives') continue;
+    const c = f.candidates.find((x) => x.altId === altId);
+    if (c?.source !== 'wording') continue;
+    for (const r of c?.refs ?? []) seen.set(JSON.stringify([r.evidenceId, r.quote, r.start ?? null, r.end ?? null]), r);
+  }
+  return [...seen.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, r]) => r);
+}
+
 export function uncertaintyOf(pe: PlanEval, offer: Offer): Uncertainty {
   const nonExhaustive = new Set(pe.coverage.gaps.flatMap((g) => (g.kind === 'non_exhaustive' ? [g.field] : [])));
   // Caps and unsupported constructs mean the declared space is not exhausted: no ranges (SEM-3).
@@ -81,6 +102,7 @@ export function uncertaintyOf(pe: PlanEval, offer: Offer): Uncertainty {
       interpretationEvidenced: w0.interpretationEvidenced,
       outcomes,
       range,
+      refs: causeRefs(w0.interpretation, offer),
       note: range ? 'range over all enumerated worlds for this reading (bounded, complete)'
         : outcomes.some((o) => o.total === null) ? 'some outcomes are unknown; no numeric maximum is shown'
           : dependent.length > 0 ? `totals rest on unevidenced readings (${dependent.join(', ')}); no range is shown`
