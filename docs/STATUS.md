@@ -65,7 +65,7 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 | F40 | Inference Source Badge | IN_PROGRESS | Provenance strip from actual extraction outcome (rules vs on_device) in panel; real on_device metadata NOT RUN. |
 | F41 | Disclosure Score | NOT_STARTED | — |
 | F42 | Renewal Reminders | IN_PROGRESS | ICS builder (RFC 5545, injection tests, earliest-safe cutoff when zone unevidenced) + panel download button (own-origin blob) tested in jsdom and real Chromium (panel-records e2e). Import into a real calendar NOT RUN. |
-| F43 | Interactive Test Store | PARTIAL | 12 fictional scenarios, demo clock (defaults to real time), order date, UTC clause, axe 0, zero egress (e2e). Hosted deploy NOT RUN. |
+| F43 | Interactive Test Store | PARTIAL | 12 fictional scenarios, demo clock, order date, UTC + explicit absence statements, mutation lab, axe 0, zero egress (e2e). No-install /preview/ (store + rules-only panel on the same page, no AI, connect-src 'none'): 6 Chromium e2e incl. axe at 1280/390. Hosted deploy NOT RUN; due-now/exit values pending SP-1 fix. |
 | F44 | Collective Pattern Intelligence | NOT_STARTED | — |
 | F45 | Cross-Merchant Commitment Optimizer | NOT_STARTED | — |
 | F46 | Commitment Portfolio | NOT_STARTED | — |
