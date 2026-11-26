@@ -12,9 +12,10 @@ import { EphemeralRecordStore } from '@sd/records';
 import '@sd/ui/ui.css';
 import './panel.css';
 import { createCaptureOrchestrator } from '../capture/orchestrator.js';
+import { createSelectionOrchestrator } from '../capture/selection-orchestrator.js';
 import { FIREBASE_CONFIG } from './config.js';
 import { PanelController } from './controller.js';
-import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf } from './adapters.js';
+import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
 import { App, PrivacyLog, type LocalAi, type TabChoice, type TabTargetApi } from './App.js';
 
 async function main(): Promise<void> {
@@ -49,12 +50,15 @@ async function main(): Promise<void> {
   };
 
   const orchestrator = createCaptureOrchestrator((t, m) => chrome.tabs.sendMessage(t, m, { frameId: 0 }));
+  // F08: same tab target, same content script, top frame only; reads the user's own selection.
+  const selection = createSelectionOrchestrator((t, m) => chrome.tabs.sendMessage(t, m, { frameId: 0 }));
   const controller = new PanelController({
     capture: capturePort(orchestrator, resolveTab),
     extract: extractPort,
     local: localModelPort(model),
     now: () => nowInstant(),
     merchantKeyFor,
+    selection: selectionPort(selection, resolveTab),
   });
   // Encrypted persistence is not switched on until verified on the owner's Chrome (records report §7):
   // records live in memory only and the UI says so. Never plaintext on disk.

@@ -77,3 +77,59 @@ export const RevisionChangedSchema = z.strictObject({
   revision: z.string().regex(/^sha256:[0-9a-f]{64}$/),
 });
 export type RevisionChanged = z.infer<typeof RevisionChangedSchema>;
+
+// ── F08 Evidence Hunter: user-selected text (additive; ADR-005 panel→content command) ─────────
+
+export const MAX_SELECTION_CHARS = MAX_SNIPPET_CHARS;
+export const MAX_SELECTION_HEADING_CHARS = 200;
+
+/**
+ * Panel → content: read the user's CURRENT text selection in the top frame (`want: 'selection'`),
+ * or only the page context (`want: 'page_context'`: sanitized URL, revision, language, demo-store
+ * flag — no page text). Carries no intent, money, decision, URL or selector.
+ */
+export const SelectionRequestSchema = z.strictObject({
+  type: z.literal('sd.captureSelection'),
+  requestId: z.string().regex(/^req_[a-z0-9]{8,32}$/),
+  want: z.enum(['selection', 'page_context']),
+});
+export type SelectionRequest = z.infer<typeof SelectionRequestSchema>;
+
+/**
+ * Why no text came back. Text is sent ONLY for 'ok'; every refusal carries no page text at all.
+ *  no_selection   nothing (or only whitespace) is selected in the top document
+ *  too_long       the selection exceeds MAX_SELECTION_CHARS after normalisation (never truncated)
+ *  not_visible    part of the selection is not positively visible (ADR-006 verdict) or not rendered
+ *  not_page_text  the selection touches form fields, editable text or excluded demo controls
+ *  context_only   `want: 'page_context'` — no selection was read
+ */
+export const SelectionStatusSchema = z.enum(['ok', 'no_selection', 'too_long', 'not_visible', 'not_page_text', 'context_only']);
+export type SelectionStatus = z.infer<typeof SelectionStatusSchema>;
+
+export const SelectedTextSchema = z.strictObject({
+  evidenceId: EvidenceIdSchema,
+  /** Normalised, PII-redacted selected text (same redactor as capture). */
+  text: z.string().min(1).max(MAX_SELECTION_CHARS),
+  /** Nearest visible heading before the selection (redacted), used only to judge scope. */
+  heading: z.string().min(1).max(MAX_SELECTION_HEADING_CHARS).nullable(),
+  /** Only positively visible selections are ever returned. */
+  visibility: z.literal('visible'),
+  redactions: z.number().int().min(0),
+});
+export type SelectedText = z.infer<typeof SelectedTextSchema>;
+
+export const SelectionResultSchema = z.strictObject({
+  type: z.literal('sd.selectionResult'),
+  requestId: z.string().regex(/^req_[a-z0-9]{8,32}$/),
+  status: SelectionStatusSchema,
+  /** origin + pathname only; no query, fragment or userinfo (same sanitiser as capture). */
+  sanitizedUrl: z.string().max(300),
+  /** Semantic revision of the page when the selection was read (same algorithm as capture). */
+  revision: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+  capturedAt: InstantSchema,
+  language: z.string().min(2).max(16),
+  /** True only on a build-time configured fictional demo-store origin (its clock is synthetic). */
+  demoStore: z.boolean(),
+  selection: SelectedTextSchema.nullable(),
+}).refine((r) => (r.status === 'ok') === (r.selection !== null), { message: 'selection text is present iff status is ok', path: ['selection'] });
+export type SelectionResult = z.infer<typeof SelectionResultSchema>;
