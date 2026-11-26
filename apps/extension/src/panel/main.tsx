@@ -11,11 +11,16 @@ import { N1_EXTRACT_PROMPT } from '@sd/extract';
 import { EphemeralRecordStore } from '@sd/records';
 import '@sd/ui/ui.css';
 import './panel.css';
-import { createCaptureOrchestrator } from '../capture/orchestrator.js';
+import { CONTENT_SCRIPT_FILE, createCaptureOrchestrator } from '../capture/orchestrator.js';
+import { createActionOrchestrator } from '../capture/action-orchestrator.js';
 import { FIREBASE_CONFIG } from './config.js';
 import { PanelController } from './controller.js';
 import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf } from './adapters.js';
 import { App, PrivacyLog, type LocalAi, type TabChoice, type TabTargetApi } from './App.js';
+import type { DisarmApi } from './DisarmCard.js';
+
+/** Build-time constant (build.mjs): exact demo-store origins, the same list content.js uses. */
+declare const __SD_DEMO_STORE_ORIGINS__: readonly string[];
 
 async function main(): Promise<void> {
   const root = document.getElementById('root');
@@ -49,8 +54,11 @@ async function main(): Promise<void> {
   };
 
   const orchestrator = createCaptureOrchestrator((t, m) => chrome.tabs.sendMessage(t, m, { frameId: 0 }));
+  /** The tab the latest check read (F32 actions bind to it, never to whatever tab is active later). */
+  let capturedTab: number | null = null;
+  const captureTarget = async (): Promise<number | null> => { const t = await resolveTab(); capturedTab = t; return t; };
   const controller = new PanelController({
-    capture: capturePort(orchestrator, resolveTab),
+    capture: capturePort(orchestrator, captureTarget),
     extract: extractPort,
     local: localModelPort(model),
     now: () => nowInstant(),
@@ -60,9 +68,20 @@ async function main(): Promise<void> {
   // records live in memory only and the UI says so. Never plaintext on disk.
   const records = new EphemeralRecordStore('real');
 
+  // F32: the content script is re-injected (idempotent) to learn the top frame's documentId, and the
+  // action is sent to exactly that document; a navigated tab cannot receive it.
+  const actions = createActionOrchestrator({
+    locate: async (tabId) => {
+      const [res] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: [CONTENT_SCRIPT_FILE] });
+      return res?.documentId ?? null;
+    },
+    send: (tabId, documentId, msg) => chrome.tabs.sendMessage(tabId, msg, documentId ? { frameId: 0, documentId } : { frameId: 0 }),
+  });
+  const disarm: DisarmApi = { demoOrigins: __SD_DEMO_STORE_ORIGINS__, orchestrator: actions, capturedTab: () => capturedTab };
+
   createRoot(root).render(
     <StrictMode>
-      <App controller={controller} local={local} privacy={privacy} target={target} records={records} clock={() => nowInstant()} />
+      <App controller={controller} local={local} privacy={privacy} target={target} records={records} clock={() => nowInstant()} disarm={disarm} />
     </StrictMode>,
   );
 }

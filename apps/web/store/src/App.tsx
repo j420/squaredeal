@@ -71,6 +71,18 @@ function Checkout({ page, st, dispatch, tk, clauseText }: CheckoutProps): ReactE
   const clauseById = new Map(page.clauses.map((c) => [c.id, c]));
   const total = sumCents([plan.todayCents, st.addOnChecked ? page.addOn.cents : 0n, page.fee?.cents ?? 0n]);
   const addOnDesc = useId();
+  // Supported fictional control for Square Deal's "Untick add-on (preview)" (F32). The extension
+  // changes this box the way assistive tools do — it sets `checked` and fires input + change, never
+  // a click — but React only maps clicks to onChange for checkboxes, so native change events are
+  // mirrored into state too. A real click fires both paths with the same value (idempotent).
+  const addOnRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const el = addOnRef.current;
+    if (!el) return undefined;
+    const onNativeChange = (): void => dispatch({ type: 'addOn', checked: el.checked });
+    el.addEventListener('change', onNativeChange);
+    return () => el.removeEventListener('change', onNativeChange);
+  }, [dispatch]);
 
   return (
     <main className="checkout" id="checkout">
@@ -102,7 +114,7 @@ function Checkout({ page, st, dispatch, tk, clauseText }: CheckoutProps): ReactE
       <section aria-labelledby="addon-h" className="card">
         <h2 id="addon-h">Extras</h2>
         <div className="addon">
-          <input type="checkbox" id="addon" checked={st.addOnChecked} aria-describedby={addOnDesc}
+          <input type="checkbox" id="addon" ref={addOnRef} checked={st.addOnChecked} aria-describedby={addOnDesc}
             onChange={(e) => dispatch({ type: 'addOn', checked: e.currentTarget.checked })} />
           <label htmlFor="addon">Add {page.addOn.name} — {formatUsd(page.addOn.cents)}{page.addOn.cadence}</label>
           <p id={addOnDesc} className="hint">{page.addOn.description}</p>
