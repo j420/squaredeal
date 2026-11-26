@@ -34,7 +34,14 @@ export function CrashTestCard(p: CrashTestCardProps): ReactNode {
         <p className="sd-headline">{v.headline}</p>
         {v.conditional.length > 0 ? (
           <ul className="sd-scenarios" aria-label="What happens in each case">
-            {v.conditional.map((s) => <li key={s} className="sd-scenario">{s}</li>)}
+            {v.conditionalLines.map((l) => (
+              <li key={l.key} className={`sd-scenario${l.adverse ? ' sd-scenario--conflict' : ''}`}>
+                <span className="sd-scenario__tag">
+                  <span aria-hidden="true">{l.adverse ? '✕ ' : '✓ '}</span>{l.adverse ? 'Conflicts' : 'No conflict'}
+                </span>{' '}
+                {l.sentence}
+              </li>
+            ))}
           </ul>
         ) : null}
       </div>

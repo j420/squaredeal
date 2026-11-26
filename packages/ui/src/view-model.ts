@@ -128,6 +128,8 @@ export type DecisionView = {
   headline: string;
   /** Hero conditional sentence built from the actual outcome groups and breakpoint (empty if none). */
   conditional: string[];
+  /** Same lines as `conditional`, with whether each modeled case conflicts with a requirement. */
+  conditionalLines: ScenarioLine[];
   groups: OutcomeGroupView[];
   overallRange: string | null;
   breakpoint: string | null;
@@ -356,7 +358,8 @@ export function decisionView({ decision: d, offer, intent, exitPlan }: DecisionV
   // Hero: the most consequential line of each reading, adverse readings first.
   const heads = groups.map((g) => g.lines[0]).filter((l): l is ScenarioLine => l !== undefined);
   heads.sort((a, b) => Number(b.adverse) - Number(a.adverse) || cmpMinor(a.total, b.total));
-  const conditional = groups.length > 1 || (groups[0]?.lines.length ?? 0) > 1 ? heads.map((l) => l.sentence) : heads.slice(0, 1).map((l) => l.sentence);
+  const conditionalLines = groups.length > 1 || (groups[0]?.lines.length ?? 0) > 1 ? heads : heads.slice(0, 1);
+  const conditional = conditionalLines.map((l) => l.sentence);
 
   const worldById = new Map(d.worlds.map((w) => [w.worldId, w]));
   const witnessSentences = (definite: boolean): string[] => uniq(d.witnesses.filter((x) => x.definite === definite).flatMap((x) => {
@@ -382,7 +385,7 @@ export function decisionView({ decision: d, offer, intent, exitPlan }: DecisionV
     ...d.coverage.gaps.flatMap((g) => ('field' in g ? [g.field] : [])),
   ]);
   if (d.breakpoints.length > 0) { relevantFields.add('cancellation.processing'); relevantFields.add('cancellation.cutoff'); }
-  const witnessRefs: QuoteRef[] = d.witnesses.flatMap((x) => worldById.get(x.worldId)?.cashflows.flatMap((c) => c.refs.map((r) => ({ ...r, field: null, fieldLabel: c.label }))) ?? []);
+  const witnessRefs: QuoteRef[] = d.witnesses.flatMap((x) => worldById.get(x.worldId)?.cashflows.flatMap((c) => c.refs.map((r) => ({ ...r, field: null, fieldLabel: c.label.toLowerCase() }))) ?? []);
   const quotes = dedupeQuotes([...(offer ? quotesForFields(offer, relevantFields) : []), ...witnessRefs]);
 
   return {
@@ -390,6 +393,7 @@ export function decisionView({ decision: d, offer, intent, exitPlan }: DecisionV
     pill,
     headline: pill.headline,
     conditional,
+    conditionalLines,
     groups,
     overallRange: d.uncertainty?.overallRange ? `${fmtMoney(d.uncertainty.overallRange.min)} to ${fmtMoney(d.uncertainty.overallRange.max)}` : null,
     breakpoint: d.state === 'STALE' || d.state === 'UNAVAILABLE' ? null : breakpointText(d, planId),

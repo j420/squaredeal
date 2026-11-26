@@ -41,6 +41,11 @@ function audit(root: HTMLElement): string[] {
   for (const el of root.querySelectorAll<HTMLElement>('button, [role="button"]')) {
     if (!nameOfButton(el)) problems.push(`unnamed button ${el.outerHTML.slice(0, 80)}`);
   }
+  // WCAG 2.5.3 label-in-name: an aria-label must contain the visible text (axe label-content-name-mismatch).
+  for (const el of root.querySelectorAll<HTMLElement>('button[aria-label], a[aria-label], [role="button"][aria-label]')) {
+    const visible = (el.textContent ?? '').trim().toLowerCase();
+    if (visible && !(el.getAttribute('aria-label') ?? '').toLowerCase().includes(visible)) problems.push(`label-in-name mismatch "${visible}"`);
+  }
   const ids = [...root.querySelectorAll('[id]')].map((e) => e.id);
   const dup = ids.filter((id, i) => ids.indexOf(id) !== i);
   if (dup.length) problems.push(`duplicate ids ${dup.join(',')}`);
@@ -87,7 +92,7 @@ describe('a11y markup', () => {
     // slider paired with a number input and ±1 h buttons (REVIEW §4 accessibility acceptance)
     expect(container.querySelector('input[type="range"]')).not.toBeNull();
     expect(container.querySelector('input[type="number"]')).not.toBeNull();
-    expect([...container.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))).toEqual(expect.arrayContaining(['1 hour earlier', '1 hour later', '1 day earlier', '1 day later']));
+    expect([...container.querySelectorAll('button')].map((b) => b.textContent)).toEqual(expect.arrayContaining(['1 h earlier', '1 h later', '1 day earlier', '1 day later']));
   });
 
   it('the audit itself detects problems (negative control)', () => {
@@ -97,6 +102,7 @@ describe('a11y markup', () => {
         <button type="button" />
         <span id="dup" /><span id="dup" />
         <p aria-describedby="missing-id">x</p>
+        <button type="button" aria-label="one hour later">+1 h</button>
       </div>,
     );
     const p = audit(container);
@@ -104,5 +110,6 @@ describe('a11y markup', () => {
     expect(p.some((x) => x.startsWith('unnamed button'))).toBe(true);
     expect(p.some((x) => x.startsWith('duplicate ids'))).toBe(true);
     expect(p.some((x) => x.includes('missing #missing-id'))).toBe(true);
+    expect(p.some((x) => x.startsWith('label-in-name mismatch'))).toBe(true);
   });
 });

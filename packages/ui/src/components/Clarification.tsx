@@ -18,7 +18,7 @@ export function Clarification({ decision, offer, intent, onAnswer }: Clarificati
   if (!v) return null;
   return (
     <section className="sd-card sd-clarify" aria-labelledby={`${id}-t`}>
-      <h3 className="sd-card__title" id={`${id}-t`}>Fill the gap</h3>
+      <h3 className="sd-card__title" id={`${id}-t`}>Next question to check</h3>
       <p className="sd-muted">About: {v.topic}</p>
       <p className="sd-question">{v.question}</p>
       <h4 className="sd-subhead">Why this question first</h4>

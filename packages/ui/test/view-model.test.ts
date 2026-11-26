@@ -40,7 +40,7 @@ describe('result copy map', () => {
     for (const f of ALL_CASES) {
       const c = f();
       const views: unknown[] = [
-        { ...dv(c), state: undefined, pill: { ...dv(c).pill, state: undefined, tone: undefined, shape: undefined }, modelNotes: undefined, quotes: undefined, chips: dv(c).chips.map((x) => x.text), groups: dv(c).groups.map((g) => [g.cause, g.lines.map((l) => l.sentence), g.range, g.note]) },
+        { ...dv(c), state: undefined, pill: { ...dv(c).pill, state: undefined, tone: undefined, shape: undefined }, modelNotes: undefined, quotes: undefined, chips: dv(c).chips.map((x) => x.text), conditionalLines: dv(c).conditionalLines.map((l) => l.sentence), groups: dv(c).groups.map((g) => [g.cause, g.lines.map((l) => l.sentence), g.range, g.note]) },
         trueTotalView(c.total, c.offer).components.map((x) => [x.label, x.amount, x.detail]),
         { ...trueTotalView(c.total, c.offer), components: undefined },
         c.exitPlan ? { ...exitPlanView(c.exitPlan, c.offer), state: undefined, pill: undefined, candidates: exitPlanView(c.exitPlan, c.offer).candidates.map((x) => [x.text, x.result, x.worst]), plan: exitPlanView(c.exitPlan, c.offer).plan?.text, ties: exitPlanView(c.exitPlan, c.offer).ties.map((t) => t.text) } : null,

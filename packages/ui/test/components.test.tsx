@@ -135,7 +135,7 @@ describe('FutureLab (F02)', () => {
   it('±1 h / ±1 day buttons, slider and paired number input all emit exact instants', () => {
     const onChange = vi.fn();
     render(<FutureLab purchaseAt={B_NOW} horizonEnd="2027-12-01T00:00:00Z" value="2026-12-02T12:00:00Z" onChange={onChange} />);
-    fireEvent.click(screen.getByRole('button', { name: '1 hour later' }));
+    fireEvent.click(screen.getByRole('button', { name: '1 h later' }));
     fireEvent.click(screen.getByRole('button', { name: '1 day earlier' }));
     fireEvent.change(screen.getByLabelText('Hours after purchase'), { target: { value: '48' } });
     fireEvent.change(screen.getByLabelText('Cancellation request, hours after purchase (slider)'), { target: { value: '0' } });
@@ -165,7 +165,7 @@ describe('FutureLab (F02)', () => {
     fireEvent.click(screen.getByLabelText('Don’t cancel'));
     expect(onChange).toHaveBeenLastCalledWith(null);
     rerender(<FutureLab purchaseAt={B_NOW} horizonEnd="2027-12-01T00:00:00Z" value={null} onChange={onChange} />);
-    expect((screen.getByRole('button', { name: '1 hour later' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '1 h later' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText('No cancellation request.')).toBeTruthy();
   });
 });

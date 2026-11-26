@@ -77,10 +77,10 @@ export function FutureLab(p: FutureLabProps): ReactNode {
           onChange={(e) => { const n = e.currentTarget.valueAsNumber; if (Number.isInteger(n) && n >= 0) emit(P + BigInt(n) * HOUR); }} />
       </div>
       <div className="sd-steppers" role="group" aria-label="Move the cancellation request">
-        <button type="button" className="sd-button" disabled={disabled || cur <= P} onClick={() => step(-DAY)} aria-label="1 day earlier">−1 day</button>
-        <button type="button" className="sd-button" disabled={disabled || cur <= P} onClick={() => step(-HOUR)} aria-label="1 hour earlier">−1 h</button>
-        <button type="button" className="sd-button" disabled={disabled || cur >= last} onClick={() => step(HOUR)} aria-label="1 hour later">+1 h</button>
-        <button type="button" className="sd-button" disabled={disabled || cur >= last} onClick={() => step(DAY)} aria-label="1 day later">+1 day</button>
+        <button type="button" className="sd-button" disabled={disabled || cur <= P} onClick={() => step(-DAY)}>1 day earlier</button>
+        <button type="button" className="sd-button" disabled={disabled || cur <= P} onClick={() => step(-HOUR)}>1 h earlier</button>
+        <button type="button" className="sd-button" disabled={disabled || cur >= last} onClick={() => step(HOUR)}>1 h later</button>
+        <button type="button" className="sd-button" disabled={disabled || cur >= last} onClick={() => step(DAY)}>1 day later</button>
       </div>
       <div className="sd-field">
         <label htmlFor={`${id}-exact`}>Exact time (UTC)</label>
