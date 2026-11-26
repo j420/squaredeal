@@ -10,5 +10,6 @@ export default defineConfig({
   projects: [
     { name: 'security', testDir: 'tests/security' },
     { name: 'e2e', testDir: 'tests/e2e' },
+    { name: 'records-browser', testDir: 'packages/records/test/browser' },
   ],
 });
