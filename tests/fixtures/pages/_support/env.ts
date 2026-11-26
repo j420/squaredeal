@@ -103,7 +103,8 @@ export async function openFixture(e: Env, path: string, origin: string = SHOP): 
   const page = await e.ctx.newPage();
   await page.goto(`${origin}/${path}`);
   await page.waitForLoadState('load');
-  // Exact URL match (several tabs may show the same fixture with different queries).
+  // Exact match on origin, path and query (several tabs may show the same fixture with different
+  // queries); the fragment is ignored because pages such as the store rewrite it with replaceState.
   const tabId = await e.harness.evaluate((u) => globalThis.__sdCaptureHarness.tabIdFor(u), page.url());
   return { page, tabId };
 }
