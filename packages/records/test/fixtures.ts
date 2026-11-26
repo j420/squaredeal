@@ -36,9 +36,10 @@ export function oneTimeOption(): OfferOption {
     extraFees: na('Taxes included'), minimumTermPeriods: na(QUOTE_ONE), exitFee: na(QUOTE_ONE),
   };
 }
-export function offerOf(opt: OfferOption, planId: string): Offer {
+export function offerOf(opt: OfferOption, planId: string, zone: 'evidenced' | 'missing' = 'evidenced'): Offer {
   return {
-    id: 'offer_d', revision: 'rev_d1', scope: { merchantKey: 'fictional-streams', planId, observedAt: PURCHASE, language: 'en' },
+    id: 'offer_d', revision: 'rev_d1',
+    scope: { merchantKey: 'fictional-streams', planId, observedAt: PURCHASE, language: 'en', ...(zone === 'evidenced' ? { zone: obs('UTC', 'All times are in UTC') } : {}) },
     options: [opt], addOns: [], selectedOptionId: opt.id, optionsComplete: true,
     cancellation: {
       effectiveOn: obs('request', 'Cancellation takes effect when you request it'),
@@ -57,9 +58,9 @@ export function intentOf(over: Partial<Intent> = {}): Intent {
   };
 }
 
-export function receiptFor(kind: 'intro' | 'onetime', opts: { intent?: Partial<Intent>; postingDelay?: PostingDelay; cancel?: Offer['cancellation']; plan?: Plan } = {}): ReceiptRecord {
+export function receiptFor(kind: 'intro' | 'onetime', opts: { intent?: Partial<Intent>; postingDelay?: PostingDelay; cancel?: Offer['cancellation']; plan?: Plan; zone?: 'evidenced' | 'missing' } = {}): ReceiptRecord {
   const opt = kind === 'intro' ? introOption() : oneTimeOption();
-  const offer = offerOf(opt, opt.id);
+  const offer = offerOf(opt, opt.id, opts.zone ?? 'evidenced');
   if (opts.cancel) offer.cancellation = opts.cancel;
   const intent = intentOf(opts.intent);
   const decision = evaluate({ offer, intent, now: PURCHASE, clarify: false, ...(opts.plan ? { plans: [opts.plan] } : {}) });

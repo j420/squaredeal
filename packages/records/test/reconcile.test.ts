@@ -81,6 +81,14 @@ describe('F18 oracle D: (modelConsistency, intentConsistency) pair', () => {
     expect(reconcile(charge(999, '2026-12-26T12:00:00Z'), intro).modelConsistency).toBe('consistent');
   });
 
+  it('saved decision without an evidenced merchant zone (coverage gap) → unresolved, never a discrepancy', () => {
+    const noZone = receiptFor('intro', { zone: 'missing' });
+    expect(noZone.decision.coverageComplete).toBe(false);
+    expect(reconcile(charge(1498, '2027-02-26T18:30:00Z'), noZone)).toMatchObject({ modelConsistency: 'unresolved', reasons: ['model_coverage_incomplete'] });
+    // a same-day exact match is still consistent with the saved model
+    expect(reconcile(charge(1499, '2027-02-26T18:30:00Z'), noZone).modelConsistency).toBe('consistent');
+  });
+
   it('outside the saved horizon → unresolved, not discrepancy', () => {
     expect(reconcile(charge(2000, '2028-01-05T00:00:00Z'), intro).reasons).toContain('outside_saved_horizon');
     const before = reconcile(charge(2000, '2026-11-20T00:00:00Z'), intro);

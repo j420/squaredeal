@@ -130,7 +130,7 @@ export type CreateReceiptInput = {
   intent: Intent;
   /** A 'verify' decision for the plan the user actually followed (one plan → one purchase time). */
   decision: EngineDecision;
-  /** Zone passed to the engine (default 'UTC'). */
+  /** Computing zone passed to the engine when offer.scope.zone is not evidenced (default 'UTC'). */
   zone?: string;
   postingDelay?: PostingDelay;
 };
@@ -155,8 +155,12 @@ export function createReceiptRecord(input: CreateReceiptInput): ReceiptRecord {
   if (!first) issues.push('decision has no worlds (stale/unavailable decisions cannot back a receipt)');
   const opt = first ? offer.options.find((o) => o.id === first.plan.optionId) : undefined;
   if (first && !opt) issues.push('plan option not in offer');
+  // Same zone the engine computed in: the evidenced scope zone when determinate, else the input zone.
+  const zf = offer.scope.zone;
+  const evidencedZone = zf && (zf.kind === 'observed' || zf.kind === 'derived') ? zf.value : null;
+  if (evidencedZone !== null && input.zone !== undefined && input.zone !== evidencedZone) issues.push('zone differs from the evidenced offer.scope.zone');
   if (issues.length > 0 || !first || !opt) throw new ReceiptInputError(issues);
-  const zone = input.zone ?? 'UTC';
+  const zone = evidencedZone ?? input.zone ?? 'UTC';
   const parsed = ReceiptRecordSchema.safeParse({
     dataVersion: RECEIPT_DATA_VERSION,
     receiptId: input.receiptId,

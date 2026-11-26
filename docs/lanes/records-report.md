@@ -16,7 +16,7 @@ Fake IndexedDB (`fake-indexeddb`) is used in unit tests only and is labelled as 
 | `packages/records/src/ics.ts` | `computeReminder`, `reminderInputFromReceipt`, `buildIcs`, `escapeText`, `foldLine`, `validateIcs` (F42). |
 | `packages/records/src/draft.ts` | `buildRequestDraft`, `checkDraftGrounded`, `approveDraft`/`isApprovalCurrent` (F37/F20 local template). |
 | `packages/records/src/util.ts`, `index.ts` | canonical JSON, SHA-256, random ids; public exports. |
-| `packages/records/test/*.test.ts`, `status.prop.ts`, `fixtures.ts` | 67 unit + 2 property tests. Fixtures run the **real engine** (`evaluate`) to produce saved decisions; no hand-written worlds. |
+| `packages/records/test/*.test.ts`, `status.prop.ts`, `fixtures.ts` | 68 unit + 2 property tests. Fixtures run the **real engine** (`evaluate`) to produce saved decisions; no hand-written worlds. |
 | `packages/records/test/browser/records-restart.spec.ts` | Playwright real-browser restart/tamper proof. |
 | `packages/records/test/browser/proof/2026-11-26-records-restart.txt` | Captured output of that run. |
 | `apps/extension/test-pages/records-harness.{html,ts}` | TEST-build-only harness page driven by the spec. |
@@ -161,7 +161,17 @@ A one-off cleanup script I ran to replace literal invisible characters with `\uX
 not the runtime `.js`). They were restored byte-for-byte from the official `npm pack zod@4.6.7` tarball (`diff -r` against the tarball:
 empty) and `pnpm store status` reports "Packages in the store are untouched". No repository file outside this lane was changed.
 
-## 10. Git
+## 10. Merge of the lead branch (26 Nov, owner-approved in this session)
 
-Commits on `claude/lane-records`. **Push status:** the push was blocked by the session's permission classifier; commits are local until
-the owner approves the push.
+Merged `claude/sharp-mendel-4xqboq` @ `6d1325e` (engine G1 review fixes + lane push allow rule). The new engine computes calendar
+arithmetic in the evidenced `offer.scope.zone` and reports a `scope.zone` coverage gap without one, so 5 records tests went red:
+my fixtures had no zone, coverage became incomplete and reconciliation (correctly) refused to call anything a discrepancy.
+Fix, inside lane paths only: `createReceiptRecord` stores the zone the engine computed in (evidenced scope zone, else input zone;
+mismatch rejected); fixtures and the harness evidence `zone: UTC`; new test: a saved decision without an evidenced zone → unresolved
+(`model_coverage_incomplete`), never a discrepancy. After the merge: `pnpm test:unit` 240/240, `pnpm test:property` 14/14, tsc/eslint
+clean, depcruise `no dependency violations found (70 modules, 194 dependencies cruised)`, real-Chromium restart spec 1/1 (proof file updated).
+Lead wiring in §2 is still outstanding on the lead branch (`records-harness` absent from build.mjs, verify-release.mjs, playwright.config.ts).
+
+## 11. Git
+
+Commits on `claude/lane-records`, pushed after the owner approved the merge-and-push in this session.

@@ -26,7 +26,7 @@ const usd = (minor: number) => money('USD', BigInt(minor));
 function syntheticReceipt(): ReceiptRecord {
   const q = '$9.99/month for your first 3 months, then $14.99/month';
   const offer: Offer = {
-    id: 'offer_h', revision: 'rev_h1', scope: { merchantKey: 'fictional-streams', planId: 'plus_monthly', observedAt: PURCHASE, language: 'en' },
+    id: 'offer_h', revision: 'rev_h1', scope: { merchantKey: 'fictional-streams', planId: 'plus_monthly', observedAt: PURCHASE, language: 'en', zone: obs('UTC', 'All times are in UTC') },
     options: [{
       id: 'plus_monthly', label: 'Plus monthly', quantity: obs(1, 'one membership'), dueNow: obs(usd(999), q),
       fixedCharges: obs({ amount: usd(999), count: 2, period: calendarMonths(1), first: { kind: 'after_purchase', offset: calendarMonths(1) } }, q),
