@@ -1,0 +1,123 @@
+/**
+ * Controller tests with REAL engine, fake capture/extract ports and a fake local model.
+ * Fake model = logic test only (never real inference).
+ */
+import { describe, expect, it, vi } from 'vitest';
+import type { CaptureResult, InferenceOutcome, Intent, Offer, OfferProposal } from '@sd/domain';
+import { PanelController, type ControllerDeps, type ExtractPort } from '../src/panel/controller.js';
+import { offer, option, obs, usd, intent as mkIntent } from '../../../packages/engine/test/fixtures.js';
+
+const cap = (revision: string): CaptureResult => ({
+  type: 'sd.captureResult', requestId: 'req_abcdefgh', sanitizedUrl: 'https://store.example/checkout', revision,
+  capturedAt: '2026-12-01T00:00:00Z', language: 'en', title: 'Checkout', snippets: [], controls: [],
+  coverage: { crossOriginFrames: 0, truncated: false, excludedSensitiveFields: 0 },
+});
+const REV1 = 'sha256:' + '1'.repeat(64), REV2 = 'sha256:' + '2'.repeat(64);
+const emptyProposal = { options: [], cancellation: {}, addOns: [] } as unknown as OfferProposal;
+const theOffer: Offer = offer({ options: [option('one_time', { dueNow: obs(usd(2699)) })] });
+
+function deps(over: Partial<ControllerDeps> = {}, localResult?: () => Promise<InferenceOutcome<unknown>>) {
+  let revCb: (r: string) => void = () => undefined;
+  const captures: string[] = [REV1];
+  const extract: ExtractPort = {
+    rules: vi.fn(() => emptyProposal),
+    validate: vi.fn((p) => ({ proposal: p as OfferProposal, rejected: [] })),
+    merge: vi.fn((a) => a),
+    compile: vi.fn(async () => ({ offer: theOffer, evidence: [], unsupported: [] })),
+    modelPayload: vi.fn(() => [{ evidenceId: 'ev_1', text: 'synthetic' }]),
+  };
+  const local = localResult ? { generate: vi.fn(localResult) } : null;
+  const d: ControllerDeps = {
+    capture: { capture: vi.fn(async () => cap(captures.shift() ?? REV1)), onRevisionChanged: (cb) => { revCb = cb; return () => undefined; } },
+    extract, local, now: () => '2026-12-01T00:00:00Z', merchantKeyFor: () => 'fictional-store', ...over,
+  };
+  return { d, extract, local, fireRevision: (r: string) => revCb(r), captures };
+}
+const confirmed = (): Intent => mkIntent({ maxTotal: usd(3000) });
+
+describe('PanelController', () => {
+  it('rules-only when no local model; source labelled rules', async () => {
+    const { d } = deps();
+    const c = new PanelController(d); c.setIntent(confirmed());
+    await c.check();
+    const s = c.state; expect(s.phase).toBe('ready');
+    if (s.phase !== 'ready') return;
+    expect(s.extraction).toMatchObject({ source: 'rules', modelOutcome: 'not_attempted' });
+    expect(s.verify?.state).toBeDefined();
+  });
+
+  it('accepted on-device proposal is validated and labelled on_device', async () => {
+    const { d, extract } = deps({}, async () => ({ ok: true, value: emptyProposal, source: 'on_device', durationMs: 5, promptId: 'N1', promptVersion: 'n1-1' }));
+    const c = new PanelController(d); await c.check();
+    const s = c.state; if (s.phase !== 'ready') throw new Error(s.phase);
+    expect(s.extraction).toMatchObject({ source: 'on_device', modelOutcome: 'accepted' });
+    expect(extract.validate).toHaveBeenCalledTimes(2); // rules AND model output both validated
+  });
+
+  it('model failure or non-local source falls back to rules with the reason recorded', async () => {
+    for (const out of [
+      { ok: false, reason: 'capability_missing', source: 'unavailable', detail: 'x' },
+      { ok: false, reason: 'source_mismatch', source: 'in_cloud', detail: 'x' },
+    ] as InferenceOutcome<unknown>[]) {
+      const { d } = deps({}, async () => out);
+      const c = new PanelController(d); await c.check();
+      const s = c.state; if (s.phase !== 'ready') throw new Error(s.phase);
+      expect(s.extraction.source).toBe('rules');
+      expect(s.extraction.modelOutcome).toBe('failed');
+    }
+  });
+
+  it('no intent → no engine decision; unconfirmed intent rejected', async () => {
+    const { d } = deps();
+    const c = new PanelController(d); await c.check();
+    const s = c.state; if (s.phase !== 'ready') throw new Error(s.phase);
+    expect(s.verify).toBeNull();
+    expect(() => c.setIntent({ ...confirmed(), explicitlyConfirmed: false as unknown as true })).toThrow();
+  });
+
+  it('intent change re-runs only the engine (no model call) — F02/F11', async () => {
+    const { d, local } = deps({}, async () => ({ ok: true, value: emptyProposal, source: 'on_device', durationMs: 1, promptId: 'N1', promptVersion: 'v' }));
+    const c = new PanelController(d); c.setIntent(confirmed()); await c.check();
+    const before = (c.state as { verify: { state: string } }).verify.state;
+    c.setIntent(mkIntent({ maxTotal: usd(2000) }));
+    const after = (c.state as { verify: { state: string } }).verify.state;
+    expect(local!.generate).toHaveBeenCalledTimes(1);
+    expect(before).not.toBe(after); // $26.99 fits $30 but not $20
+  });
+
+  it('F19: revision change marks the result STALE (engine state STALE)', async () => {
+    const { d, fireRevision } = deps();
+    const c = new PanelController(d); c.setIntent(confirmed()); await c.check();
+    fireRevision(REV2);
+    const s = c.state; expect(s.phase).toBe('stale');
+    if (s.phase === 'stale') { expect(s.verify?.state).toBe('STALE'); expect(s.plan).toBeNull(); }
+  });
+
+  it('F19: revision change during an in-flight model call discards the late result', async () => {
+    let release: (v: InferenceOutcome<unknown>) => void = () => undefined;
+    const { d, fireRevision } = deps({}, () => new Promise((r) => { release = r; }));
+    const c = new PanelController(d); c.setIntent(confirmed());
+    const p = c.check();
+    await vi.waitFor(() => expect(c.state.phase).toBe('extracting'));
+    fireRevision(REV2);
+    release({ ok: true, value: emptyProposal, source: 'on_device', durationMs: 1, promptId: 'N1', promptVersion: 'v' });
+    await p;
+    expect(c.state.phase).toBe('interrupted'); // late result discarded; user must re-check
+  });
+
+  it('a newer check supersedes an older in-flight check (out-of-order safe)', async () => {
+    const releases: ((v: InferenceOutcome<unknown>) => void)[] = [];
+    const { d, captures } = deps({}, () => new Promise((r) => { releases.push(r); }));
+    captures.push(REV2);
+    const c = new PanelController(d); c.setIntent(confirmed());
+    const p1 = c.check(); await vi.waitFor(() => expect(releases.length).toBe(1));
+    const p2 = c.check(); await vi.waitFor(() => expect(releases.length).toBe(2));
+    releases[1]!({ ok: true, value: emptyProposal, source: 'on_device', durationMs: 1, promptId: 'N1', promptVersion: 'v' });
+    await p2;
+    releases[0]!({ ok: false, reason: 'timeout', source: 'unknown', detail: 'late' });
+    await p1;
+    const s = c.state; if (s.phase !== 'ready') throw new Error(s.phase);
+    expect(s.capture.revision).toBe(REV2);
+    expect(s.extraction.source).toBe('on_device');
+  });
+});

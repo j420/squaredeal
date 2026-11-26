@@ -20,5 +20,9 @@ export const IntentSchema = z.strictObject({
   accessUntil: InstantSchema.optional(),
   explicitlyConfirmed: z.literal(true),
   confirmedAt: InstantSchema,
+}).refine((i) => (i.maxTotal === undefined || i.maxTotal.currency === i.currency) && (i.maxExitFee === undefined || i.maxExitFee.currency === i.currency), {
+  // G1 review MT-10: budgets are never compared across currencies; an intent whose limits are in
+  // another currency than its own is rejected (currency is never coerced).
+  message: 'maxTotal and maxExitFee must be in the intent currency', path: ['currency'],
 });
 export type Intent = z.infer<typeof IntentSchema>;

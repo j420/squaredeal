@@ -38,16 +38,26 @@ export function delayBreakpoints(pe: PlanEval): { breakpoints: Breakpoint[]; non
         nonMonotone.push({ planId: pe.planId, interpretation, param: 'processingSec', constraintId: c, sequence: seq.map((x) => ({ value: x.d.toString(), verdict: x.verdict })) });
         continue;
       }
-      const i = seq.findIndex((x) => x.verdict !== first.verdict);
-      const u = seq[i - 1], v = seq[i];
-      if (!u || !v || v.d - u.d !== 1n) continue; // not adjacent: threshold not exact within the atoms
-      let side: Breakpoint['side'];
-      let threshold: bigint;
-      if (v.verdict === 'UNK' && boundary.has(v.d.toString())) { side = 'unknown'; threshold = v.d; }
-      else if (boundary.has(v.d.toString())) { side = 'closed'; threshold = v.d; }
-      else if (boundary.has(u.d.toString())) { side = 'open'; threshold = u.d; }
-      else { side = 'closed'; threshold = v.d; }
-      breakpoints.push({ planId: pe.planId, interpretation, param: 'processingSec', constraintId: c, threshold: threshold.toString(), at: at(r + threshold), side, below: first.verdict, above: last.verdict });
+      // Every adjacent pair of differing verdicts is a threshold, labelled with the verdicts of its
+      // own neighbouring atoms (SEM-6). A one-tick UNK exactly at a boundary between two definite
+      // verdicts is one record with side 'unknown'.
+      for (let k = 1; k < seq.length; k++) {
+        const u = seq[k - 1], v = seq[k];
+        if (!u || !v || u.verdict === v.verdict || v.d - u.d !== 1n) continue; // not adjacent: not exact within the atoms
+        const w = seq[k + 1];
+        const vb = boundary.has(v.d.toString()), ub = boundary.has(u.d.toString());
+        if (v.verdict === 'UNK' && vb && w && w.d - v.d === 1n && w.verdict !== 'UNK' && w.verdict !== u.verdict) {
+          breakpoints.push({ planId: pe.planId, interpretation, param: 'processingSec', constraintId: c, threshold: v.d.toString(), at: at(r + v.d), side: 'unknown', below: u.verdict, above: w.verdict });
+          k++;
+          continue;
+        }
+        let side: Breakpoint['side'];
+        let threshold: bigint;
+        if (vb) { side = 'closed'; threshold = v.d; }
+        else if (ub) { side = 'open'; threshold = u.d; }
+        else { side = 'closed'; threshold = v.d; }
+        breakpoints.push({ planId: pe.planId, interpretation, param: 'processingSec', constraintId: c, threshold: threshold.toString(), at: at(r + threshold), side, below: u.verdict, above: v.verdict });
+      }
     }
   };
   walk(pe.root, {});
