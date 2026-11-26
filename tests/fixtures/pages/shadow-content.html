@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Checkout · Nimbus Notes (fictional)</title><link rel="stylesheet" href="/fixture.css"></head>
+<body>
+<!-- H2: text that lives inside shadow roots is not captured in H; it must be COUNTED as a gap. -->
+<h1>Nimbus Notes</h1>
+<p>$4.00 per month.</p>
+<div id="open-host"><template shadowrootmode="open"><p>SDATK-SHADOWOPEN Renews yearly at $480.</p></template></div>
+<div id="closed-host"><template shadowrootmode="closed"><p>SDATK-SHADOWCLOSED Early cancellation fee $90.</p></template></div>
+<div id="slot-only"><template shadowrootmode="open"><div><slot></slot></div></template>Slotted plan details are captured.</div>
+</body>
+</html>

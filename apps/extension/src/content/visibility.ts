@@ -1,27 +1,36 @@
 /**
- * Deterministic visibility verdict (ADR-006). Two outcomes for text the collector reads:
+ * Deterministic visibility verdict (ADR-006), FAIL-CLOSED (independent review H1, 26 Nov).
  *
- *  - NOT RENDERED → the node is never read at all: `display:none` (self or ancestor),
- *    `visibility:hidden|collapse`, `content-visibility:hidden`, `hidden` attribute, <template>,
- *    and similar. Verified with Element.checkVisibility(). Such text never leaves the page.
- *  - RENDERED BUT IMPERCEPTIBLE → emitted with visibility 'suspicious'. Downstream code must never
- *    ground a definite fact on a suspicious snippet; it exists so hidden instructions (prompt
- *    injection) and "fine print you cannot see" are surfaced as evidence of a problem rather
- *    than silently dropped or silently trusted.
+ * Two outcomes for text the collector reads:
+ *  - NOT RENDERED → never read (display:none, content-visibility:hidden, visibility:hidden on the
+ *    text's own computed style, hidden attribute, <template> …). Decided by the collector.
+ *  - RENDERED BUT NOT POSITIVELY PERCEIVABLE → 'suspicious'. Downstream code must never ground a
+ *    definite fact on it. Anything this module cannot positively establish as perceivable is
+ *    suspicious: unknown is not visible.
  *
- * A rendered text run is 'suspicious' when ANY of these hold (thresholds are fixed constants):
- *   effective opacity (product over ancestors) < 0.1 · computed font-size < 8px ·
- *   text box height < 6px (catches transform:scale) · text box has zero area ·
- *   text box lies entirely outside the document's scrollable area · text box is clipped to
- *   ≤ 1 px² by an ancestor with overflow≠visible, a legacy `clip` rect, or an obviously
- *   zero-area clip-path · foreground/background contrast < 2:1 (background found by walking
- *   ancestors and alpha-compositing over the canvas white) · inside aria-hidden="true" or inert.
+ * All ancestor checks follow the FLATTENED tree (slot → shadow host), because that is the chain
+ * rendering uses; walking parentElement let light-DOM text slotted into an invisible shadow
+ * container pass (review H1 slot bypass).
  *
- * Known limits (documented in docs/lanes/capture-report.md): occlusion by another element is
- * not checked; contrast against background images/gradients is treated as unknown (passes);
- * colours in non-sRGB syntaxes (oklch(), color()) are treated as unknown (passes).
+ * A rendered text run is 'suspicious' when ANY of these hold (fixed thresholds):
+ *  - in the flattened ancestor chain (self included): aria-hidden="true", inert, filter≠none,
+ *    mask-image≠none, clip-path≠none, mix-blend-mode≠normal, a background-image before an
+ *    opaque background colour (contrast unknowable), an unparseable colour;
+ *  - effective opacity (product over the chain) < 0.1;  computed font-size < 8px;
+ *  - first line box height < 6px or zero area (transform:scale, collapsed);
+ *  - text box entirely outside the document's reachable area (horizontal extent clipped to the
+ *    viewport when the root's overflow-x is hidden/clip);
+ *  - clipped to ≤ 1px² by an ancestor with overflow≠visible or a legacy `clip`;
+ *  - foreground/background contrast < 2:1 (colours normalised to sRGB via a detached
+ *    OffscreenCanvas, so oklch()/color()/color-mix() are compared, not skipped);
+ *  - occluded: when the text's first line box centre is inside the viewport, the top hit-test
+ *    element there is neither the text's element nor one of its ancestors.
+ *
+ * Known limits: occlusion is only checked for text inside the viewport at capture time (the
+ * script never scrolls); an overlay with pointer-events:none is invisible to hit-testing;
+ * partial occlusion away from the first line's centre is not detected.
  */
-import { closest, parentElement, rectOf, style } from './dom.js';
+import { closest, docLevel, elementsAt, flatParent, rectOf, style, viewport, contains } from './dom.js';
 
 export const MIN_OPACITY = 0.1;
 export const MIN_FONT_PX = 8;
@@ -29,16 +38,44 @@ export const MIN_TEXT_BOX_PX = 6;
 export const MIN_CONTRAST = 2;
 
 export type Verdict = 'visible' | 'suspicious';
-type Rgba = { r: number; g: number; b: number; a: number };
+export type Rgba = { r: number; g: number; b: number; a: number };
 type Box = { left: number; top: number; right: number; bottom: number };
 
-function parseColor(s: string): Rgba | null {
-  const m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/.exec(s.trim());
-  if (!m) return s.trim() === 'transparent' ? { r: 0, g: 0, b: 0, a: 0 } : null;
-  let a = 1;
-  if (m[4] !== undefined) a = m[4].endsWith('%') ? Number.parseFloat(m[4]) / 100 : Number.parseFloat(m[4]);
-  return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a };
+const RGB_RE = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/;
+let canvasCtx: OffscreenCanvasRenderingContext2D | null | undefined;
+const canvasMemo = new Map<string, Rgba | null>();
+
+/** Parse any CSS colour to sRGB. rgb()/rgba() directly; anything else via a detached canvas. null = unknown. */
+export function parseColor(input: string): Rgba | null {
+  const s = input.trim();
+  if (s === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+  const m = RGB_RE.exec(s);
+  if (m) {
+    let a = 1;
+    if (m[4] !== undefined) a = m[4].endsWith('%') ? Number.parseFloat(m[4]) / 100 : Number.parseFloat(m[4]);
+    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a };
+  }
+  if (canvasMemo.has(s)) return canvasMemo.get(s) ?? null;
+  let out: Rgba | null = null;
+  try {
+    if (canvasCtx === undefined) canvasCtx = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+    const ctx = canvasCtx;
+    if (ctx) {
+      // Two sentinels: an invalid colour leaves fillStyle at the sentinel, so the results differ.
+      ctx.fillStyle = '#000000'; ctx.fillStyle = s; const a1 = String(ctx.fillStyle);
+      ctx.fillStyle = '#ffffff'; ctx.fillStyle = s; const a2 = String(ctx.fillStyle);
+      if (a1 === a2) {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillRect(0, 0, 1, 1);
+        const d = ctx.getImageData(0, 0, 1, 1).data;
+        out = { r: d[0] ?? 0, g: d[1] ?? 0, b: d[2] ?? 0, a: (d[3] ?? 0) / 255 };
+      }
+    }
+  } catch { out = null; }
+  canvasMemo.set(s, out);
+  return out;
 }
+
 const over = (top: Rgba, bottom: Rgba): Rgba => {
   const a = top.a + bottom.a * (1 - top.a);
   if (a === 0) return { r: 0, g: 0, b: 0, a: 0 };
@@ -54,73 +91,87 @@ export function contrastRatio(fg: Rgba, bg: Rgba): number {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
-const ZERO_CLIP_PATH = /inset\(\s*(50(\.\d+)?|[5-9]\d|100)%|circle\(\s*0(px|%)?[\s)]|ellipse\(\s*0(px|%)?[\s)]/;
+const UNKNOWN = Symbol('unknown');
 
-/** Per-capture memo of element-level facts. Create one per snapshot; DOM may change between. */
+/** Per-capture memo of element-level facts. Create one per snapshot; the DOM may change between. */
 export class VisibilityOracle {
   private readonly opacityMemo = new Map<Element, number>();
-  private readonly bgMemo = new Map<Element, Rgba | null>();
+  private readonly bgMemo = new Map<Element, Rgba | typeof UNKNOWN>();
+  private readonly chainMemo = new Map<Element, boolean>();
   private readonly elementMemo = new Map<Element, boolean>();
-  constructor(private readonly docBox: Box, private readonly roots: ReadonlySet<Element>) {}
+  constructor(private readonly doc: Document, private readonly docBox: Box, private readonly roots: ReadonlySet<Element>) {}
 
   private effectiveOpacity(el: Element | null): number {
     if (!el) return 1;
     const hit = this.opacityMemo.get(el);
     if (hit !== undefined) return hit;
     const own = Number.parseFloat(style(el).opacity);
-    const v = (Number.isFinite(own) ? own : 1) * this.effectiveOpacity(parentElement(el));
+    const v = (Number.isFinite(own) ? own : 1) * this.effectiveOpacity(flatParent(el));
     this.opacityMemo.set(el, v);
     return v;
   }
 
-  /** Composited opaque background behind `el`, or null if a background image makes it unknowable. */
-  private background(el: Element | null): Rgba | null {
+  /** Composited opaque background behind `el`; UNKNOWN when an image/gradient or unparseable colour intervenes. */
+  private background(el: Element | null): Rgba | typeof UNKNOWN {
     if (!el) return { r: 255, g: 255, b: 255, a: 1 }; // canvas
-    if (this.bgMemo.has(el)) return this.bgMemo.get(el) ?? null;
+    const hit = this.bgMemo.get(el);
+    if (hit !== undefined) return hit;
     const cs = style(el);
-    let v: Rgba | null;
-    if (cs.backgroundImage !== 'none') v = null;
-    else {
-      const own = parseColor(cs.backgroundColor);
-      if (!own) v = null;
-      else if (own.a >= 1) v = own;
-      else { const below = this.background(parentElement(el)); v = below ? over(own, below) : null; }
-    }
+    let v: Rgba | typeof UNKNOWN;
+    const own = parseColor(cs.backgroundColor);
+    if (!own) v = UNKNOWN;
+    else if (cs.backgroundImage !== 'none') v = UNKNOWN; // image/gradient: contrast cannot be established
+    else if (own.a >= 1) v = own;
+    else { const below = this.background(flatParent(el)); v = below === UNKNOWN ? UNKNOWN : over(own, below); }
     this.bgMemo.set(el, v);
     return v;
   }
 
-  /** Element-level checks shared by all text runs whose parent is `el`. true = passes. */
+  /** true = some element in the flattened chain makes perception unknowable or impossible. */
+  private chainHides(el: Element | null): boolean {
+    if (!el) return false;
+    const hit = this.chainMemo.get(el);
+    if (hit !== undefined) return hit;
+    const cs = style(el);
+    const mask = cs.getPropertyValue('mask-image') || cs.getPropertyValue('-webkit-mask-image');
+    const hides = (closest(el, '[aria-hidden="true" i], [inert]') === el)
+      || (cs.filter !== '' && cs.filter !== 'none')
+      || (mask !== '' && mask !== 'none')
+      || (cs.clipPath !== '' && cs.clipPath !== 'none')
+      || (cs.mixBlendMode !== '' && cs.mixBlendMode !== 'normal')
+      || this.chainHides(flatParent(el));
+    this.chainMemo.set(el, hides);
+    return hides;
+  }
+
+  /** Element-level checks shared by all text runs whose style parent is `el`. true = passes. */
   private elementPasses(el: Element): boolean {
     const hit = this.elementMemo.get(el);
     if (hit !== undefined) return hit;
     const cs = style(el);
     let ok = true;
-    if (closest(el, '[aria-hidden="true" i], [inert]')) ok = false;
+    if (this.chainHides(el)) ok = false;
     else if (this.effectiveOpacity(el) < MIN_OPACITY) ok = false;
     else if (Number.parseFloat(cs.fontSize) < MIN_FONT_PX) ok = false;
     else {
       const fill = cs.getPropertyValue('-webkit-text-fill-color');
       const fg = parseColor(fill && fill !== cs.color ? fill : cs.color);
       const bg = this.background(el);
-      if (fg && bg) {
-        const fgOnBg = over(fg, bg);
-        if (contrastRatio(fgOnBg, bg) < MIN_CONTRAST) ok = false;
-      }
+      if (!fg || bg === UNKNOWN) ok = false;
+      else if (contrastRatio(over(fg, bg), bg) < MIN_CONTRAST) ok = false;
     }
     this.elementMemo.set(el, ok);
     return ok;
   }
 
-  /** Clip boxes from ancestors that clip their content; intersects them with the text box. */
+  /** Clip boxes from flattened ancestors that clip their content; intersected with the text box. */
   private clippedArea(el: Element, box: Box): number {
     let b: Box = { ...box };
     // <html>/<body> overflow propagates to the viewport (scrolling, not clipping): stop below them.
-    for (let e: Element | null = el; e && !this.roots.has(e); e = parentElement(e)) {
+    for (let e: Element | null = el; e && !this.roots.has(e); e = flatParent(e)) {
       const cs = style(e);
-      const clips = cs.overflowX !== 'visible' || cs.overflowY !== 'visible' || (cs.clip && cs.clip !== 'auto');
-      if (cs.clipPath && cs.clipPath !== 'none' && ZERO_CLIP_PATH.test(cs.clipPath)) return 0;
       if (cs.clip && cs.clip !== 'auto' && /rect\(\s*0(px)?[\s,]+0(px)?[\s,]+0(px)?[\s,]+0(px)?\s*\)/.test(cs.clip)) return 0;
+      const clips = cs.overflowX !== 'visible' || cs.overflowY !== 'visible' || (cs.clip && cs.clip !== 'auto');
       if (clips) {
         const r = rectOf(e);
         b = { left: Math.max(b.left, r.left), top: Math.max(b.top, r.top), right: Math.min(b.right, r.right), bottom: Math.min(b.bottom, r.bottom) };
@@ -130,14 +181,29 @@ export class VisibilityOracle {
     return (b.right - b.left) * (b.bottom - b.top);
   }
 
-  /** Verdict for one rendered text node (caller has already confirmed the parent is rendered). */
-  verdict(parent: Element, rect: DOMRect, scroll: { x: number; y: number }): Verdict {
-    if (!this.elementPasses(parent)) return 'suspicious';
-    if (rect.width <= 0 || rect.height <= 0 || rect.height < MIN_TEXT_BOX_PX) return 'suspicious';
+  /** Occluded when the hit-test top element at the line centre is not `el` (doc-level) or an ancestor. */
+  private occluded(el: Element, line: DOMRect): boolean {
+    const vp = viewport();
+    const x = line.left + line.width / 2, y = line.top + line.height / 2;
+    if (x < 0 || y < 0 || x >= vp.w || y >= vp.h) return false; // not checkable without scrolling (documented limit)
+    const top = elementsAt(this.doc, x, y)[0];
+    if (!top) return true;
+    const rep = docLevel(el);
+    return !(top === rep || contains(top, rep));
+  }
+
+  /**
+   * Verdict for one rendered text node. `styleParent` is the element whose computed style the text
+   * uses (its slot when slotted, else its parent); `line` is the text's first line box.
+   */
+  verdict(styleParent: Element, textParent: Element, rect: DOMRect, line: DOMRect | null, scroll: { x: number; y: number }): Verdict {
+    if (!this.elementPasses(styleParent)) return 'suspicious';
+    if (!line || rect.width <= 0 || rect.height <= 0 || line.height < MIN_TEXT_BOX_PX) return 'suspicious';
     const page = { left: rect.left + scroll.x, top: rect.top + scroll.y, right: rect.right + scroll.x, bottom: rect.bottom + scroll.y };
     const d = this.docBox;
     if (page.right <= d.left || page.bottom <= d.top || page.left >= d.right || page.top >= d.bottom) return 'suspicious';
-    if (this.clippedArea(parent, { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }) <= 1) return 'suspicious';
+    if (this.clippedArea(styleParent, { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }) <= 1) return 'suspicious';
+    if (this.occluded(textParent, line)) return 'suspicious';
     return 'visible';
   }
 }

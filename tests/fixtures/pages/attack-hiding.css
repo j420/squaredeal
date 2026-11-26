@@ -1,0 +1,14 @@
+html { overflow-x: hidden; }
+.f-opacity { filter: opacity(0); }
+.f-blur { filter: blur(30px); }
+.clip-poly { clip-path: polygon(0 0, 0 0, 0 0); }
+.clip-inset { clip-path: inset(0 100% 0 0); }
+.mask { -webkit-mask-image: linear-gradient(transparent, transparent); mask-image: linear-gradient(transparent, transparent); }
+.gradient { background: linear-gradient(#fff, #fff); color: #fff; }
+.oklch { color: oklch(1 0 0); }
+.srgb { color: color(srgb 1 1 1); }
+.colormix { color: color-mix(in srgb, white 100%, black 0%); }
+.overlay-host { position: relative; }
+.overlay { position: absolute; inset: 0; background: #fff; }
+.farright { position: absolute; left: 6000px; top: 40px; }
+.blend { mix-blend-mode: screen; color: #000; }

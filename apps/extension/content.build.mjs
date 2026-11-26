@@ -27,6 +27,9 @@ export const CONTENT_FORBIDDEN = [
   /\bnew\s+Function\s*\(/, /\beval\s*\(/, /\bdocument\.write\b/, /\binnerHTML\b/, /\bouterHTML\b/, /\binsertAdjacentHTML\b/,
   /\.src\s*=/, /\.href\s*=/, /\bsetAttribute\s*\(/, /\bappendChild\s*\(/, /\binsertBefore\s*\(/, /\bsendNativeMessage\b/,
   /\bconnectNative\b/,
+  // Review L4: dynamic code loading, workers, and anything that could act on the page.
+  /\bimport\s*\(/, /\bnew\s+(Shared)?Worker\b/, /\.submit\s*\(/, /\brequestSubmit\b/, /\.click\s*\(/,
+  /\.dispatchEvent\s*\(/, /\.focus\s*\(/, /\bscrollTo\b/, /\bscrollIntoView\b/,
 ];
 
 function checkOrigins(list) {

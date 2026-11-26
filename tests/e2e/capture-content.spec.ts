@@ -46,7 +46,7 @@ test('honest trial page: visible semantic text with roles, controls with labels/
     ['checkbox', 'Add priority support (+$2.00/month)', 'unchecked', null, false],
     ['select', 'Billing region', 'Canada', 'billing_region', false],
   ]);
-  expect(r.coverage).toEqual({ crossOriginFrames: 0, truncated: false, excludedSensitiveFields: 0 });
+  expect(r.coverage).toEqual({ crossOriginFrames: 0, truncated: false, excludedSensitiveFields: 0, redactions: 0, shadowRootsSkipped: 0 });
 });
 
 test('harness extension page (real orchestrator) runs under the normative extension CSP with zero console errors', async () => {

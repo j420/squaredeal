@@ -19,7 +19,7 @@
  */
 import './jitless.js'; // first: before @sd/domain constructs any schema
 import { CaptureRequestSchema, CaptureResultSchema, RevisionChangedSchema, type CaptureResult } from '@sd/domain';
-import { snapshot } from './collect.js';
+import { isExcludedDemoNode, snapshot } from './collect.js';
 import { docElement } from './dom.js';
 
 /** Build-time constant (content.build.mjs `demoStoreOrigins`); [] unless the build names the store origin. */
@@ -28,6 +28,15 @@ const SNAPSHOT_OPTS = { demoStoreOrigins: __SD_DEMO_STORE_ORIGINS__ };
 
 const DEBOUNCE_MS = 300;
 const MAX_WAIT_MS = 1500;
+/**
+ * Observer work cap (review M4). A full snapshot runs at most once per `interval`. The interval
+ * starts at 1 s, doubles (up to 3 s) while rechecks find no semantic change (cosmetic churn such
+ * as spinners or clocks), resets to 1 s when a change is found, and is never shorter than 10× the
+ * last snapshot's cost, so observation stays under ~10% of the main thread on heavy pages.
+ */
+const MIN_INTERVAL_MS = 1000;
+const MAX_INTERVAL_MS = 3000;
+const COST_FACTOR = 10;
 
 /** Symbol-keyed so a page cannot pre-empt installation by clobbering a string-named global. */
 const INSTALLED = Symbol.for('squaredeal.capture.installed.v1');
@@ -46,12 +55,19 @@ function install(): void {
   let observer: MutationObserver | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let firstPending = 0;
+  let interval = MIN_INTERVAL_MS;
+  let lastRun = -Infinity;
 
   const recheck = (): void => {
     timer = null; firstPending = 0;
     if (lastRevision === null) return;
+    const t0 = performance.now();
     const rev = snapshot(document, SNAPSHOT_OPTS).revision;
-    if (rev === lastRevision) return;
+    lastRun = performance.now();
+    const changed = rev !== lastRevision;
+    interval = changed ? MIN_INTERVAL_MS : Math.min(MAX_INTERVAL_MS, interval * 2);
+    interval = Math.max(interval, (lastRun - t0) * COST_FACTOR);
+    if (!changed) return;
     lastRevision = rev;
     const msg = RevisionChangedSchema.safeParse({ type: 'sd.revisionChanged', revision: rev });
     if (msg.success) chrome.runtime.sendMessage(msg.data).catch(() => undefined); // no listener → ignore
@@ -60,15 +76,22 @@ function install(): void {
     const now = performance.now();
     if (!firstPending) firstPending = now;
     if (timer) clearTimeout(timer);
-    // Trailing debounce with a max wait so a page that mutates continuously cannot starve it.
-    timer = setTimeout(recheck, now - firstPending >= MAX_WAIT_MS ? 0 : DEBOUNCE_MS);
+    // Trailing debounce with a max wait (a continuously mutating page cannot starve it), but never
+    // sooner than the work-cap interval after the previous snapshot.
+    const due = Math.max(now + (now - firstPending >= MAX_WAIT_MS ? 0 : DEBOUNCE_MS), lastRun + interval);
+    timer = setTimeout(recheck, due - now);
+  };
+  const onMutations = (records: MutationRecord[]): void => {
+    // Mutations confined to excluded demo-store harness UI (e.g. its ticking clock) are ignored.
+    if (records.every((r) => isExcludedDemoNode(document, r.target, SNAPSHOT_OPTS))) return;
+    schedule();
   };
   const onChange = (): void => schedule();
   const startObserving = (): void => {
     if (observer) return;
     const root = docElement(document);
     if (!root) return;
-    observer = new MutationObserver(schedule);
+    observer = new MutationObserver(onMutations);
     observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true,
       attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'inert', 'open', 'checked', 'selected', 'disabled', 'lang'] });
     // Checkbox/radio/select state changes are property changes that MutationObserver cannot see.
