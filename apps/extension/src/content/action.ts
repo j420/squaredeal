@@ -25,12 +25,12 @@
  * No network, no postMessage, no page-world code: same bans as the rest of src/content.
  */
 import {
-  DisarmRequestSchema, DisarmResultSchema, TARGET_FOR, classifyOptional, type CaptureResult, type ControlObs, type DisarmRefusal,
+  DisarmRequestSchema, DisarmResultSchema, TARGET_FOR, classifyOptional, hasConsentCue, type CaptureResult, type ControlObs, type DisarmRefusal,
   type DisarmRequest, type DisarmResult,
 } from '@sd/domain';
 import { isExcludedDemoNode, snapshot, type Snapshot, type SnapshotOptions } from './collect.js';
 import { sha256Hex } from './digest.js';
-import { attr, byId, closest, docElement, docURL, inputChecked, inputDisabled, inputLabels, nodeType, parentElement, qsaEl, tagName } from './dom.js';
+import { attr, byId, closest, docElement, docURL, inputChecked, inputDisabled, inputLabels, nodeType, parentElement, qsaDoc, qsaEl, tagName } from './dom.js';
 import { TokenLedger, evaluateDisarm, type RememberedIdentity, type TargetFacts } from './action-guard.js';
 
 function protoGetter<R>(proto: object, name: string): (obj: object) => R {
@@ -117,6 +117,30 @@ function boxPresentationText(doc: Document, el: Element): string {
   return `${String(g.unreadable)}\u0000${g.texts.join('\u0001')}`;
 }
 
+/** Box presentation INCLUDING the ancestor chain up to <html> (R5-1). */
+function fullPresentationText(doc: Document, el: Element): string {
+  return `${boxPresentationText(doc, el)}\u0002${presentationText(el)}`;
+}
+
+/**
+ * Every text Square Deal can read on the page: captured snippets (any visibility) plus the
+ * generated ::before/::after/::marker text of every element outside the demo harness UI.
+ */
+function pageTexts(doc: Document, snap: Snapshot, opts: SnapshotOptions): Set<string> {
+  const out = new Set<string>(snap.snippets.map((s) => s.text));
+  const els = qsaDoc(doc, '*').filter((x) => !isExcludedDemoNode(doc, x, opts));
+  const g = generatedText(els);
+  for (const t of g.texts) out.add(t);
+  if (g.unreadable) out.add('\u0000unreadable-generated-content');
+  return out;
+}
+/** Texts in `now` that were not in `baseline` and carry a consent/charge cue (or are unreadable). */
+function newCueTexts(baseline: ReadonlySet<string>, now: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  for (const t of now) if (!baseline.has(t) && (t.startsWith('\u0000') || hasConsentCue(t))) out.push(t);
+  return out;
+}
+
 /** Non-text visuals that can carry words we cannot read (img/svg/canvas/…, CSS background images). */
 const MEDIA = 'img, svg, canvas, picture, video, object, embed, iframe, input[type="image" i]';
 function hasMedia(els: readonly Element[]): boolean {
@@ -172,7 +196,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
   /** revision → controlId → identity remembered at capture time (bounded, newest last). */
   const remembered = new Map<string, Map<string, RememberedIdentity>>();
   /** element → context digest at the moment WE unticked it (Undo only restores that same box + wording). */
-  const untickedByUs = new WeakMap<Element, string>();
+  const untickedByUs = new WeakMap<Element, { digest: string; baseline: ReadonlySet<string> }>();
 
   const remember = (snap: Snapshot): void => {
     const ids = new Map<string, RememberedIdentity>();
@@ -213,7 +237,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
       .map((id) => { const d = byId(doc, id); return d ? norm(nodeText(d) ?? '') : '\u0000missing'; });
     const allAttributed = snap.snippets.filter((s) => s.controlId === controlId).map((s) => `${s.visibility}:${s.text}`).sort();
     // R4-1: CSS-generated text on the box's own row/label/description is part of what the user saw.
-    const contextDigest = sha256Hex(JSON.stringify([me.labelText, describedTexts, allAttributed, boxPresentationText(doc, el)]));
+    const contextDigest = sha256Hex(JSON.stringify([me.labelText, describedTexts, allAttributed, fullPresentationText(doc, el)]));
     // Generated content on the label(s) and their descendants, the control, its container and description.
     const labelEls: Element[] = isInput ? Array.from(inputLabels(el) ?? []).flatMap((l) => [l, ...qsaEl(l, '*')]) : [];
     // The control's row (its parent) and everything inside it, plus every ancestor up to <html>.
@@ -296,17 +320,20 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     const before = snapshot(doc, opts);
     const target = factsFor(before, req.controlId);
     const el = before.controlElements.get(req.controlId) ?? null;
+    const ours = el !== null ? untickedByUs.get(el) : undefined;
     const refusal = evaluateDisarm(req, {
       pageUrl, demoOrigins: opts.demoStoreOrigins, currentRevision: before.revision,
       remembered: remembered.get(req.revision)?.get(req.controlId) ?? null,
-      target, untickedContextDigest: el !== null ? untickedByUs.get(el) ?? null : null,
+      target, untickedContextDigest: ours?.digest ?? null,
+      newConsentCueSinceUntick: ours !== undefined && newCueTexts(ours.baseline, pageTexts(doc, before, opts)).length > 0,
     });
     if (refusal || !(el instanceof HTMLInputElement) || !checkedSetter) return refuse(req, refusal ?? 'not_checkbox');
 
     // ---- the single DOM write ------------------------------------------------------------
     const want = TARGET_FOR[req.op] === 'checked';
     const genBefore = presentationText(el);
-    const boxGenBefore = boxPresentationText(doc, el);
+    const boxGenBefore = fullPresentationText(doc, el);
+    const baseline = req.op === 'untick' ? pageTexts(doc, before, opts) : null;
     const recording = startRecording(el);
     // eslint-disable-next-line no-restricted-properties -- F32 single audited write: native setter
     Reflect.apply(checkedSetter, el, [want]);
@@ -316,15 +343,18 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     Reflect.apply(eventDispatch, el, [new EventCtor('change', { bubbles: true, cancelable: false })]);
     const attributesChanged = await recording.settled();
     // Generated (::before/::after/::marker) text over the row and its ancestors must be unchanged.
-    const rowPresentationChanged = boxPresentationText(doc, el) !== boxGenBefore;
-    const outsideAttributesChanged = attributesChanged || rowPresentationChanged || presentationText(el) !== genBefore;
+    const presentationChanged = fullPresentationText(doc, el) !== boxGenBefore;
+    const outsideAttributesChanged = attributesChanged || presentationChanged || presentationText(el) !== genBefore;
 
     // ---- observe (read-only) ---------------------------------------------------------------
     const after = snapshot(doc, opts);
+    // R5-1: new consent/charge text ANYWHERE on the page since the untick also blocks Undo.
+    const newCue = baseline !== null && newCueTexts(baseline, pageTexts(doc, after, opts)).length > 0;
+    const rowPresentationChanged = presentationChanged || newCue;
     remember(after);
     const observed = inputChecked(el) ? 'checked' : 'unchecked';
     if (observed === TARGET_FOR[req.op]) {
-      if (req.op === 'untick' && target) untickedByUs.set(el, target.contextDigest); else untickedByUs.delete(el);
+      if (req.op === 'untick' && target && baseline) untickedByUs.set(el, { digest: target.contextDigest, baseline }); else untickedByUs.delete(el);
     }
     let afterControlId: string | null = null;
     for (const [id, x] of after.controlElements) if (x === el) afterControlId = id;

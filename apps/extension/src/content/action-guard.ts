@@ -72,6 +72,11 @@ export type DisarmFacts = {
    * this document's Square Deal unticked it, or null if it never did (required for retick).
    */
   untickedContextDigest: string | null;
+  /**
+   * New page text (DOM or generated, anywhere in the document) since that untick that carries a
+   * consent/charge cue (R5-1). Blocks a retick.
+   */
+  newConsentCueSinceUntick: boolean;
 };
 
 /** First failing check, in a fixed order; null = the change may be performed. */
@@ -94,7 +99,8 @@ export function evaluateDisarm(req: DisarmRequest, f: DisarmFacts): DisarmRefusa
     if (f.untickedContextDigest === null) return 'not_undoable';
     // The page relabelled or re-described the box after our untick (e.g. into a consent box):
     // never re-tick it — Undo restores only the box, with the wording, the user approved.
-    return f.untickedContextDigest === t.contextDigest ? null : 'identity_mismatch';
+    if (f.untickedContextDigest !== t.contextDigest || f.newConsentCueSinceUntick) return 'identity_mismatch';
+    return null;
   }
   if (t.required || t.wording === 'mandatory') return 'mandatory_control';
   if (t.generatedContent !== 'none') return 'unverifiable_label';

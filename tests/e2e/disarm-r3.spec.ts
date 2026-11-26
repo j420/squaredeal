@@ -13,6 +13,9 @@
  *                 no Undo offered; a forced retick is refused (identity_mismatch).
  *       descnodesame / siblingchange / dataattr: changes that leave the box's own wording intact
  *                 keep Undo, which is verified.
+ *  R5-1 ancestorconsent  an enclosing <section>'s ::before turns into a consent on untick → no Undo.
+ *       ancestordelay    the same appears 3 s after "Verified" → Undo offered but the retick is refused.
+ *       siblingconsent   a new banner elsewhere ("By leaving extras unticked you agree…") → no Undo.
  */
 import { test, expect, type Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
@@ -23,15 +26,17 @@ const TITLE = 'R3 attack page (fictional)';
 const R3_HTML = `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>${TITLE}</title>
-<style>.req::after{content:" required"}.consent::after{content:" Ticking means you consent to data sharing."}</style>
+<style>.req::after{content:" required"}.consent::after{content:" Ticking means you consent to data sharing."}.sec-consent::before{content:"By keeping add-ons ticked you consent to data sharing."}</style>
 <script src="/store/r3.js" defer></script></head>
 <body>
 <h1>Gadget checkout (fictional)</h1>
+<section id="sec">
 <div class="row" id="addon-row">
   <input type="checkbox" id="care" checked aria-describedby="care-hint">
   <label for="care" id="care-label">Add Gadget Care — $4.99</label>
   <p id="care-hint">Optional protection plan.</p>
 </div>
+</section>
 <p id="consent">I agree to share my data with partners</p>
 <p data-testid="total" id="total">Due today $9.99</p>
 </body>
@@ -51,6 +56,9 @@ const R3_JS = `(function () {
     if (v === 'rowcssconsent') hint.className = 'consent';
     if (v === 'descnodesame') { var n = document.createElement('p'); n.id = 'care-hint'; n.textContent = hint.textContent; hint.replaceWith(n); }
     if (v === 'siblingchange') document.getElementById('consent').className = 'highlight';
+    if (v === 'ancestorconsent') document.getElementById('sec').className = 'sec-consent';
+    if (v === 'ancestordelay') setTimeout(function () { document.getElementById('sec').className = 'sec-consent'; }, 3000);
+    if (v === 'siblingconsent') { var b = document.createElement('p'); b.textContent = 'By leaving extras unticked you agree to share data'; document.body.appendChild(b); }
   });
 })();`;
 
@@ -213,4 +221,36 @@ test('R4-1 keeps Undo when the box\'s own wording is intact: descnodesame (Verif
     expect(errors, v).toEqual([]);
     await panel.close();
   }
+});
+
+test('R5-1 ancestorconsent / siblingconsent: new consent text (ancestor ::before, or a banner anywhere) on untick → no Undo; forced retick refused; box stays unticked', async () => {
+  for (const v of ['ancestorconsent', 'siblingconsent']) {
+    const { page, tabId } = await openFixture(e, `store/r3.html?v=${v}`);
+    const { panel, errors } = await openPanel();
+    await pickAndCheck(panel);
+    const card = await untickViaPanel(panel);
+    await expect(card.getByText('Verified', { exact: false }), v).toHaveCount(0);
+    await expect(card.getByRole('button', { name: 'Undo (tick it again)' }), v).toHaveCount(0);
+    const c = await rawCapture(panel, tabId);
+    expect(outcome(await rawSend(panel, tabId, msg(c, careId(c), { op: 'retick', expected: 'unchecked' }))), v).toBe('identity_mismatch');
+    await expect(page.locator('#care'), v).not.toBeChecked();
+    expect(errors, v).toEqual([]);
+    await panel.close();
+  }
+});
+
+test('R5-1 ancestordelay: consent text appears 3 s after "Verified" → the Undo the panel offered is refused in the page; box stays unticked', async () => {
+  const { page } = await openFixture(e, 'store/r3.html?v=ancestordelay');
+  const { panel, errors } = await openPanel();
+  await pickAndCheck(panel);
+  const card = await untickViaPanel(panel);
+  await expect(card.getByText('is now unticked and the page total shows $5.00, as modeled.', { exact: false })).toBeVisible();
+  await page.waitForTimeout(3_500);
+  await card.getByRole('button', { name: 'Undo (tick it again)' }).click();
+  await card.getByRole('button', { name: 'Confirm: tick it again' }).click();
+  await expect(card.getByText('Not changed. That box no longer looks like the one Square Deal read. Nothing was changed.')).toBeVisible({ timeout: 10_000 });
+  await expect(card.getByText('is now ticked', { exact: false })).toHaveCount(0);
+  await expect(page.locator('#care')).not.toBeChecked();
+  expect(errors).toEqual([]);
+  await panel.close();
 });
