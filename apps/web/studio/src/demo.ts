@@ -5,9 +5,9 @@
  */
 import { money, type EvidenceRef, type Fact, type Intent, type Offer, type SourceScope } from '@sd/domain';
 
-const ref = (quote: string): EvidenceRef => ({ evidenceId: 'ev_demo_checkout', quote });
-const obs = <T>(value: T, quote: string): Fact<T> => ({ kind: 'observed', value, refs: [ref(quote)] });
-const na = <T>(quote: string): Fact<T> => ({ kind: 'not_applicable', refs: [ref(quote)] });
+const ref = (quote: string, evidenceId = 'ev_demo_checkout'): EvidenceRef => ({ evidenceId, quote });
+const obs = <T>(value: T, quote: string, evidenceId?: string): Fact<T> => ({ kind: 'observed', value, refs: [ref(quote, evidenceId)] });
+const na = <T>(quote: string, evidenceId?: string): Fact<T> => ({ kind: 'not_applicable', refs: [ref(quote, evidenceId)] });
 const unk = <T>(): Fact<T> => ({ kind: 'unknown', missing: 'not on the checkout page', reason: 'not evidenced' });
 
 export type DemoCase = {
@@ -27,7 +27,7 @@ export const DEMO_CASES: readonly DemoCase[] = [
   {
     docId: 'fictional-fitness-plus-terms-v1',
     merchantKey: 'fictional-fitness-plus',
-    checkoutSummary: 'Synthetic checkout: $0.00 due today, then $119.88/year after a 7-day trial; cancel before the trial ends; all times shown in UTC. No cancellation processing or access terms shown.',
+    checkoutSummary: 'Synthetic checkout: $0.00 due today, then $119.88/year after your 7-day trial; cancel before the trial ends; all times shown in UTC. No cancellation processing or access terms shown.',
     offer: (now) => ({
       id: 'demo_fitness', revision: 'demo-1',
       scope: { merchantKey: 'fictional-fitness-plus', region: 'US', observedAt: now, language: 'en', zone: obs('UTC', 'All times are shown in UTC') },
@@ -69,6 +69,34 @@ export const DEMO_CASES: readonly DemoCase[] = [
     intents: [
       { label: 'One box, at most $25', intent: (now) => ({ ...intentBase(now, 'demo_meal'), horizonEnd: plusDays(now, 90), maxTotal: money('USD', 2500n), recurrencePolicy: 'no_auto_enrolment', quantity: { op: 'eq', n: 1 } }) },
     ],
+  },
+  {
+    // Checkout-only synthetic case (no public policy document in the corpus): a second fictional
+    // annual membership, so the Compare view (F45) has two offers on one basis. Every quote below
+    // occurs verbatim in checkoutSummary.
+    docId: 'fictional-fitness-basic-checkout-v1',
+    merchantKey: 'fictional-fitness-basic',
+    checkoutSummary: 'Synthetic checkout for a fictional store (not a real offer and not a merchant guarantee): one membership; $49.00 due today for your first year; renews at $79.00/year after one year; no free trial; taxes included; no minimum term; no exit fee; cancel before renewal; all times are shown in UTC. Cancellation processing and access terms are not shown.',
+    offer: (now) => ({
+      id: 'demo_fitness_basic', revision: 'demo-1',
+      scope: { merchantKey: 'fictional-fitness-basic', region: 'US', observedAt: now, language: 'en', zone: obs('UTC', 'all times are shown in UTC', 'ev_demo_checkout_basic') },
+      options: [{
+        id: 'annual', label: 'Annual membership (basic)', quantity: obs(1, 'one membership', 'ev_demo_checkout_basic'),
+        dueNow: obs(money('USD', 4900n), '$49.00 due today for your first year', 'ev_demo_checkout_basic'),
+        fixedCharges: na('no free trial', 'ev_demo_checkout_basic'),
+        recurring: obs({ amount: money('USD', 7900n), period: { unit: 'calendar_year', n: 1 }, first: { kind: 'after_purchase', offset: { unit: 'calendar_year', n: 1 } } }, 'renews at $79.00/year after one year', 'ev_demo_checkout_basic'),
+        extraFees: na('taxes included', 'ev_demo_checkout_basic'), minimumTermPeriods: na('no minimum term', 'ev_demo_checkout_basic'), exitFee: na('no exit fee', 'ev_demo_checkout_basic'),
+      }],
+      addOns: [], selectedOptionId: 'annual', optionsComplete: true,
+      cancellation: {
+        effectiveOn: unk(), processing: unk(),
+        cutoff: obs({ kind: 'after_purchase', offset: { unit: 'calendar_year', n: 1 } }, 'cancel before renewal', 'ev_demo_checkout_basic'),
+        inclusivity: obs<'before' | 'at_or_before'>('before', 'cancel before renewal', 'ev_demo_checkout_basic'),
+        accessEnd: unk(),
+      },
+      unsupported: [], evidenceIds: ['ev_demo_checkout_basic'],
+    }),
+    intents: [],
   },
 ];
 

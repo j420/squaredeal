@@ -44,17 +44,24 @@ test('compare view: separate lists, ranking within a chosen group, linked eviden
   await page.getByRole('button', { name: 'Compare offers' }).click();
   await expect(page.getByRole('heading', { name: /Compare offers/, level: 1 })).toBeVisible();
   await expect(page.getByText('Ranked by your selected criteria under modeled assumptions.')).toBeVisible();
-  await expect(page.locator('[aria-label="Not comparable offers"] > li')).toHaveCount(3);
+  // Default: the two synthetic annual memberships share one basis and are ranked by worst-case total.
+  const ranked = page.locator('[aria-label="Comparable offers, in order"] > li');
+  await expect(ranked).toHaveCount(2);
+  await expect(ranked.nth(0)).toBeVisible();
+  await expect(ranked.nth(1)).toBeVisible();
+  await expect(ranked.nth(0)).toContainText('$49.00');
+  await expect(ranked.nth(1)).toContainText('$119.88');
+  await expect(page.locator('[aria-label="Not comparable offers"] > li')).toHaveCount(2);
   await expect(page.locator('[data-entry="demo_meal/intro"] [data-reason="amount_unknown"]')).toBeVisible();
+  await expect(page.locator('[data-entry="demo_meal/onetime"] [data-reason="billing_differs"]')).toBeVisible();
 
   await page.getByRole('radio', { name: /One box, at most \$25/ }).check();
   await page.getByLabel('Billing structure to compare').selectOption('one-time');
-  const ranked = page.locator('[aria-label="Comparable offers, in order"] > li');
   await expect(ranked).toHaveCount(1);
   await expect(ranked.first()).toContainText('$26.99');
   await page.locator('a.fig').first().click();
   await expect(page.locator('[id="cmp-0-total"]')).toContainText('$26.99 one-time box');
-  await expect(page.locator('[aria-label="Not comparable offers"] > li')).toHaveCount(2);
+  await expect(page.locator('[aria-label="Not comparable offers"] > li')).toHaveCount(3);
 
   const axe = await new AxeBuilder({ page }).analyze();
   expect(axe.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => v.id)).toEqual([]);

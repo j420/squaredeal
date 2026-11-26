@@ -8,6 +8,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { money } from '@sd/domain';
 import { Compare, ComparisonView } from '../src/Compare.js';
+import { DEMO_CASES } from '../src/demo.js';
 import type { ComparisonResult } from '../../../../packages/engine/src/compare.js';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -56,23 +57,49 @@ function expectFiguresLinked() {
 }
 
 describe('F45 Compare view', () => {
-  it('renders comparable and not-comparable lists separately with reasons, from the synthetic demo offers', async () => {
+  it('default view: ranks the two synthetic annual memberships by worst-case total; meal boxes are not comparable, with reasons', async () => {
     await act(async () => root.render(<Compare clock={clock} />));
     const text = host.textContent ?? '';
     expect(text).toContain('Ranked by your selected criteria under modeled assumptions.');
     expect(host.querySelector('textarea, input[type="text"], [contenteditable]')).toBeNull();
-    // All three synthetic offers selected; billing differs (one-time vs yearly) and the intro box has unknowns.
-    expect(section(/^Comparable offers$/)?.textContent).toContain('nothing is ranked');
-    const nc = section(/^Not comparable$/);
-    const items = [...(nc?.querySelectorAll('li[data-entry]') ?? [])];
-    expect(items.map((li) => li.getAttribute('data-entry'))).toEqual(['demo_fitness/annual', 'demo_meal/intro', 'demo_meal/onetime']);
-    const intro = items.find((li) => li.getAttribute('data-entry') === 'demo_meal/intro');
-    expect([...(intro?.querySelectorAll('[data-reason]') ?? [])].map((r) => r.getAttribute('data-reason'))).toEqual(['amount_unknown', 'quantity_unknown', 'total_unknown']);
-    expect(intro?.textContent).toContain('An amount is not known');
-    expect(intro?.textContent).toContain('recurring charge');
-    expect(intro?.textContent).not.toMatch(/\$0\.00|\$9\.99/); // unknown is never shown as a number
+    const ranked = [...(section(/^Comparable offers$/)?.querySelectorAll('li[data-entry]') ?? [])];
+    expect(ranked.map((li) => li.getAttribute('data-entry'))).toEqual(['demo_fitness_basic/annual', 'demo_fitness/annual']);
+    expect(ranked[0]?.textContent).toContain('Position 1');
+    expect(ranked[0]?.querySelector('a.fig')?.textContent).toBe('$49.00');
+    expect(ranked[1]?.textContent).toContain('Position 2');
+    expect(ranked[1]?.querySelector('a.fig')?.textContent).toBe('$119.88');
+    expect(section(/^Comparable offers$/)?.textContent).toContain('billing recurring every 1 calendar year');
+    const items = [...(section(/^Not comparable$/)?.querySelectorAll('li[data-entry]') ?? [])];
+    expect(items.map((li) => li.getAttribute('data-entry'))).toEqual(['demo_meal/intro', 'demo_meal/onetime']);
+    const reasons = (li: Element | undefined) => [...(li?.querySelectorAll('[data-reason]') ?? [])].map((r) => r.getAttribute('data-reason'));
+    expect(reasons(items[0])).toEqual(['amount_unknown', 'quantity_unknown', 'total_unknown']);
+    expect(reasons(items[1])).toEqual(['billing_differs']);
+    expect(items[0]?.textContent).toContain('An amount is not known');
+    expect(items[0]?.textContent).toContain('recurring charge');
+    expect(items[0]?.textContent).not.toMatch(/\$0\.00|\$9\.99/); // unknown is never shown as a number
+    expect(items[1]?.textContent).toContain('Different billing structure');
+    expectFiguresLinked();
     expect(bannedIn(text)).toEqual([]);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("each ranked total's evidence quotes occur in that offer's own synthetic checkout text, not the other's", async () => {
+    await act(async () => root.render(<Compare clock={clock} />));
+    const summaryOf = (merchantKey: string) => DEMO_CASES.find((c) => c.merchantKey === merchantKey)?.checkoutSummary ?? '';
+    const ranked = [...(section(/^Comparable offers$/)?.querySelectorAll('li[data-entry]') ?? [])];
+    expect(ranked).toHaveLength(2);
+    const merchants = ['fictional-fitness-basic', 'fictional-fitness-plus'];
+    ranked.forEach((li, i) => {
+      const href = li.querySelector('a.fig')?.getAttribute('href') ?? '';
+      expect(href).toBe(`#cmp-${i}-total`);
+      const quotes = [...(host.querySelector(`[id="${href.slice(1)}"]`)?.querySelectorAll('blockquote') ?? [])].map((b) => b.textContent ?? '');
+      expect(quotes.length).toBeGreaterThan(0);
+      const own = summaryOf(merchants[i] ?? '');
+      const other = summaryOf(merchants[1 - i] ?? '');
+      for (const q of quotes) { expect(own, q).toContain(q); expect(other, q).not.toContain(q); }
+    });
+    // The new case is visibly fictional and claims no merchant promise.
+    expect(summaryOf('fictional-fitness-basic')).toMatch(/fictional store \(not a real offer and not a merchant guarantee\)/);
   });
 
   it('choosing a billing structure ranks within that group; every figure links to its evidence quote', async () => {
@@ -93,13 +120,17 @@ describe('F45 Compare view', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('deselecting offers updates both lists', async () => {
+  it('deselecting offers updates both lists; a tie in billing structures ranks nothing', async () => {
     await act(async () => root.render(<Compare clock={clock} />));
-    await check(/Intro box/);
-    await check(/Annual membership/);
+    await check(/fictional-meal-box · Intro box/);
+    await check(/fictional-fitness-plus · Annual membership/);
+    // Left: basic annual and one-time box, one each: no most common structure, nothing ranked.
+    expect(section(/^Comparable offers$/)?.textContent).toContain('nothing is ranked');
+    expect(section(/^Not comparable$/)?.querySelectorAll('[data-reason="billing_differs"]').length).toBe(2);
+    await check(/One-time box/);
     expect(section(/^Comparable offers$/)?.querySelectorAll('li[data-entry]').length).toBe(1);
     expect(section(/^Not comparable$/)?.textContent).toContain('Every selected offer is in the comparable group.');
-    await check(/One-time box/);
+    await check(/Annual membership \(basic\)/);
     expect(host.textContent).toContain('Select at least one offer.');
   });
 

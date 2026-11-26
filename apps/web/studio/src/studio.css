@@ -23,7 +23,8 @@ blockquote.doc { white-space: pre-wrap; }
 button, .button { font: inherit; padding: .45rem .8rem; border: 1px solid var(--fg); border-radius: 6px; background: var(--bg); color: var(--fg); cursor: pointer; text-decoration: none; display: inline-block; margin: .5rem 0; }
 button:disabled { opacity: .5; cursor: not-allowed; }
 button:focus-visible, .button:focus-visible, input:focus-visible { outline: 3px solid var(--cloud); outline-offset: 2px; }
-fieldset { border: 1px solid var(--line); border-radius: 6px; }
+fieldset { border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
+select { font: inherit; max-width: 100%; }
 .radio { display: block; margin: .25rem 0; }
 .digest { overflow-wrap: anywhere; }
 .note { border: 1px solid var(--line); padding: .5rem; border-radius: 6px; }

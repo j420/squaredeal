@@ -162,19 +162,25 @@ export function Compare({ clock }: Props) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(entries.map((e) => e.key)));
   const [intentKey, setIntentKey] = useState<string>(() => intents[0]?.key ?? '');
   const [orderId, setOrderId] = useState<string>(ORDERS[0]?.id ?? '');
-  const [billing, setBilling] = useState<string>('');
+  /** 'auto' (default): the billing structure most selected offers share; '': all must agree; else a pin. */
+  const [billing, setBilling] = useState<string>('auto');
   const intent = intents.find((i) => i.key === intentKey)?.intent;
   const order: CompareCriterion[] = ORDERS.find((o) => o.id === orderId)?.order ?? ['worst_total', 'changes'];
   const chosen = useMemo(() => entries.filter((e) => selected.has(e.key)), [entries, selected]);
 
   // Billing structures the selected, otherwise-comparable offers have (from the engine, one at a time).
-  const billings = useMemo(() => {
-    if (!intent) return [];
-    const s = new Set<string>();
-    for (const e of chosen) { const b = compareOffers({ offers: [e.input], intent, now }).basis.billing; if (b !== null) s.add(b); }
-    return [...s].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const counts = useMemo(() => {
+    const m = new Map<string, number>();
+    if (!intent) return m;
+    for (const e of chosen) { const b = compareOffers({ offers: [e.input], intent, now }).basis.billing; if (b !== null) m.set(b, (m.get(b) ?? 0) + 1); }
+    return m;
   }, [chosen, intent, now]);
-  const pinned = billings.includes(billing) ? billing : '';
+  const billings = [...counts.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  // Most common structure, only when exactly one has the highest count (no arbitrary tie-break).
+  const top = Math.max(0, ...counts.values());
+  const leaders = billings.filter((b) => counts.get(b) === top);
+  const mostCommon = leaders.length === 1 ? leaders[0] ?? '' : '';
+  const pinned = billing === 'auto' ? mostCommon : billings.includes(billing) ? billing : '';
 
   const result = useMemo(() => (intent ? compareOffers({
     offers: chosen.map((e) => e.input), intent, now,
@@ -209,7 +215,8 @@ export function Compare({ clock }: Props) {
             </select>
           </label>
           <label className="radio">Billing structure to compare{' '}
-            <select value={pinned} onChange={(e) => setBilling(e.target.value)}>
+            <select value={billing === 'auto' || billings.includes(billing) ? billing : ''} onChange={(e) => setBilling(e.target.value)}>
+              <option value="auto">Most common among selected offers{mostCommon ? ` (${mostCommon})` : ' (none: tied)'}</option>
               <option value="">Only if all selected offers agree</option>
               {billings.map((b) => <option key={b} value={b}>{b}</option>)}
             </select>
