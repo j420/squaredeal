@@ -137,9 +137,12 @@ From [`privacy-threat-model.md`](privacy-threat-model.md):
 
 ## Test reliability
 
-- At commit `93fee2d` the first full Playwright run had **one intermittent browser failure that could
-  not be identified** (its artifacts were overwritten). The re-run passed 373/373. The cause is under
-  investigation; until it is found, treat the browser suite as having an unexplained flake.
+- An intermittent browser failure seen at `93fee2d` was traced to three tests, each root-caused and
+  fixed (see the F03 row in `docs/STATUS.md`). One was a real product race in the panel: a chosen
+  cancellation time that the clock overtook made the check show "Can't check". It is fixed with
+  regression tests. The other two were test-timing bugs (a key press before the store's first render,
+  and a tab lookup by exact URL after the store rewrote its URL fragment). The suite has been
+  verified under CPU load after the fixes; a residual flake on very slow machines cannot be ruled out.
 
 ## Release and hosting
 
