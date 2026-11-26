@@ -1,6 +1,6 @@
 /**
  * "My subscriptions" (F38) with the cross-receipt deadline and total view (F46). E tier.
- * NOT MOUNTED in App.tsx yet: mounting, and its real-browser check, are separate work.
+ * Mounted in App.tsx under the saved-records section, over the panel's (in-memory) RecordStore.
  *
  * A thin view over @sd/records (loadLedger + buildPortfolio): every figure is computed there. This
  * file only words it. Wording rules:
@@ -55,12 +55,14 @@ const MODELED_UNKNOWN_TEXT: Readonly<Record<Extract<ModeledTotal, { kind: 'unkno
   possible_charge_amount_unknown: 'a possible charge had no stated amount',
 };
 
+/** "none recorded" when there are zero reports; $0.00 only when reports exist and sum to zero. */
+export const NONE_RECORDED = 'none recorded';
 export function observedWords(o: ObservedTotal | null): string {
-  if (o === null) return 'nothing recorded';
+  if (o === null) return NONE_RECORDED;
   if (o.charged === null) {
     return `${UNKNOWN} (${o.unknown.map((u) => OBSERVED_UNKNOWN_TEXT[u]).join('; ')})`;
   }
-  return formatMoney(o.charged);
+  return o.chargeCount === 0 ? NONE_RECORDED : formatMoney(o.charged);
 }
 export function modeledWords(m: ModeledTotal | null): string {
   if (m === null) return 'none';
@@ -143,9 +145,11 @@ export type SubscriptionsLedgerProps = {
   /** Display zone for month/year periods (explicit; e.g. the browser's resolved zone). */
   zone: string;
   overlapWindowSec?: bigint;
+  /** Bumped by the host whenever the store changed elsewhere (a save or a reported event): re-read. */
+  version?: number;
 };
 
-export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = DEFAULT_OVERLAP_WINDOW_SEC }: SubscriptionsLedgerProps): ReactNode {
+export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = DEFAULT_OVERLAP_WINDOW_SEC, version = 0 }: SubscriptionsLedgerProps): ReactNode {
   const id = useId();
   const [now] = useState<Instant>(() => clock());
   const [kind, setKind] = useState<HorizonKind>('month');
@@ -162,7 +166,7 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
     const h = shiftHorizon(horizonAt(kind, now, zone), offset);
     const ledger = await loadLedger(records, { now, horizon: h });
     setData({ ledger, portfolio: buildPortfolio(ledger, { overlapWindowSec }) });
-  }, [records, now, zone, kind, offset, overlapWindowSec]);
+  }, [records, now, zone, kind, offset, overlapWindowSec, version]);
 
   useEffect(() => {
     let live = true;
@@ -195,6 +199,8 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
   }
   const partitions = portfolio.partitions.filter((p) => currency === '' || p.currency === currency);
   const windowHours = (Number(BigInt(portfolio.overlapWindowSec) / 3600n)).toString();
+  /** Reports counted in a partition's known totals (zero reports → "none recorded", not $0.00). */
+  const reportCount = (p: Portfolio['partitions'][number], kind: 'chargeCount' | 'refundCount'): number => p.receipts.reduce((n, r) => n + (r.observed?.[kind] ?? 0), 0);
 
   return (
     <section className="sd-card sd-ledger" aria-labelledby={`${id}-h`}>
@@ -256,10 +262,10 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
         <section key={p.currency} className="sd-ledger__currency" aria-labelledby={`${id}-${p.currency}`} data-currency={p.currency}>
           <h3 className="sd-receipt__h" id={`${id}-${p.currency}`}>{CURRENCY_NAME[p.currency]}</h3>
           <p className="sd-ledger__total">
-            Charges you recorded {periodWords}, all records: {p.charged === null ? <>{UNKNOWN} <span className="sd-muted">(at least one record’s figure is {UNKNOWN})</span></> : formatMoney(p.charged)}
+            Charges you recorded {periodWords}, all records: {p.charged === null ? <>{UNKNOWN} <span className="sd-muted">(at least one record’s figure is {UNKNOWN})</span></> : reportCount(p, 'chargeCount') === 0 ? NONE_RECORDED : formatMoney(p.charged)}
           </p>
           <p className="sd-ledger__total">
-            Refunds you recorded {periodWords}, all records: {p.refunded === null ? UNKNOWN : formatMoney(p.refunded)}
+            Refunds you recorded {periodWords}, all records: {p.refunded === null ? UNKNOWN : reportCount(p, 'refundCount') === 0 ? NONE_RECORDED : formatMoney(p.refunded)}
           </p>
           <p className="sd-muted">Amounts by the saved terms are shown per record and are not added up: each depends on how its own terms are read.</p>
           <ul className="sd-list">

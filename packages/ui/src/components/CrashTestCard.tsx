@@ -9,6 +9,7 @@ import type { EngineDecision } from '@sd/engine';
 import { reconcileExpectations } from '@sd/engine';
 import { decisionView, expectationsView, type LineStatus, type Pill } from '../view-model.js';
 import { QuoteList } from './EvidenceQuote.js';
+import { PackTests, type PackTestsInput } from './PackTests.js';
 import { Notice, TimeText } from './primitives.js';
 
 /** Same markup as StatePill, but from the view's pill (whose word may be neutralised, e.g. for a user's own note). */
@@ -30,6 +31,8 @@ export type CrashTestCardProps = {
   registry?: ReadonlyMap<string, Evidence> | undefined;
   currentRevision?: string | null | undefined;
   onShowOnPage?: ((ref: EvidenceRef) => void) | undefined;
+  /** F01/F23: candidate tests from a policy pack (never change the decision above). */
+  packTests?: PackTestsInput;
 };
 
 const LINE_TAG: Readonly<Record<LineStatus, { icon: string; word: string }>> = {
@@ -129,6 +132,7 @@ export function CrashTestCard(p: CrashTestCardProps): ReactNode {
           <QuoteList quotes={v.quotes} registry={p.registry} currentRevision={p.currentRevision} onShowOnPage={p.onShowOnPage} />
         </>
       ) : null}
+      {v.state !== 'STALE' && v.state !== 'UNAVAILABLE' ? <PackTests input={p.packTests} /> : null}
       {v.state !== 'STALE' ? <p className="sd-muted">{v.coverageNote}</p> : null}
       <p className="sd-muted sd-disclaimer">{v.disclaimer}</p>
       {v.modelNotes.length > 0 ? (

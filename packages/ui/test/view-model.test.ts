@@ -291,6 +291,40 @@ describe('provenance lanes (F40/F23) and privacy meter (F39)', () => {
     expect(packLaneView(null).label).toBe('No public pack');
   });
 
+  it('pack lane: a bundled, unreviewed developer-authored pack never reads as reviewed, model-made, "no AI" or "hand-written"', () => {
+    const base = { packId: 'pk_x', version: '1.2.0', digest: `sha256:${'ab'.repeat(32)}` };
+    const p = packLaneView({ ...base, trust: 'bundled-unreviewed', provider: 'developer-authored', tooling: 'Claude Code (AI coding assistant)' });
+    expect(p.detail).toContain('Bundled test pack (synthetic; not yet reviewed by the owner)');
+    expect(p.detail).toContain('The pack says it is a synthetic test pack written by the project’s developers with an AI coding assistant, not produced by Square Deal’s runtime AI or by a cloud model (not reviewed by the owner). It does not come from your page.');
+    expect(p.detail).not.toMatch(/Bundled and reviewed/);
+    expect(p.tone).toBe('warning');
+    // Without an AI tool named, the assistant is not claimed either way.
+    expect(packLaneView({ ...base, trust: 'bundled-unreviewed', provider: 'developer-authored', tooling: 'text editor' }).detail)
+      .toContain('written by the project’s developers, not produced');
+    // Authorship is stated as fact only once the owner reviewed the pack.
+    expect(packLaneView({ ...base, trust: 'bundled-reviewed', provider: 'developer-authored', tooling: 'Claude Code (AI coding assistant)' }).detail)
+      .toContain('A synthetic test pack written by the project’s developers with an AI coding assistant. It was not produced by Square Deal’s runtime AI');
+    for (const trust of ['bundled-unreviewed', 'imported-candidate'] as const) {
+      const d = packLaneView({ ...base, trust, provider: 'developer-authored', tooling: 'pen and paper' }).detail;
+      expect(d).toMatch(/The pack says it is a synthetic test pack/);
+      expect(d).not.toMatch(/^[^.]*\. It was not produced/);
+    }
+    // A cloud-provider claim is only vouched for once reviewed.
+    expect(packLaneView({ ...base, trust: 'bundled-reviewed', provider: 'firebase-ai-logic' }).detail).toMatch(/^Bundled and reviewed\. Proposed by a cloud model/);
+    for (const trust of ['bundled-unreviewed', 'imported-candidate'] as const) {
+      expect(packLaneView({ ...base, trust, provider: 'firebase-ai-logic' }).detail).toContain('The pack says it was proposed by a cloud model');
+    }
+    // No combination ever says "no AI" or "hand-written".
+    for (const trust of ['bundled-reviewed', 'bundled-unreviewed', 'imported-candidate'] as const) {
+      for (const provider of ['developer-authored', 'firebase-ai-logic', undefined] as const) {
+        for (const tooling of ['Claude Code (AI coding assistant)', 'text editor', undefined]) {
+          const d = packLaneView({ ...base, trust, ...(provider ? { provider } : {}), ...(tooling ? { tooling } : {}) }).detail;
+          expect(d).not.toMatch(/no AI|hand-written|hand written|without AI/i);
+        }
+      }
+    }
+  });
+
   it('privacy meter counts from the content-free log and never claims "0 bytes"', () => {
     const v = privacyMeterView([
       { type: 'run', promptId: 'n1', source: 'on_device', ok: true, durationMs: 900, inputChars: 1200, at: 1 },

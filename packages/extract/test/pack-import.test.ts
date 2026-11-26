@@ -152,3 +152,77 @@ describe('importPack input type', () => {
     expect(await importPack(new Uint16Array(4) as unknown as Uint8Array, [], { now: NOW })).toEqual({ ok: false, reasons: ['not_bytes'] });
   });
 });
+
+describe('pack provenance: developer-authored vs cloud output (createdWith)', () => {
+  const DEV = { provider: 'developer-authored' as const, author: 'synthetic-test-author', authoredAt: NOW, tooling: 'Claude Code (AI coding assistant)' };
+  async function devPack(over: { ambiguities?: boolean } = {}) {
+    const facts = validateCloudClauseFacts(goodC1(), FITNESS);
+    const cands = validateScenarioCandidates({ scenarioCandidates: [cancelTiming()] }, FITNESS, facts.accepted);
+    return buildPack({
+      packId: 'pk_fitness-dev', version: '0.1.0', scope: scope(), docs: [{ ...FITNESS, rightsNote: 'Synthetic text written for this project.' }],
+      clauseFacts: facts.accepted, scenarioCandidates: cands.accepted, ...(over.ambiguities ? { ambiguities: facts.ambiguities } : {}),
+      createdWith: DEV, now: NOW,
+    });
+  }
+  const reimport = async (p: PolicyPack) => importPack(enc(JSON.stringify(await withDigest(p))), [], { now: NOW });
+
+  it('a developer-authored pack builds and imports with NO runtime-model fields; C1/C2 packs still say firebase-ai-logic', async () => {
+    const r = await devPack();
+    if (!r.ok) throw new Error(r.issues.join(','));
+    expect(r.pack.createdWith).toEqual(DEV);
+    expect(await importPack(enc(r.json), [], { now: NOW })).toMatchObject({ ok: true, trust: 'imported-candidate' });
+    expect((await fakeBuiltPack()).createdWith).toEqual({ provider: 'firebase-ai-logic', modelId: 'fake-model-for-tests', promptVersion: 'test', generatedAt: NOW });
+  });
+
+  it('honest disclosure of tools is allowed: model or assistant names in author/tooling are accepted', async () => {
+    const r = await devPack();
+    if (!r.ok) throw new Error(r.issues.join(','));
+    for (const cw of [{ ...DEV, author: 'claude-code-agent' }, { ...DEV, tooling: 'Gemini in an IDE (AI coding assistant)' }, { ...DEV, tooling: 'plain text editor' }]) {
+      expect(await reimport({ ...r.pack, createdWith: cw })).toMatchObject({ ok: true });
+    }
+  });
+
+  it('a pack id may not claim review, approval or assurance (it is shown verbatim in the panel)', async () => {
+    const r = await devPack();
+    if (!r.ok) throw new Error(r.issues.join(','));
+    for (const id of ['pk_owner-reviewed-merchant-approved', 'pk_verified-terms', 'pk_official-pack', 'pk_guaranteed']) {
+      const x = await reimport({ ...r.pack, packId: id });
+      expect(!x.ok && x.reasons).toContain('packId:claims_status');
+    }
+    expect(await reimport({ ...r.pack, packId: 'pk_fitness-dev' })).toMatchObject({ ok: true });
+  });
+
+  it('a developer-authored pack can never pass as cloud output, and keeps the prose and time rules', async () => {
+    const r = await devPack();
+    if (!r.ok) throw new Error(r.issues.join(','));
+    // Runtime-model fields on a developer-authored pack: the strict schema rejects it.
+    const a = await reimport({ ...r.pack, createdWith: { ...DEV, modelId: 'gemini-x', promptVersion: 'p' } as unknown as PolicyPack['createdWith'] });
+    expect(!a.ok && a.reasons.some((x) => x.startsWith('schema:createdWith'))).toBe(true);
+    // Cloud ambiguity notes: refused by the builder and by the importer.
+    expect(await devPack({ ambiguities: true })).toEqual({ ok: false, issues: ['createdWith:developer_authored_claims_cloud_output'] });
+    const b = await reimport({ ...r.pack, assumptions: ['Cloud flagged cancellation.effectiveOn as ambiguous at characters 1-2 of ev_pub_x.'] });
+    expect(!b.ok && b.reasons).toContain('createdWith:developer_authored_claims_cloud_output');
+    // Claiming the cloud pipeline in its own words.
+    const c = await reimport({ ...r.pack, createdWith: { ...DEV, tooling: 'Firebase AI Logic C2 run' } });
+    expect(!c.ok && c.reasons).toContain('createdWith:developer_authored_claims_cloud_output');
+    // Links, code-like content and assurance words stay forbidden.
+    for (const [k, v] of [['tooling', 'see https://example.test'], ['author', 'x => y'], ['tooling', 'verified safe']] as const) {
+      const d = await reimport({ ...r.pack, createdWith: { ...DEV, [k]: v } });
+      expect(!d.ok && d.reasons).toContain(`createdWith.${k}:prose_forbidden_content`);
+    }
+    // A future authoring time is rejected like a future generation time.
+    const e = await reimport({ ...r.pack, createdWith: { ...DEV, authoredAt: '2030-01-01T00:00:00Z' } });
+    expect(!e.ok && e.reasons).toContain('createdWith:generated_in_future');
+    // The old 'hand-authored' label (which claimed no AI) is not a valid provider.
+    const f = await reimport({ ...r.pack, createdWith: { provider: 'hand-authored', author: 'x', authoredAt: NOW } as unknown as PolicyPack['createdWith'] });
+    expect(f.ok).toBe(false);
+  });
+
+  it("source 'bundled' without a manifest entry is bundled-unreviewed; with the entry, bundled-reviewed", async () => {
+    const r = await devPack();
+    if (!r.ok) throw new Error(r.issues.join(','));
+    expect(await importPack(enc(r.json), [], { now: NOW, source: 'bundled' })).toMatchObject({ ok: true, trust: 'bundled-unreviewed' });
+    const entry: BundledPackEntry = { packId: r.pack.packId, version: r.pack.version, digest: r.pack.digest, reviewedBy: 'test-only', reviewedAt: NOW, note: 'test' };
+    expect(await importPack(enc(r.json), [entry], { now: NOW, source: 'bundled' })).toMatchObject({ ok: true, trust: 'bundled-reviewed' });
+  });
+});

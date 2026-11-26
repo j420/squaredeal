@@ -5,7 +5,9 @@
  *  - lacks the exact normative CSP or adds risky manifest keys,
  *  - contains test pages, test-kit/fake code, oracle markers, debug tokens or forbidden Firebase
  *    modules (App Check/reCAPTCHA, Installations, Remote Config, Analytics, Auth, Firestore).
- * Also checks the TEST build the same way except for test pages, so CI exercises the scanner.
+ *  - contains the fictional-shop fixture policy pack (ADR-0007: compiled into the TEST build only).
+ * Also checks the TEST build the same way except for test pages and the fixture pack, so CI
+ * exercises the scanner; the CONTROL build (if present) is checked for the fixture pack only.
  */
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -32,6 +34,13 @@ const FORBIDDEN_MARKERS = [
   ['records-harness', 'records harness page'],
   ['N1_harness', 'owner harness prompt'],
 ];
+/** Markers of the test-only fixture policy pack (apps/extension/src/panel/packs/). */
+const FIXTURE_PACK_MARKERS = ['pk_sd-fixture-shop-brightline', 'fictional-brightline-annual-terms'];
+function fixturePackHits(root) {
+  if (!existsSync(root)) return [];
+  return walk(root).filter((f) => /\.(js|html|css|json)$/.test(f))
+    .flatMap((f) => FIXTURE_PACK_MARKERS.filter((m) => readFileSync(f, 'utf8').includes(m)).map((m) => `${f.slice(root.length + 1)}: test-only fixture policy pack shipped (${m})`));
+}
 const ALLOWED_MANIFEST_KEYS = new Set(['manifest_version', 'name', 'description', 'version', 'minimum_chrome_version', 'action', 'side_panel', 'background', 'permissions', 'externally_connectable', 'content_security_policy', 'icons', 'optional_permissions', 'host_permissions', 'key']);
 
 import { sourceHash } from '../apps/extension/source-hash.mjs';
@@ -87,6 +96,7 @@ function audit(variant) {
     if (/^\s*(import|export)\s/m.test(c)) problems.push('content.js contains module syntax');
     for (const f of CONTENT_FORBIDDEN) { const re = f instanceof RegExp ? f : null; const hit = re ? re.test(c) : c.includes(String(f)); if (hit) problems.push(`content.js: forbidden construct ${String(f)}`); }
   }
+  if (variant === 'release') problems.push(...fixturePackHits(root));
   // The runtime egress hardening must be present (not compiled out) in shipped builds.
   const all = files.filter((f) => f.endsWith('.js')).map((f) => readFileSync(f, 'utf8')).join('\n');
   if (!all.includes('is disabled in Square Deal private pages')) problems.push('runtime egress hardening missing from bundle');
@@ -94,6 +104,10 @@ function audit(variant) {
 }
 
 let failed = false;
+// The control build must not carry the fixture pack either (only `test` defines it in).
+const controlHits = fixturePackHits('apps/extension/dist/control');
+if (controlHits.length) { failed = true; console.log('verify:release — control: FAIL'); for (const p of controlHits) console.log('  - ' + p); }
+else if (existsSync('apps/extension/dist/control')) console.log('verify:release — control: no fixture pack (OK)');
 for (const variant of ['test', 'release']) {
   if (variant === 'release' && !existsSync('apps/extension/dist/release/manifest.json')) {
     console.log('verify:release — release build: BLOCKED (owner Firebase web config not provided). Not a pass.');

@@ -1,7 +1,7 @@
 /**
  * Pack builder: validated cloud output → PolicyPack with an RFC 8785 (JCS) SHA-256 digest.
  * The builder ALWAYS emits reviewState 'candidate'. Review is recorded only by adding the
- * digest to the bundled manifest (bundledPacks.ts), never inside the file (ADR-009).
+ * digest to the bundled manifest (bundledPacks.ts), never inside the file (ADR-0007).
  */
 import { PolicyPackSchema, type ClauseFact, type Instant, type PolicyPack, type ScenarioCandidate, type SourceScope } from '@sd/domain';
 import { jcsDigest, sha256Hex } from './jcs.js';
@@ -17,7 +17,8 @@ export type BuildPackInput = {
   scenarioCandidates: readonly ScenarioCandidate[];
   ambiguities?: readonly ValidatedAmbiguity[];
   unsupported?: readonly string[];
-  createdWith: { modelId: string; promptVersion: string; generatedAt: Instant };
+  /** Validated cloud output (default) — or a developer-authored pack (no runtime-model fields; `tooling` discloses what was used to write it). */
+  createdWith: { modelId: string; promptVersion: string; generatedAt: Instant } | { provider: 'developer-authored'; author: string; authoredAt: Instant; tooling: string };
   /** Explicit clock for scope checks (pure). */
   now: Instant;
 };
@@ -49,6 +50,9 @@ export async function buildPack(input: BuildPackInput): Promise<BuildResult> {
 }
 
 async function buildPackUnsafe(input: BuildPackInput): Promise<BuildResult> {
+  const developerAuthored = 'provider' in input.createdWith && input.createdWith.provider === 'developer-authored';
+  // Ambiguity notes come only from cloud C1 output; a developer-authored pack cannot carry them.
+  if (developerAuthored && (input.ambiguities ?? []).length > 0) return { ok: false, issues: ['createdWith:developer_authored_claims_cloud_output'] };
   const sourceDocs = [];
   for (const d of input.docs) sourceDocs.push({ docId: d.id, title: d.title, textDigest: `sha256:${await sha256Hex(d.text)}`, text: d.text, rightsNote: d.rightsNote });
   const assumptions = (input.ambiguities ?? []).slice(0, 10).map((a) => `Cloud flagged ${a.key} as ambiguous at characters ${a.ref.start ?? 0}-${a.ref.end ?? 0} of ${a.ref.evidenceId}.`);
@@ -62,7 +66,9 @@ async function buildPackUnsafe(input: BuildPackInput): Promise<BuildResult> {
     scenarioCandidates: [...input.scenarioCandidates],
     assumptions,
     unsupported: [...(input.unsupported ?? [])],
-    createdWith: { provider: 'firebase-ai-logic' as const, ...input.createdWith },
+    createdWith: 'provider' in input.createdWith
+      ? { provider: 'developer-authored' as const, author: input.createdWith.author, authoredAt: input.createdWith.authoredAt, tooling: input.createdWith.tooling }
+      : { provider: 'firebase-ai-logic' as const, ...input.createdWith },
     reviewState: 'candidate' as const,
   });
   const pack = { ...body, digest: await packDigest(body) };

@@ -48,15 +48,47 @@ export function localLaneView(input: LocalLaneInput | null | undefined): LocalLa
   }
 }
 
-export type PackInput = { packId: string; version: string; trust: PackTrust; digest: string } | null | undefined;
+/**
+ * `provider` is the pack's createdWith.provider and `tooling` its developer-authored tooling note
+ * (absent = not stated). Neither is shown verbatim: they only choose fixed copy.
+ */
+export type PackInput = { packId: string; version: string; trust: PackTrust; digest: string; provider?: PackProvider; tooling?: string } | null | undefined;
+export type PackProvider = 'firebase-ai-logic' | 'developer-authored';
 export type PackLaneView = { label: string; detail: string; tone: LaneTone; fingerprint: string | null };
+
+export const PACK_TRUST_TEXT: Readonly<Record<PackTrust, string>> = {
+  'bundled-reviewed': 'Bundled and reviewed',
+  'bundled-unreviewed': 'Bundled test pack (synthetic; not yet reviewed by the owner) — candidate only (can add test cases, not facts)',
+  'imported-candidate': 'Imported — candidate only (can add test cases, not facts)',
+};
+/** The tooling note discloses an AI coding assistant (fixed list of words; the note is never shown). */
+const AI_TOOLING = /\b(ai|assistant|claude|copilot|codex|gpt|gemini|cursor|llm)\b/i;
+
+/**
+ * Where the pack's items came from, in fixed words (ADR-0007). Never claims "no AI" or "hand-written"
+ * for a developer-authored pack, and never vouches for a provider claim the owner has not reviewed.
+ */
+export function packOriginText(provider: PackProvider | undefined, trust: PackTrust, tooling?: string): string {
+  if (provider === 'developer-authored') {
+    const how = tooling !== undefined && AI_TOOLING.test(tooling) ? ' with an AI coding assistant' : '';
+    // Authorship is the pack's own statement unless the owner reviewed it (ADR-0007): never state it as fact.
+    return trust === 'bundled-reviewed'
+      ? `A synthetic test pack written by the project’s developers${how}. It was not produced by Square Deal’s runtime AI or by a cloud model, and it does not come from your page`
+      : `The pack says it is a synthetic test pack written by the project’s developers${how}, not produced by Square Deal’s runtime AI or by a cloud model (not reviewed by the owner). It does not come from your page`;
+  }
+  if (provider === 'firebase-ai-logic') {
+    return trust === 'bundled-reviewed'
+      ? 'Proposed by a cloud model from public policy text (checked against that text), not from your page'
+      : 'The pack says it was proposed by a cloud model from public policy text (checked against that text, not reviewed), not from your page';
+  }
+  return 'Built from public policy text, not from your page';
+}
 
 export function packLaneView(p: PackInput): PackLaneView {
   if (!p) return { label: 'No public pack', detail: 'Only the page itself was used.', tone: 'neutral', fingerprint: null };
-  const trust = p.trust === 'bundled-reviewed' ? 'Bundled and reviewed' : 'Imported — candidate only (can add test cases, not facts)';
   return {
     label: `${p.packId} v${p.version}`,
-    detail: `${trust}. Built from public policy text, not from your page.`,
+    detail: `${PACK_TRUST_TEXT[p.trust]}. ${packOriginText(p.provider, p.trust, p.tooling)}.`,
     tone: p.trust === 'bundled-reviewed' ? 'neutral' : 'warning',
     fingerprint: shortDigest(p.digest),
   };

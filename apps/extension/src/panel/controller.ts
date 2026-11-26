@@ -15,11 +15,17 @@
  *    same deterministic rules, and disagreement compiles to a conflict. Engine re-run, no model.
  *  - F16/F34 recheck: a user-clicked re-capture compiled for comparison only; it never replaces
  *    the shown result or the saved record.
+ *  - F01/F23 pack tests: a bundled pack (validated at load; trust from provenance) adds candidate
+ *    tests ONLY for an offer whose merchant/scope it applies to. They are computed beside the
+ *    baseline and never change `verify`/`plan`/`total`; an unreviewed or imported pack is never definite.
  */
 import type { CaptureResult, Evidence, Fact, InferenceFailure, InferenceOutcome, Instant, Intent, Offer, OfferProposal, ResultSource, SelectionResult, SelectionStatus } from '@sd/domain';
+import { scopeApplies } from '@sd/domain';
 import type { EngineDecision, TrueTotal } from '@sd/engine';
 import { evaluate, fieldDescriptors, planExits, trueTotal } from '@sd/engine';
 import type { ClaimSet } from '@sd/extract';
+import { packToEngineHints, type EngineHints } from '../../../../packages/extract/src/pack/index.js';
+import type { LoadedPack } from './bundled-pack.js';
 import { combineCapture, findingText, huntTarget, judgeSelection, relabelEvidence, type AppliedSelection } from './evidence-hunter.js';
 
 /** Mirrors @sd/extract (rulesExtract, validateProposal, mergeRulesAndModel, compileOffer, buildN1Payload). */
@@ -100,6 +106,8 @@ export type PanelState =
       capture: CaptureResult; offer: Offer; evidence: Evidence[]; extraction: ExtractionSummary;
       intent: Intent | null; cancelAt: Instant | null;
       verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null;
+      /** Candidate tests from the bundled pack for THIS offer (null: no pack, no intent, or it does not apply). */
+      packTests: PackTests | null;
       hunt: HuntState;
     };
 
@@ -107,7 +115,20 @@ export type ControllerDeps = {
   capture: CapturePort; extract: ExtractPort; local: LocalModelPort | null;
   now: () => Instant; merchantKeyFor: (capture: CaptureResult) => string;
   selection?: SelectionPort | null;
+  /** A pack already validated by the importer (bundled-pack.ts); its trust is the importer's. */
+  pack?: LoadedPack | null;
 };
+
+/** What the panel shows for pack tests: the pack identity plus packToEngineHints' own output. */
+export type PackTests = {
+  packId: string; version: string; trust: LoadedPack['trust']; digest: string;
+  /** createdWith.provider (and developer tooling note) from the validated pack. */
+  provider: LoadedPack['pack']['createdWith']['provider'];
+  tooling?: string;
+  hints: EngineHints;
+};
+
+type Computed = { verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null; packTests: PackTests | null };
 
 type Answer = { fieldId: string; value: unknown; evidence: Evidence };
 const RULES_ONLY: ExtractionSummary = { source: 'rules', modelOutcome: 'not_attempted', modelFailure: null, rejectedModelFields: 0, local: null };
@@ -152,7 +173,7 @@ export class PanelController {
     const s = this.#state;
     if (s.phase === 'capturing' || s.phase === 'extracting') { this.#set({ phase: 'interrupted' }); return; }
     if ((s.phase === 'ready' || s.phase === 'stale') && s.capture.revision !== rev) {
-      this.#set({ ...s, phase: 'stale', verify: s.verify ? evaluateStale(s, this.#deps.now()) : null, plan: null });
+      this.#set({ ...s, phase: 'stale', verify: s.verify ? evaluateStale(s, this.#deps.now()) : null, plan: null, packTests: null });
     }
   }
 
@@ -409,17 +430,35 @@ export class PanelController {
     return { ok: true, capture, offer, claims, merchantKey: this.#deps.merchantKeyFor(capture), demoStore, checkedAt: this.#deps.now() };
   }
 
-  #compute(offer: Offer, intent: Intent | null): { verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null } {
-    if (!intent) return { verify: null, plan: null, total: null };
+  #compute(offer: Offer, intent: Intent | null): Computed {
+    if (!intent) return { verify: null, plan: null, total: null, packTests: null };
     const now = this.#deps.now();
     const input = { offer, intent, now };
     const plan = { optionId: offer.selectedOptionId, addOnIds: offer.addOns.filter((a) => a.initiallySelected).map((a) => a.id), purchaseAt: now, cancelRequestAt: this.#cancelAt };
+    let base: Omit<Computed, 'packTests'>;
     try {
-      return { verify: evaluate({ ...input, plans: [plan] }), plan: planExits(input), total: trueTotal(input) };
+      base = { verify: evaluate({ ...input, plans: [plan] }), plan: planExits(input), total: trueTotal(input) };
     } catch {
-      // EngineInputError: the compiled offer/intent is outside what the engine accepts. Fail closed.
-      try { return { verify: evaluate({ ...input, unavailable: true }), plan: null, total: null }; } catch { return { verify: null, plan: null, total: null }; }
+      // EngineInputError: the compiled offer/intent is outside what the engine accepts. Fail closed (no pack tests either).
+      try { return { verify: evaluate({ ...input, unavailable: true }), plan: null, total: null, packTests: null }; } catch { return { verify: null, plan: null, total: null, packTests: null }; }
     }
+    return { ...base, packTests: this.#packTests(offer, intent, now) };
+  }
+
+  /**
+   * F01/F23: run the pack's candidate tests against the confirmed intent, beside the baseline.
+   * Only for an offer the pack's scope applies to (merchant, plan, region, validity); otherwise
+   * nothing is applied. Any failure → no pack tests (never a changed decision).
+   */
+  #packTests(offer: Offer, intent: Intent, now: Instant): PackTests | null {
+    const p = this.#deps.pack;
+    if (!p || scopeApplies(p.pack.scope, offer.scope) === 'does_not_apply') return null;
+    try {
+      const hints = packToEngineHints({ pack: p.pack, trust: p.trust, offer, intent, now, zone: 'UTC', engine: { evaluate, planExits } });
+      if (hints.applicability === 'does_not_apply') return null;
+      const cw = p.pack.createdWith;
+      return { packId: p.pack.packId, version: p.pack.version, trust: p.trust, digest: p.digest, provider: cw.provider, ...(cw.provider === 'developer-authored' ? { tooling: cw.tooling } : {}), hints };
+    } catch { return null; }
   }
 }
 

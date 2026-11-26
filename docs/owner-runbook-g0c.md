@@ -47,3 +47,31 @@ firebase hosting:channel:deploy preview   # check it, then:
 firebase deploy --only hosting
 ```
 Then open `https://<project-id>.web.app/studio/` and run one synthetic generation. I will check the result for `inferenceSource: in_cloud`, the model id, and that a request **without** App Check is rejected (403). The results go into STATUS exactly as observed.
+
+## 6. Bundled policy packs: owner review sign-off (F23; no cloud needed; ADR-0007)
+The extension's TEST build bundles one fixture pack, `apps/extension/src/panel/packs/pk_sd-fixture-shop-brightline.json`. Release and control builds bundle none, and `node scripts/verify-release.mjs` checks this.
+
+What the pack is:
+- **Developer-authored** (may use coding assistants): `createdWith.provider: "developer-authored"`, `author: "square-deal-integration-lane"`, `tooling: "Claude Code (AI coding assistant)"`. An AI coding agent wrote it in a development session. It is **not runtime-model output**: neither Square Deal's on-device model nor a Firebase AI Logic cloud call produced it.
+- It holds candidate tests only, with no clause facts and no expected answers.
+- It is scoped to the fictional fixture shop `shop.sd-fixture.test`.
+
+`BUNDLED_PACK_MANIFEST` in `packages/extract/src/pack/bundledPacks.ts` is **empty**. Until you sign off:
+- the panel loads the pack as `bundled-unreviewed`;
+- the panel shows "Bundled test pack (synthetic; not yet reviewed by the owner)";
+- no pack result is ever definite and no pack fact is merged.
+
+Nothing inside the file can change this; `reviewState` in the JSON is ignored.
+
+To sign it off (only after you have read it yourself):
+1. Read every scenario candidate in the JSON against the `sourceDocs[0].text` it quotes.
+2. Run `npx vitest run --project unit apps/extension/test/controller-pack.test.ts`. This re-checks the file, so the importer's recomputed digest equals the file's `"digest"` line at the end of the JSON. Use that value.
+3. Add ONE entry to `BUNDLED_PACK_MANIFEST`:
+   ```ts
+   { packId: 'pk_sd-fixture-shop-brightline', version: '1.2.0', digest: 'sha256:<the 64 hex from step 2>',
+     reviewedBy: '<your handle or role — not personal data>', reviewedAt: '<ISO date of your review, e.g. 2026-11-28T00:00:00Z>',
+     note: 'Owner review of the developer-authored synthetic fixture-shop pack.' }
+   ```
+4. Update the tests that pin the unreviewed state. The `shipped manifest` test is in `apps/extension/test/controller-pack.test.ts`, and the `bundled-unreviewed` expectations live in `apps/extension/test/panel-pack.test.tsx` and `tests/e2e/panel-ledger-pack.spec.ts`. Then run `pnpm test:unit` and `pnpm build && npx playwright test`.
+
+Any edit to the pack JSON changes its digest, so the old entry stops matching and the pack falls back to `bundled-unreviewed`. That means it fails closed and needs a fresh review.

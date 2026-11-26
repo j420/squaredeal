@@ -78,7 +78,18 @@ export async function verifyPackContent(pack: PolicyPack, now: Instant): Promise
   // A pack never carries a time-zone fact: zones are evidenced on the private offer, not imported.
   if (s.zone !== undefined) issues.push('scope:zone_not_supported');
   if (s.validFrom !== undefined && s.validFrom > now) issues.push('scope:not_yet_valid');
-  if (pack.createdWith.generatedAt > now) issues.push('createdWith:generated_in_future');
+  const cw = pack.createdWith;
+  if ((cw.provider === 'developer-authored' ? cw.authoredAt : cw.generatedAt) > now) issues.push('createdWith:generated_in_future');
+  // A developer-authored pack never claims to be cloud (C1/C2) output: no runtime-model fields
+  // (schema), no cloud ambiguity notes, no cloud-provider claim in its own words. Naming the tools
+  // used to write it (including AI coding assistants) is honest disclosure and is allowed.
+  if (cw.provider === 'developer-authored') {
+    if (pack.assumptions.some((a) => /^Cloud flagged /.test(a))) issues.push('createdWith:developer_authored_claims_cloud_output');
+    for (const [k, v] of [['author', cw.author], ['tooling', cw.tooling]] as const) {
+      if (FORBIDDEN_PROSE.test(v)) issues.push(`createdWith.${k}:prose_forbidden_content`);
+      if (/firebase[\s-]*ai[\s-]*logic|\bC[12]\b|square deal('s)? (runtime|cloud|on-device)/i.test(v)) issues.push('createdWith:developer_authored_claims_cloud_output');
+    }
+  }
   const region = pack.clauseFacts.find((f) => f.key === 'scope.region');
   if (region && s.region !== region.value) issues.push(s.region === undefined ? 'scope:region_missing' : 'scope:region_mismatch');
   // Free-text fields: no assurance words, URLs, markup or code (ADR-007).
@@ -89,6 +100,8 @@ export async function verifyPackContent(pack: PolicyPack, now: Instant): Promise
     ...pack.scenarioCandidates.map((c, i): [string, string] => [`scenarioCandidates[${i}].rationale`, c.rationale]),
   ];
   for (const [where, text] of prose) if (FORBIDDEN_PROSE.test(text)) issues.push(`${where}:prose_forbidden_content`);
+  // The pack id is shown verbatim in the panel: it may not carry review, approval or assurance claims.
+  if (FORBIDDEN_PROSE.test(pack.packId) || /review|approv|verif|certif|guarant|official|endors|trusted|safe/i.test(pack.packId)) issues.push('packId:claims_status');
   for (const a of pack.assumptions) if (normalizeText(a) !== a) issues.push('assumptions:not_normalized');
   return issues;
 }

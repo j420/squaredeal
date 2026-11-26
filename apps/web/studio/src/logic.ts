@@ -2,7 +2,7 @@
  * Studio orchestration, UI-free and testable with an injected generator. Every displayed cloud
  * item comes from a real `generate()` outcome; nothing here creates model output.
  */
-import type { ClauseFact, InferenceOutcome, Instant, PolicyPack } from '@sd/domain';
+import type { ClauseFact, InferenceOutcome, Instant, PackTrust, PolicyPack } from '@sd/domain';
 import { evaluate, planExits } from '@sd/engine';
 import type { PublicDoc } from '@sd/ai-cloud';
 import {
@@ -47,7 +47,7 @@ export async function runC2(gen: Generator, modelId: string, doc: PublicDoc, fac
   return { ...base, rawItems: [...outcome.value.scenarioCandidates], validation: validateScenarioCandidates(outcome.value, doc, facts) };
 }
 
-export type PackBuild = { ok: true; pack: PolicyPack; json: string; trust: 'bundled-reviewed' | 'imported-candidate' } | { ok: false; issues: string[] };
+export type PackBuild = { ok: true; pack: PolicyPack; json: string; trust: PackTrust } | { ok: false; issues: string[] };
 
 export async function assemblePack(doc: PublicDoc, c1: CloudRun<ClauseFactValidation>, c2: CloudRun<ScenarioValidation> | null, now: Instant): Promise<PackBuild> {
   if (c1.docId !== doc.id || (c2 !== null && c2.docId !== doc.id)) return { ok: false, issues: ['run_document_mismatch'] };
@@ -76,7 +76,7 @@ export async function assemblePack(doc: PublicDoc, c1: CloudRun<ClauseFactValida
 export type Comparison = { label: string; hints: EngineHints }[];
 
 /** Baseline (deterministic engine only) vs baseline + pack candidates, for each demo intent. Local, no cloud. */
-export function compare(pack: PolicyPack, trust: 'bundled-reviewed' | 'imported-candidate', docId: string, now: Instant): Comparison | null {
+export function compare(pack: PolicyPack, trust: PackTrust, docId: string, now: Instant): Comparison | null {
   const c = DEMO_CASES.find((d) => d.docId === docId);
   if (!c) return null;
   return c.intents.map((i) => ({

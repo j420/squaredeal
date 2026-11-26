@@ -1,4 +1,4 @@
-/** Policy packs (F22/F23, ADR-009): pure validation, building, import and local engine hints. */
+/** Policy packs (F22/F23, ADR-0007): pure validation, building, import and local engine hints. */
 export * from './jcs.js';
 export * from './cloud-output.js';
 export * from './derive.js';

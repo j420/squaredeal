@@ -30,7 +30,11 @@ export function safeJsonParse(text: string): { ok: true; value: unknown } | { ok
   }
 }
 
-export type ImportOptions = { now: Instant };
+/**
+ * `source: 'bundled'` only for bytes compiled into the build by the caller (never for user files):
+ * an unlisted bundled pack is then 'bundled-unreviewed' (still a candidate) instead of 'imported-candidate'.
+ */
+export type ImportOptions = { now: Instant; source?: 'bundled' | 'import' };
 
 export async function importPack(bytes: Uint8Array, bundledManifest: readonly BundledPackEntry[], opts: ImportOptions): Promise<ImportResult> {
   // Realm-independent check (instanceof fails for bytes created in another realm, e.g. a worker or jsdom).
@@ -58,5 +62,6 @@ export async function importPack(bytes: Uint8Array, bundledManifest: readonly Bu
   }
   if (issues.length > 0) return { ok: false, reasons: issues };
   const reviewed = bundledManifest.some((m) => m.digest === digest && m.packId === pack.packId && m.version === pack.version);
-  return { ok: true, pack, trust: reviewed ? 'bundled-reviewed' : 'imported-candidate', digest };
+  const trust: PackTrust = reviewed ? 'bundled-reviewed' : opts.source === 'bundled' ? 'bundled-unreviewed' : 'imported-candidate';
+  return { ok: true, pack, trust, digest };
 }

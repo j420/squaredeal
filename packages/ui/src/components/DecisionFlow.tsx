@@ -14,6 +14,7 @@ import { CrashTestCard } from './CrashTestCard.js';
 import { ExitPlan } from './ExitPlan.js';
 import { FutureLab } from './FutureLab.js';
 import { IntentForm, intentSummary } from './IntentForm.js';
+import type { PackTestsInput } from './PackTests.js';
 import { PlainLanguageView } from './PlainLanguageView.js';
 import { PrivacyMeter } from './PrivacyMeter.js';
 import { PromiseTests } from './PromiseTests.js';
@@ -41,6 +42,8 @@ export type DecisionFlowProps = {
   currentRevision?: string | null | undefined;
   local: LocalLaneInput | null | undefined;
   pack: PackInput;
+  /** F01/F23: candidate tests a policy pack added (shown in the Crash test; never change the decision). */
+  packTests?: PackTestsInput;
   privacyEvents: readonly PrivacyEvent[];
   clock: () => Instant;
   format?: FormatOptions | undefined;
@@ -118,7 +121,7 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
           </Step>
           <Step n={2} title="Crash test">
             {decision ? (
-              <CrashTestCard decision={decision} offer={offer} intent={intent} exitPlan={inactive ? null : p.exitPlan} {...shared} />
+              <CrashTestCard decision={decision} offer={offer} intent={intent} exitPlan={inactive ? null : p.exitPlan} packTests={inactive ? null : p.packTests} {...shared} />
             ) : <p className="sd-muted">Check a page and confirm what you want to see the crash test.</p>}
             {decision && !inactive && p.onCancelAtChange && intent && decision.worlds[0] ? (
               <FutureLab purchaseAt={decision.worlds[0].plan.purchaseAt} horizonEnd={intent.horizonEnd} value={p.cancelAt ?? null}

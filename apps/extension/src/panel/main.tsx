@@ -16,6 +16,7 @@ import { createActionOrchestrator } from '../capture/action-orchestrator.js';
 import { createSelectionOrchestrator } from '../capture/selection-orchestrator.js';
 import { FIREBASE_CONFIG } from './config.js';
 import { PanelController } from './controller.js';
+import { loadBundledPack } from './bundled-pack.js';
 import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
 import { App, PrivacyLog, type LocalAi, type TabChoice, type TabTargetApi } from './App.js';
 import type { DisarmApi } from './DisarmCard.js';
@@ -60,6 +61,8 @@ async function main(): Promise<void> {
   const captureTarget = async (): Promise<number | null> => { const t = await resolveTab(); capturedTab = t; return t; };
   // F08: same tab target, same content script, top frame only; reads the user's own selection.
   const selection = createSelectionOrchestrator((t, m) => chrome.tabs.sendMessage(t, m, { frameId: 0 }));
+  // F01/F23: the bundled pack, re-validated now by the shared importer (null → no pack tests).
+  const pack = await loadBundledPack(nowInstant()).catch(() => null);
   const controller = new PanelController({
     capture: capturePort(orchestrator, captureTarget),
     extract: extractPort,
@@ -67,6 +70,7 @@ async function main(): Promise<void> {
     now: () => nowInstant(),
     merchantKeyFor,
     selection: selectionPort(selection, resolveTab),
+    pack,
   });
   // Encrypted persistence is not switched on until verified on the owner's Chrome (records report §7):
   // records live in memory only and the UI says so. Never plaintext on disk.

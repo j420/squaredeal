@@ -51,6 +51,8 @@ async function buildVariant(variant) {
       __SD_FIREBASE_CONFIG__: JSON.stringify(config), __SD_DISABLE_HARDENING__: JSON.stringify(variant === 'control'),
       // F32: the panel offers "Untick add-on (preview)" only on these origins (same list as content.js).
       __SD_DEMO_STORE_ORIGINS__: JSON.stringify([...new Set(demoStoreOrigins(variant))].sort()),
+      // F01/F23 fixture policy pack (fictional test shop): compiled into the TEST build only (ADR-0007).
+      __SD_BUNDLE_TEST_PACKS__: JSON.stringify(variant === 'test'),
     },
     build: {
       outDir: out, emptyOutDir: true, target: 'chrome138', modulePreload: false, minify: true, sourcemap: false,

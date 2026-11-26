@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * F38/F46 "My subscriptions" component (not mounted in App.tsx). REAL: @sd/records ledger and
+ * F38/F46 "My subscriptions" component on its own (mounted in App.tsx; see panel-ledger.test.tsx). REAL: @sd/records ledger and
  * portfolio over an EphemeralRecordStore, with saved decisions from the real pure engine
  * (records test fixtures). Synthetic fictional data only.
  */
@@ -8,7 +8,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { EphemeralRecordStore } from '@sd/records';
-import { SubscriptionsLedger } from '../src/panel/SubscriptionsLedger.js';
+import { SubscriptionsLedger, observedWords } from '../src/panel/SubscriptionsLedger.js';
 import { charge, evt, variant } from '../../../packages/records/test/ledger-fixtures.js';
 
 const NOW = '2026-12-10T00:00:00Z';
@@ -191,5 +191,17 @@ describe('SubscriptionsLedger (F38/F46)', () => {
   it('empty store', async () => {
     const el = await render(new EphemeralRecordStore('real'));
     expect(text(el)).toContain('No saved records yet.');
+  });
+});
+
+describe('observedWords: zero reports vs reports that sum to zero', () => {
+  const base = { currency: 'USD' as const, refunded: { currency: 'USD' as const, minor: '0' }, refundCount: 0, unknown: [] };
+  it('no reports → "none recorded", never $0.00', () => {
+    expect(observedWords(null)).toBe('none recorded');
+    expect(observedWords({ ...base, charged: { currency: 'USD', minor: '0' }, chargeCount: 0 })).toBe('none recorded');
+  });
+  it('reports that sum to zero → $0.00; otherwise the sum', () => {
+    expect(observedWords({ ...base, charged: { currency: 'USD', minor: '0' }, chargeCount: 1 })).toBe('$0.00');
+    expect(observedWords({ ...base, charged: { currency: 'USD', minor: '500' }, chargeCount: 1 })).toBe('$5.00');
   });
 });

@@ -10,6 +10,7 @@ export * from './provenance.js';
 export { FormatContext, StatePill, TimeText } from './components/primitives.js';
 export { EvidenceQuote, QuoteList, type EvidenceQuoteProps, type QuoteItem } from './components/EvidenceQuote.js';
 export { CrashTestCard, type CrashTestCardProps } from './components/CrashTestCard.js';
+export { PackTests, type PackTestsInput } from './components/PackTests.js';
 export { TrueTotal } from './components/TrueTotal.js';
 export { FutureLab, type FutureLabProps } from './components/FutureLab.js';
 export { ExitPlan } from './components/ExitPlan.js';

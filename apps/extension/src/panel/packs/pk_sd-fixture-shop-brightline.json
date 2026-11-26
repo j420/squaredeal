@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 1,
+  "packId": "pk_sd-fixture-shop-brightline",
+  "version": "1.2.0",
+  "scope": {
+    "merchantKey": "shop.sd-fixture.test",
+    "observedAt": "2026-11-20T00:00:00Z",
+    "validTo": "2027-11-20T00:00:00Z",
+    "language": "en"
+  },
+  "sourceDocs": [
+    {
+      "docId": "fictional-brightline-annual-terms-v1",
+      "title": "Brightline Annual membership terms (fictional, synthetic)",
+      "textDigest": "sha256:368f7c80d402845887dac2e0192ee766efbd5b0bcd973e966212c09f6f0eef76",
+      "text": "Brightline Annual is a fictional membership used only for testing. Brightline offers a 7-day free trial for new members. Unless cancelled, the membership renews automatically at $119.88 per year when the trial ends. Cancellation requests are processed within 72 hours of receipt. A cancellation takes effect when processing is complete. Members keep access until the end of the current trial or billing period.",
+      "rightsNote": "Synthetic text written for Square Deal tests; fictional merchant; no rights restrictions."
+    }
+  ],
+  "clauseFacts": [],
+  "scenarioCandidates": [
+    {
+      "id": "sc_cancel_timing_9896028e6421c53c",
+      "template": "cancel_timing",
+      "variables": {
+        "requestAnchor": "trial_end",
+        "requestOffsetSec": "-86400",
+        "processingSec": "259200",
+        "hypothesis": null
+      },
+      "evidenceRefs": [
+        {
+          "evidenceId": "ev_pub_fictional-brightline-annual-terms-v1",
+          "quote": "Unless cancelled, the membership renews automatically at $119.88 per year when the trial ends.",
+          "start": 121,
+          "end": 215
+        },
+        {
+          "evidenceId": "ev_pub_fictional-brightline-annual-terms-v1",
+          "quote": "Cancellation requests are processed within 72 hours of receipt.",
+          "start": 216,
+          "end": 279
+        }
+      ],
+      "rationale": "Request one day before the trial ends while processing takes the full stated 72 hours."
+    },
+    {
+      "id": "sc_cancel_timing_7242ae90df638d67",
+      "template": "cancel_timing",
+      "variables": {
+        "requestAnchor": "trial_end",
+        "requestOffsetSec": "-172800",
+        "processingSec": null,
+        "hypothesis": {
+          "field": "accessEnd",
+          "value": "on_request"
+        }
+      },
+      "evidenceRefs": [
+        {
+          "evidenceId": "ev_pub_fictional-brightline-annual-terms-v1",
+          "quote": "Members keep access until the end of the current trial or billing period.",
+          "start": 337,
+          "end": 410
+        },
+        {
+          "evidenceId": "ev_pub_fictional-brightline-annual-terms-v1",
+          "quote": "Brightline offers a 7-day free trial for new members.",
+          "start": 67,
+          "end": 120
+        }
+      ],
+      "rationale": "Request two days before the trial ends, reading the access clause as ending access when the request is made."
+    },
+    {
+      "id": "sc_access_retention_a626c9b6b59856fe",
+      "template": "access_retention",
+      "variables": {
+        "needAccessDays": 7,
+        "requestAnchor": "purchase",
+        "requestOffsetSec": "0"
+      },
+      "evidenceRefs": [
+        {
+          "evidenceId": "ev_pub_fictional-brightline-annual-terms-v1",
+          "quote": "Members keep access until the end of the current trial or billing period.",
+          "start": 337,
+          "end": 410
+        },
+        {
+          "evidenceId": "ev_pub_fictional-brightline-annual-terms-v1",
+          "quote": "Brightline offers a 7-day free trial for new members.",
+          "start": 67,
+          "end": 120
+        }
+      ],
+      "rationale": "Request cancellation right after signing up and check whether access lasts for the trial."
+    }
+  ],
+  "assumptions": [],
+  "unsupported": [
+    "No clause facts: this pack only adds candidate tests."
+  ],
+  "createdWith": {
+    "provider": "developer-authored",
+    "author": "square-deal-integration-lane",
+    "authoredAt": "2026-11-20T00:00:00Z",
+    "tooling": "Claude Code (AI coding assistant)"
+  },
+  "reviewState": "candidate",
+  "digest": "sha256:f2a503513ff8946178dc0e64e0edaba44d45e8948971709fd040e8506c732cd3"
+}

@@ -6,13 +6,18 @@
  * outputs are controller calls, the local (in-memory) record store (incl. user-reported events),
  * a same-origin blob: download of the calendar reminder, and chrome.tabs.query for the
  * full-tab fallback's tab picker (titles and origins only).
+ *
+ * F38/F46: "My subscriptions" reads the same in-memory RecordStore (wrapped only to re-read after
+ * a change). F01/F23: pack tests come from the controller (bundled pack, validated at load).
  */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CaptureResult, Instant, Intent, LocalCapability } from '@sd/domain';
 import { scanPatterns } from '@sd/extract';
-import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type LocalLaneInput, type PrivacyEvent } from '@sd/ui';
+import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type LocalLaneInput, type PackInput, type PackTestsInput, type PrivacyEvent } from '@sd/ui';
 import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
-import type { PanelController, PanelState } from './controller.js';
+import type { PanelController, PanelState, PackTests } from './controller.js';
+import { observeRecords } from './observed-records.js';
+import { SubscriptionsLedger } from './SubscriptionsLedger.js';
 import { ReceiptPanel } from './ReceiptPanel.js';
 import { DisarmCard, type DisarmApi } from './DisarmCard.js';
 import { EvidenceHunter } from './EvidenceHunter.js';
@@ -138,15 +143,31 @@ function TabPicker({ target, onPick }: { target: TabTargetApi; onPick: () => voi
   );
 }
 
+/** Pack identity for the provenance strip, only when the pack's tests ran on this offer. */
+export function packInput(t: PackTests | null | undefined): PackInput {
+  return t ? { packId: t.packId, version: t.version, trust: t.trust, digest: t.digest, provider: t.provider, ...(t.tooling !== undefined ? { tooling: t.tooling } : {}) } : null;
+}
+/** The pack tests list for the Crash test (packToEngineHints output, unchanged). */
+export function packTestsInput(t: PackTests | null | undefined): PackTestsInput {
+  return t ? { packId: t.packId, version: t.version, trust: t.trust, provider: t.provider, ...(t.tooling !== undefined ? { tooling: t.tooling } : {}), candidates: t.hints.candidates, material: t.hints.material } : null;
+}
+
 type SaveState = { kind: 'idle' } | { kind: 'saved'; count: number } | { kind: 'failed'; reason: string };
 
-export function App({ controller, local, privacy, target, records, clock, disarm = null }: AppProps): ReactNode {
+export function App({ controller, local, privacy, target, records: inner, clock, disarm = null }: AppProps): ReactNode {
   const s = useController(controller);
   const events = useSyncExternalStore(privacy.subscribe, privacy.snapshot);
   const [intent, setIntent] = useState<Intent | null>(null);
   const [save, setSave] = useState<SaveState>({ kind: 'idle' });
   /** The last receipt saved in this session; kept across page changes (a receipt is its own locked snapshot). */
   const [receiptId, setReceiptId] = useState<string | null>(null);
+  /** Bumped after any record change so "My subscriptions" re-reads the store. */
+  const [recordsVersion, setRecordsVersion] = useState(0);
+  const records = useMemo(() => observeRecords(inner, (c) => {
+    setRecordsVersion((v) => v + 1);
+    if (c.kind === 'deleted') setReceiptId((cur) => (cur === c.receiptId ? null : cur));
+    if (c.kind === 'deleted_all') setReceiptId(null);
+  }), [inner]);
   const [, setPickTick] = useState(0);
   const result = s.phase === 'ready' || s.phase === 'stale' ? s : null;
   const registry = useMemo(() => new Map((result?.evidence ?? []).map((e) => [e.id, e])), [result?.evidence]);
@@ -208,7 +229,8 @@ export function App({ controller, local, privacy, target, records, clock, disarm
         registry={registry}
         currentRevision={controller.currentRevision}
         local={lane}
-        pack={null}
+        pack={packInput(result?.packTests)}
+        packTests={packTestsInput(result?.packTests)}
         privacyEvents={events}
         clock={clock}
         cancelAt={result?.cancelAt ?? null}
@@ -242,6 +264,7 @@ export function App({ controller, local, privacy, target, records, clock, disarm
         {save.kind === 'failed' ? <p role="status">Not saved: {save.reason}.</p> : null}
       </section>
       {receiptId ? <ReceiptPanel key={receiptId} records={records} receiptId={receiptId} clock={clock} recheck={() => controller.recheck()} /> : null}
+      <SubscriptionsLedger records={records} clock={clock} zone="UTC" version={recordsVersion} />
     </div>
   );
 }
