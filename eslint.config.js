@@ -9,12 +9,22 @@ const NETWORK_BANS = [
   { name: 'WebSocket', message: 'Private code must not perform network I/O.' },
   { name: 'EventSource', message: 'Private code must not perform network I/O.' },
   { name: 'Image', message: 'Image loads are an egress channel.' },
+  { name: 'RTCPeerConnection', message: 'WebRTC is an egress channel not governed by CSP.' },
+  { name: 'webkitRTCPeerConnection', message: 'WebRTC is an egress channel not governed by CSP.' },
+  { name: 'open', message: 'Navigation egress not governed by CSP.' },
+  { name: 'location', message: 'Navigation egress not governed by CSP.' },
 ];
 const NETWORK_PROPS = [
   { object: 'navigator', property: 'sendBeacon', message: 'Egress channel.' },
   { object: 'window', property: 'fetch', message: 'Egress channel.' },
   { object: 'globalThis', property: 'fetch', message: 'Egress channel.' },
   { object: 'window', property: 'open', message: 'Navigation egress.' },
+  { object: 'self', property: 'fetch', message: 'Egress channel.' },
+  { object: 'window', property: 'location', message: 'Navigation egress.' },
+  { object: 'document', property: 'location', message: 'Navigation egress.' },
+  { object: 'globalThis', property: 'location', message: 'Navigation egress.' },
+  { property: 'sendNativeMessage', message: 'Native messaging bypasses CSP.' },
+  { property: 'connectNative', message: 'Native messaging bypasses CSP.' },
   { object: 'window', property: 'postMessage', message: 'Cross-context channel forbidden (ADR-005).' },
   { property: 'countTokens', message: 'countTokens can reach the cloud (Firebase #10635). Forbidden in private code.' },
   { property: 'innerHTML', message: 'Unsafe HTML sink (ADR-007).' },
@@ -62,7 +72,17 @@ export default tseslint.config(
         { group: ['firebase/app-check', 'firebase/remote-config', 'firebase/analytics', 'firebase/installations', 'firebase/auth', 'firebase/firestore', 'firebase/functions', 'firebase/performance', 'firebase/messaging', 'firebase/storage', 'firebase/database'], message: 'Private build imports only firebase/app + firebase/ai (ADR-003).' },
         { group: ['@sd/testkit', '@sd/testkit/*'], message: 'Test kit is never shipped.' },
       ] }],
+      'no-restricted-syntax': ['error',
+        { selector: "MemberExpression[object.object.name='chrome'][object.property.name=/^(tabs|windows|downloads|identity|webRequest|declarativeNetRequest)$/]", message: 'chrome.* API that can cause egress outside CSP (ADR-0004).' },
+        { selector: "AssignmentExpression > MemberExpression.left[property.name=/^(href|src|action|formAction|srcdoc)$/]", message: 'URL-bearing DOM property assignment is an egress/navigation channel.' },
+        { selector: "CallExpression[callee.property.name='setAttribute'][arguments.0.value=/^(href|src|action|formaction|srcdoc|ping)$/]", message: 'URL-bearing attribute is an egress/navigation channel.' },
+      ],
     },
+  },
+  {
+    // The boot hardening module is the one place allowed to touch these APIs (to disable them).
+    files: ['apps/extension/src/panel/boot.ts'],
+    rules: { 'no-restricted-syntax': 'off', 'no-restricted-globals': 'off' },
   },
   {
     // Content scripts additionally cannot navigate or open tabs.

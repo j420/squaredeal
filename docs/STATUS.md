@@ -8,7 +8,7 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 
 | Gate | State | Proof / blocker |
 |---|---|---|
-| G0a Fail-closed privacy (container) | PASS (container scope) | `pnpm test:security` 9/9 in Chrome for Testing 158 + unit 29/29; control build proves harness sensitivity. See G0a evidence below. |
+| G0a Fail-closed privacy (container) | PARTIAL | Extension pages + service worker scope PASS in CI (security 10/10, unit incl. SDK controls). Not met: content-script probes (no content script until G2) — per REVIEW §6 G0a list. Independent review findings H1–H3, M1–M5, L1/L5/L6 fixed; see G0a evidence. |
 | G0b Real Nano (owner device) | BLOCKED | Owner hardware run pending — `docs/owner-runbook-g0b.md`. Container Chromium reports `availability()=unavailable`. |
 | G0c Real cloud + App Check | BLOCKED | Owner decision ADR-0005 (billing/App Check) + Firebase project pending. |
 | G1 Domain + solver | NOT_STARTED | — |
@@ -49,7 +49,7 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 | F24 | Personal Commitment Solver | NOT_STARTED | — |
 | F25 | Evidence Graph | NOT_STARTED | — |
 | F26 | Offline Intelligence | NOT_STARTED | — |
-| F27 | Privacy Firewall | PARTIAL | CI PASS for extension pages + SW: missing API, unavailable, raw-SDK fallthrough blocked, 9 egress channels, control-leak sensitivity (`tests/security/egress.spec.ts`). Not yet: content-script capture canaries (G2), failed-init/offline/timeout on real Nano (G0b RR). |
+| F27 | Privacy Firewall | PARTIAL | CI PASS for extension pages + SW: missing API, unavailable, raw-SDK fallthrough blocked by CSP, 9 CSP-governed channels, navigation + WebRTC disabled by runtime hardening, control build leaks all 12 TCP channels + UDP STUN (`tests/security/egress.spec.ts`). Not yet: content-script capture canaries (G2), failed-init/offline/timeout on real Nano (G0b RR). |
 | F28 | Checkout Mutation Lab | NOT_STARTED | — |
 | F29 | Scan | NOT_STARTED | — |
 | F30 | Honest View | NOT_STARTED | — |
@@ -89,10 +89,12 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 
 ## G0a evidence (26 Nov 2026, container)
 
-Commands run and actual results:
+Commands run and actual results (re-run after independent-review fixes, 26 Nov):
 - `pnpm test:unit` → 5 files, 29 tests passed (domain money/time/evidence; ai-local guard on the SDK browser build incl. control leak test; ai-local Node-build refusal test).
 - `pnpm build` → test + control variants built; **release BLOCKED** (owner public web config `apps/extension/firebase.web-config.local.json` absent).
-- `npx playwright test --project security` → 9 passed: manifest CSP; control build leaks (fetch/beacon/img/css/iframe + raw SDK TLS SNI `firebasevertexai.googleapis.com` + SW fetch); test build: guard refuses, raw SDK blocked by CSP, 9 channels blocked, SW blocked, panel and harness render with zero console errors; differential baseline host = `accounts.google.com` only.
+- `npx playwright test --project security` → 10 passed: manifest; control build leaks all of fetch/beacon/ws/img/css/font/iframe/prefetch/sse/window.open/tabs.create/anchor + WebRTC STUN (UDP) + raw SDK TLS SNI `firebasevertexai.googleapis.com` + SW fetch, and the test-build leak oracle fires on it; test build: guard refuses, raw SDK blocked by CSP, 9 CSP channels blocked incl. a CSP-oracle check for the baseline host, SW blocked, navigation + WebRTC disabled, panel and harness render with zero console errors; differential baseline host = `accounts.google.com` only.
+- Release-audit attack (manual, 26 Nov): release built with synthetic config → FAIL; mutated permissions (`nativeMessaging`, `downloads`, host perms) → FAIL; source changed after build → stale FAIL; config removed → stale release tree deleted, BLOCKED.
+- Lint sensitivity (manual): a scratch file with 10 egress constructs (`open`, `chrome.tabs.create`, `location.href=`, `window.location.assign`, `self.fetch`, `RTCPeerConnection`, `a.href=`, `setAttribute('href')`, `sendNativeMessage`) → 10 errors.
 - `node scripts/verify-release.mjs` → test build OK; release BLOCKED (exit 1, reported as not a pass).
 - `tsc --noEmit`, `eslint`, `depcruise` (no violations; sensitivity proven by a deliberate violation), `secretlint` → clean.
 - NOT RUN: real Nano (G0b), real cloud + App Check (G0c), GitHub Actions CI (workflow file added, not executed here).

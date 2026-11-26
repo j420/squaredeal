@@ -17,6 +17,7 @@
     "check:boundaries": "depcruise packages apps --config .dependency-cruiser.cjs",
     "check:secrets": "secretlint \"**/*\"",
     "build": "node apps/extension/build.mjs all",
+    "build:release": "node apps/extension/build.mjs release",
     "verify:release": "node scripts/verify-release.mjs",
     "eval:real": "node scripts/eval-real-instructions.mjs"
   },

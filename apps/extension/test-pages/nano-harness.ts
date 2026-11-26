@@ -43,9 +43,13 @@ const line = (parent: HTMLElement, text: string) => { const d = document.createE
 
 async function env(): Promise<void> {
   const uaData = (navigator as { userAgentData?: { getHighEntropyValues?: (h: string[]) => Promise<Record<string, unknown>> } }).userAgentData;
-  const hi = uaData?.getHighEntropyValues ? await uaData.getHighEntropyValues(['fullVersionList', 'platform', 'platformVersion', 'architecture']) : {};
-  report.environment = { userAgent: navigator.userAgent, highEntropy: hi, hardwareConcurrency: navigator.hardwareConcurrency, deviceMemoryGB: (navigator as { deviceMemory?: number }).deviceMemory ?? null, capabilityAtLoad: (await checkLocalCapability()).state, note: 'Record the model version from chrome://on-device-internals manually in STATUS.' };
-  const el = $('env'); el.replaceChildren(); line(el, `Capability: ${String((report.environment as { capabilityAtLoad: string }).capabilityAtLoad)}`); line(el, navigator.userAgent);
+  // Review L5: record only what the evidence needs (Chrome major version, OS family), not a fingerprint.
+  const hi = uaData?.getHighEntropyValues ? await uaData.getHighEntropyValues(['fullVersionList', 'platform']) : {};
+  const brands = (hi.fullVersionList as { brand: string; version: string }[] | undefined) ?? [];
+  const chrome = brands.find((b) => /Chrome|Chromium/.test(b.brand));
+  report.environment = { chromeMajor: chrome ? chrome.version.split('.')[0] : 'unknown', platform: typeof hi.platform === 'string' ? hi.platform : 'unknown', capabilityAtLoad: (await checkLocalCapability()).state, note: 'Owner records hardware class and the chrome://on-device-internals model version manually in STATUS.' };
+  const env = report.environment as { capabilityAtLoad: string; chromeMajor: string; platform: string };
+  const el = $('env'); el.replaceChildren(); line(el, `Capability: ${env.capabilityAtLoad}`); line(el, `Chrome ${env.chromeMajor} · ${env.platform}`);
 }
 
 $('arm').addEventListener('click', () => {

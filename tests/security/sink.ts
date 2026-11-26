@@ -4,6 +4,7 @@
  * TLS SNI host, so both plaintext and HTTPS attempts are observed without terminating TLS.
  */
 import { createServer, type Server, type Socket } from 'node:net';
+import { createSocket } from 'node:dgram';
 
 export type Hit = { first: string; sni: string | null; bytes: Buffer };
 
@@ -24,7 +25,9 @@ function parseSni(b: Buffer): string | null {
   return null;
 }
 
-export async function startSink(): Promise<{ port: number; hits: Hit[]; close: () => Promise<void> }> {
+export type UdpHit = { from: string; bytes: Buffer };
+export async function startSink(): Promise<{ port: number; hits: Hit[]; udp: UdpHit[]; close: () => Promise<void> }> {
+  const udp: UdpHit[] = [];
   const hits: Hit[] = [];
   const sockets = new Set<Socket>();
   const server: Server = createServer((s) => {
@@ -43,5 +46,9 @@ export async function startSink(): Promise<{ port: number; hits: Hit[]; close: (
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const port = (server.address() as { port: number }).port;
-  return { port, hits, close: () => new Promise((r) => { for (const s of sockets) s.destroy(); server.close(() => r()); }) };
+  // UDP on the same port number: catches WebRTC/STUN egress, which TCP cannot see (review H1).
+  const u = createSocket('udp4');
+  u.on('message', (msg, rinfo) => { if (udp.length < 500) udp.push({ from: `${rinfo.address}:${rinfo.port}`, bytes: msg }); });
+  await new Promise<void>((r) => u.bind(port, '127.0.0.1', r));
+  return { port, hits, udp, close: () => new Promise((r) => { for (const s of sockets) s.destroy(); u.close(); server.close(() => r()); }) };
 }

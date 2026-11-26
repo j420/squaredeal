@@ -53,7 +53,7 @@ function render(): void {
   const refused = events.filter((e) => e.type === 'guard_refused');
   log.append(el('div', 'This session', 'muted'),
     el('div', `${runs.filter((r) => r.type === 'run' && r.source === 'on_device').length} on-device AI runs · ${refused.length} refused by the on-device guard`),
-    el('div', 'Extension pages are blocked from making network requests. Chrome itself may download or update its built-in model.', 'muted'));
+    el('div', 'Square Deal\u2019s pages are blocked from sending network requests, and opening pages or WebRTC from them is disabled (tested). Chrome itself may download or update its built-in model.', 'muted'));
 
   app.replaceChildren(head, capCard, log);
 }

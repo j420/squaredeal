@@ -26,10 +26,14 @@ const FORBIDDEN_MARKERS = [
   ['__SD_ORACLE__', 'oracle answer key'],
   ['ORACLE_EXPECTED', 'oracle answer key'],
   ['sdk-probe', 'egress probe page'],
+  ['test-not-a-real-key', 'synthetic test config in release'],
+  ['sd-ci-synthetic', 'synthetic test config in release'],
   ['nano-harness', 'owner harness page'],
   ['N1_harness', 'owner harness prompt'],
 ];
 const ALLOWED_MANIFEST_KEYS = new Set(['manifest_version', 'name', 'description', 'version', 'minimum_chrome_version', 'action', 'side_panel', 'background', 'permissions', 'externally_connectable', 'content_security_policy', 'icons', 'optional_permissions', 'host_permissions', 'key']);
+
+import { sourceHash } from '../apps/extension/source-hash.mjs';
 
 function walk(dir) { return readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? walk(p) : [p]; }); }
 
@@ -42,19 +46,39 @@ function audit(variant) {
   for (const k of Object.keys(m)) if (!ALLOWED_MANIFEST_KEYS.has(k)) problems.push(`unexpected manifest key: ${k}`);
   if (m.web_accessible_resources) problems.push('web_accessible_resources present');
   if (JSON.stringify(m.externally_connectable) !== '{"ids":[]}') problems.push('externally_connectable not locked down');
-  if ((m.host_permissions ?? []).some((h) => h.includes('<all_urls>') || h.startsWith('*://*/'))) problems.push('broad host permission');
+  // H2: permissions are an exact allowlist; any host/optional permission needs an ADR first.
+  const EXPECTED_PERMISSIONS = ['activeTab', 'scripting', 'sidePanel'];
+  if (JSON.stringify([...(m.permissions ?? [])].sort()) !== JSON.stringify(EXPECTED_PERMISSIONS)) problems.push(`permissions differ from allowlist: ${JSON.stringify(m.permissions)}`);
+  for (const k of ['host_permissions', 'optional_permissions', 'optional_host_permissions', 'content_scripts', 'oauth2', 'key']) if (m[k] !== undefined) problems.push(`${k} present without ADR allowlist`);
+  // M2: the tree must come from the current sources (stamp written by build.mjs).
+  if (variant === 'release') {
+    const stampPath = join(root, 'build-info.json');
+    if (!existsSync(stampPath)) problems.push('build-info.json stamp missing');
+    else if (JSON.parse(readFileSync(stampPath, 'utf8')).sourceHash !== sourceHash()) problems.push('stale build: source hash differs from current sources');
+  }
   const files = walk(root);
   for (const f of files) {
     const rel = f.slice(root.length + 1);
     if (variant === 'release' && rel.startsWith('test-pages')) problems.push(`test page shipped: ${rel}`);
     if (!/\.(js|html|css|json)$/.test(f)) continue;
     const text = readFileSync(f, 'utf8');
+    const testOnlyAsset = rel.startsWith('test-pages') || rel.includes('sdk-probe') || rel.includes('nano-harness');
     for (const [marker, why] of FORBIDDEN_MARKERS) {
-      if (variant !== 'release' && ['sdk-probe', 'SDCANARY-', 'nano-harness', 'N1_harness'].includes(marker) && (rel.startsWith('test-pages') || rel.includes('sdk-probe') || rel.includes('nano-harness'))) continue;
+      // The test build legitimately carries the synthetic config and its probe/harness pages.
+      if (variant !== 'release' && (marker === 'test-not-a-real-key' || marker === 'sd-ci-synthetic')) continue;
+      if (variant !== 'release' && ['sdk-probe', 'SDCANARY-', 'nano-harness', 'N1_harness'].includes(marker) && testOnlyAsset) continue;
       if (text.includes(marker)) problems.push(`${rel}: ${why} (${marker})`);
     }
     if (/\beval\(|new Function\(/.test(text)) problems.push(`${rel}: eval/new Function`);
+    // H1: channels the CSP does not govern must not appear outside the boot hardening code.
+    if (variant === 'release' || !testOnlyAsset) {
+      if (/new RTCPeerConnection|webkitRTCPeerConnection\(/.test(text)) problems.push(`${rel}: WebRTC constructor`);
+      if (/\btabs\.(create|update)\(|windows\.create\(|sendNativeMessage|connectNative|downloads\.download/.test(text)) problems.push(`${rel}: CSP-bypassing chrome API call`);
+    }
   }
+  // The runtime egress hardening must be present (not compiled out) in shipped builds.
+  const all = files.filter((f) => f.endsWith('.js')).map((f) => readFileSync(f, 'utf8')).join('\n');
+  if (!all.includes('is disabled in Square Deal private pages')) problems.push('runtime egress hardening missing from bundle');
   return { problems, files };
 }
 

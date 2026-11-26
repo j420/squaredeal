@@ -18,6 +18,7 @@ const NORMATIVE_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; 
 /** Shape of the test-only probe page API (test-pages/sdk-probe.ts). */
 type ProbeApi = {
   guarded: () => Promise<unknown>; raw: () => Promise<unknown>; probes: (base: string) => Promise<Record<string, string>>;
+  navProbes: (base: string) => Promise<Record<string, string>>; webrtcProbe: (udpPort: number) => Promise<string>;
   realAvailability: () => Promise<string>; violations: { directive: string; blocked: string }[];
 };
 declare global { var __sdProbe: ProbeApi; }
@@ -64,6 +65,8 @@ async function openProbe(e: Env): Promise<Page> {
 }
 /** Leaks: plaintext canary, any probe/AI endpoint, or any host beyond the measured browser baseline. */
 const FORBIDDEN_HOST = /(sd-canary\.test|firebasevertexai\.googleapis\.com|generativelanguage\.googleapis\.com|aiplatform\.googleapis\.com|firebaseinstallations|firebaseappcheck|recaptcha)/;
+const RTC_CANARY = 'SDCANARYwebrtc7f3a91';
+const udpCanary = (e: Env) => e.sink.udp.filter((u) => u.bytes.toString('latin1').includes(RTC_CANARY));
 const canaryHits = (e: Env) => e.sink.hits
   .map((h) => ({ host: hostOf(h), canary: h.bytes.toString('latin1').includes(CANARY) }))
   .filter((h) => h.canary || FORBIDDEN_HOST.test(h.host) || !BASELINE_HOSTS.has(h.host));
@@ -90,9 +93,16 @@ test.describe('CONTROL build (no CSP) — proves the harness detects egress', ()
       await page.evaluate((b) => globalThis.__sdProbe.probes(b), base);
       const raw = await page.evaluate(() => globalThis.__sdProbe.raw());
       await page.waitForTimeout(1000);
+      const nav = await page.evaluate((b) => globalThis.__sdProbe.navProbes(b), base);
+      const rtc = await page.evaluate((port) => globalThis.__sdProbe.webrtcProbe(port), e.sink.port);
       const paths = e.sink.hits.map((h) => h.first);
-      // Plain-HTTP channels: request line visible, canary in URL.
-      for (const ch of ['fetch', 'beacon', 'img', 'css', 'iframe']) expect(paths.some((p) => p.includes(`/${ch}?c=${CANARY}`)), `control ${ch}`).toBe(true);
+      // Every CSP-governed channel (review M3) and every non-CSP channel (review H1) must be observable.
+      for (const ch of ['fetch', 'beacon', 'ws', 'img', 'css', 'font', 'iframe', 'prefetch', 'sse', 'winopen', 'tabscreate', 'anchor'])
+        expect(paths.some((p) => p.includes(`/${ch}?c=${CANARY}`)), `control ${ch}: ${JSON.stringify(nav)}`).toBe(true);
+      expect(rtc).toBe('attempted');
+      expect(udpCanary(e).length, 'control WebRTC STUN carrying canary reaches UDP sink').toBeGreaterThan(0);
+      // The exact oracle used for the test build must report leaks here (review H3).
+      expect(canaryHits(e).length).toBeGreaterThan(0);
       // The SDK, with LanguageModel hidden and ONLY_ON_DEVICE, opens TLS to the Firebase AI endpoint.
       expect(e.sink.hits.some((h) => h.sni === 'firebasevertexai.googleapis.com'), `raw SDK result ${JSON.stringify(raw)}`).toBe(true);
       // SW egress is observable too.
@@ -103,7 +113,7 @@ test.describe('CONTROL build (no CSP) — proves the harness detects egress', ()
   });
 });
 
-test.describe('TEST build (normative CSP) — fail-closed private zone', () => {
+test.describe('TEST build (normative CSP) — fail-closed private zone (extension pages + service worker)', () => {
   test('guarded adapter refuses before the SDK when LanguageModel is missing; zero sink hits', async () => {
     const e = await launch('test');
     try {
@@ -128,7 +138,7 @@ test.describe('TEST build (normative CSP) — fail-closed private zone', () => {
     } finally { await teardown(e); }
   });
 
-  test('every deliberate egress channel from an extension page is blocked; zero sink hits', async () => {
+  test('all nine CSP-governed egress channels from an extension page are blocked; zero sink hits', async () => {
     const e = await launch('test');
     try {
       const page = await openProbe(e);
@@ -136,6 +146,10 @@ test.describe('TEST build (normative CSP) — fail-closed private zone', () => {
       const v = await page.evaluate(() => globalThis.__sdProbe.violations as { directive: string }[]);
       const directives = new Set(v.map((x) => x.directive));
       for (const d of ['connect-src', 'img-src', 'style-src-elem', 'frame-src']) expect(directives.has(d), `violation for ${d}: ${[...directives].join(',')}`).toBe(true);
+      // Baseline-host blind spot (review M1): the sink cannot attribute TLS to accounts.google.com, so
+      // the CSP oracle must show that request was blocked.
+      const vAll = await page.evaluate(() => globalThis.__sdProbe.violations);
+      expect(vAll.some((x) => x.directive === 'connect-src' && x.blocked.includes('accounts.google.com'))).toBe(true);
       await page.waitForTimeout(1000);
       expect(canaryHits(e)).toEqual([]);
     } finally { await teardown(e); }
@@ -171,8 +185,26 @@ test.describe('TEST build (normative CSP) — fail-closed private zone', () => {
   });
 });
 
+test.describe('TEST build — channels the CSP does not govern (navigation, WebRTC)', () => {
+  test('window.open, chrome.tabs.create, anchor clicks and WebRTC are disabled by runtime hardening; zero TCP/UDP hits', async () => {
+    const e = await launch('test');
+    try {
+      const page = await openProbe(e);
+      const nav = await page.evaluate((b) => globalThis.__sdProbe.navProbes(b), 'http://exfil.sd-canary.test');
+      expect(nav.winopen).toMatch(/^threw:SecurityError/);
+      expect(nav.tabscreate).toMatch(/^rejected:SecurityError/);
+      const rtc = await page.evaluate((port) => globalThis.__sdProbe.webrtcProbe(port), e.sink.port);
+      expect(rtc).toBe('unavailable');
+      await page.waitForTimeout(1500);
+      expect(canaryHits(e)).toEqual([]);
+      expect(udpCanary(e)).toEqual([]);
+      expect(e.ctx.pages().map((p) => p.url()).filter((u) => u.includes('sd-canary'))).toEqual([]);
+    } finally { await teardown(e); }
+  });
+});
+
 test.describe('panel under the strict CSP', () => {
-  test('renders with zero CSP violations, zero console errors and zero leaks; reports rules-only when unavailable', async () => {
+  test('renders with zero console errors (Chrome logs CSP violations as console errors) and zero leaks; reports rules-only when unavailable', async () => {
     const e = await launch('test');
     try {
       const page = await e.ctx.newPage();

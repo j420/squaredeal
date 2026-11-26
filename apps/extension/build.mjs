@@ -11,6 +11,7 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { EXTENSION_PAGES_CSP } from './csp.mjs';
+import { sourceHash } from './source-hash.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SYNTHETIC_CONFIG = { apiKey: 'test-not-a-real-key', projectId: 'sd-ci-synthetic', appId: '1:0:web:0' };
@@ -25,6 +26,7 @@ function ownerConfig() {
 
 async function buildVariant(variant) {
   const out = join(here, 'dist', variant);
+  rmSync(out, { recursive: true, force: true }); // never leave a stale tree behind (review M2)
   const config = variant === 'release' ? ownerConfig() : SYNTHETIC_CONFIG;
   if (!config) { console.error('[build] release: BLOCKED — apps/extension/firebase.web-config.local.json not present (owner action).'); return false; }
   rmSync(out, { recursive: true, force: true });
@@ -33,7 +35,7 @@ async function buildVariant(variant) {
   await build({
     root: here, logLevel: 'warn', configFile: false,
     resolve: { conditions: ['browser', 'import', 'module', 'default'] },
-    define: { __SD_FIREBASE_CONFIG__: JSON.stringify(config) },
+    define: { __SD_FIREBASE_CONFIG__: JSON.stringify(config), __SD_DISABLE_HARDENING__: JSON.stringify(variant === 'control') },
     build: {
       outDir: out, emptyOutDir: true, target: 'chrome138', modulePreload: false, minify: true, sourcemap: false,
       rollupOptions: { input, output: { entryFileNames: (c) => (c.name === 'sw' ? 'sw.js' : 'assets/[name]-[hash].js'), chunkFileNames: 'assets/[name]-[hash].js', assetFileNames: 'assets/[name]-[hash][extname]' } },
@@ -46,6 +48,7 @@ async function buildVariant(variant) {
   if (variant !== 'release') manifest.name = `Square Deal (${variant.toUpperCase()} BUILD — not for release)`;
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+  writeFileSync(join(out, 'build-info.json'), JSON.stringify({ variant, sourceHash: sourceHash() }, null, 2) + '\n');
   console.log(`[build] ${variant}: ${out}`);
   return true;
 }
@@ -54,4 +57,5 @@ const which = process.argv[2] ?? 'all';
 const variants = which === 'all' ? ['release', 'test', 'control'] : [which];
 let ok = true;
 for (const v of variants) ok = (await buildVariant(v)) && ok;
-if (which === 'release' && !ok) process.exit(2);
+// `all` (CI) still succeeds when only the release is blocked, but says so loudly; `release` fails.
+if (!ok) { console.error('[build] RESULT: release BLOCKED — not a releasable build.'); if (which === 'release') process.exit(2); }

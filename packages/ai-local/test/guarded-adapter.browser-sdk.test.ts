@@ -135,3 +135,17 @@ describe('GuardedLocalModel happy path (fake model: logic only, NOT real inferen
     expect(containsCanary(JSON.stringify(events))).toBeNull();
   });
 });
+
+describe('model cache (review M5)', () => {
+  it('a changed prompt version/system/schema creates a new model with the new configuration', async () => {
+    const f = makeFakeLanguageModel({ availability: 'available', respond: () => JSON.stringify({ amount: '1', quote: 'q' }) });
+    g.LanguageModel = f.LanguageModel;
+    const m = new GuardedLocalModel({ firebaseConfig: TEST_CONFIG });
+    await m.generate(P, payload);
+    await m.generate({ ...P, version: 't2', system: 'Changed system.' }, payload);
+    const systems = f.log.createCalls.map((c) => JSON.stringify((c as { initialPrompts: unknown }).initialPrompts));
+    expect(systems.some((x) => x.includes('Changed system.'))).toBe(true);
+    expect(rec.calls).toHaveLength(0);
+  });
+});
+

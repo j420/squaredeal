@@ -78,8 +78,14 @@ export class GuardedLocalModel {
     return typeof adapter === 'object' && adapter !== null && adapter.mode === InferenceMode.ONLY_ON_DEVICE;
   }
 
+  static #cacheKey<T>(p: PromptSpec<T>): string {
+    // Review M5: a changed version, system text or schema must never reuse a stale model object.
+    return JSON.stringify([p.id, p.version, p.system, p.jsonSchema]);
+  }
+
   #modelFor<T>(p: PromptSpec<T>): GenerativeModel | null {
-    const existing = this.#models.get(p.id);
+    const key = GuardedLocalModel.#cacheKey(p);
+    const existing = this.#models.get(key);
     if (existing) return existing;
     if (!this.#app) {
       // Unique app name avoids colliding with any other Firebase app in the same document.
@@ -97,7 +103,7 @@ export class GuardedLocalModel {
       },
     });
     if (!GuardedLocalModel.hasLocalAdapter(m)) return null;
-    this.#models.set(p.id, m);
+    this.#models.set(key, m);
     return m;
   }
 
@@ -108,7 +114,11 @@ export class GuardedLocalModel {
   async arm<T>(p: PromptSpec<T>, onProgress?: (fraction: number) => void): Promise<LocalCapability> {
     const before = await this.refreshCapability();
     if (!permitsModelCreation(before)) return before;
-    const model = this.#modelFor(p);
+    let model: GenerativeModel | null;
+    try { model = this.#modelFor(p); } catch (e) {
+      this.#capability = { state: 'error', message: e instanceof Error ? `sdk_init_${e.name}` : 'sdk_init_failed' };
+      return this.#capability;
+    }
     if (!model) { this.#capability = { state: 'error', message: 'sdk_adapter_absent' }; return this.#capability; }
     if (before.state !== 'available') {
       try { await model.initializeDeviceModel(onProgress); } catch (e) {
@@ -132,7 +142,10 @@ export class GuardedLocalModel {
       this.#opts.onEvent?.({ type: 'guard_refused', promptId: p.id, state: 'api_missing', at: this.#clock() });
       return { ok: false, reason: 'capability_missing', source: SOURCE.UNAVAILABLE, detail: 'api_missing_at_call' };
     }
-    const model = this.#modelFor(p);
+    let model: GenerativeModel | null;
+    try { model = this.#modelFor(p); } catch (e) {
+      return { ok: false, reason: 'sdk_error', source: SOURCE.UNAVAILABLE, detail: e instanceof Error ? `init:${e.name}` : 'init' };
+    }
     if (!model) {
       this.#opts.onEvent?.({ type: 'guard_refused', promptId: p.id, state: 'api_missing', at: this.#clock() });
       return { ok: false, reason: 'capability_missing', source: SOURCE.UNAVAILABLE, detail: 'sdk_adapter_absent' };

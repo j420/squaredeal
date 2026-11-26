@@ -11,4 +11,8 @@ Measured in Chrome for Testing 158 (container): `connect-src 'none'` alone let `
 
 **Sensitivity:** the `control` build (identical code, CSP removed) must leak every channel and the raw SDK call to the sink; the suite fails otherwise.
 
+**Review follow-up (26 Nov, independent four-eyes review):** CSP does not govern navigation (`window.open`, `chrome.tabs.create`, link clicks) or WebRTC — both verified leaking a canary under the CSP. Added: runtime hardening in `apps/extension/src/panel/boot.ts` (skipped only in the control build via the build constant `__SD_DISABLE_HARDENING__`, asserted present in shipped bundles by `verify:release`), ESLint bans, bundle scan, navigation + WebRTC probes, a UDP sink, all-channel positive controls, the same leak oracle asserted to fire on the control build, and a CSP-oracle probe to the baseline host `accounts.google.com`. `verify:release` now enforces an exact permission allowlist and a source-hash build stamp.
+
+**Deviations from REVIEW §2.2 harness spec:** no CDP `Audits` collector on the SW target and no `context.on('request')`/`page.on('websocket')` collectors — the ground-truth TCP+UDP sink plus in-page `securitypolicyviolation` events cover the same attempts for G0a scope. Content-script probes are deferred to G2 (no content script exists yet).
+
 **Limits:** headless Chromium in a container, no real Nano model; a real-Chrome rerun on owner hardware is part of G0b. Browser-managed model download traffic is out of scope of extension egress and is reported separately.
