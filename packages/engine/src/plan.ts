@@ -39,7 +39,9 @@ export function cancelCandidates(env: Env, optionId: string, P: bigint, H: bigin
   const eff = readings(c.effectiveOn);
   const effs: ('request' | 'completion')[] = eff.length > 0 ? eff : ['request', 'completion'];
   const incls = readings(c.inclusivity);
-  const incl: ('before' | 'at_or_before')[] = incls.length > 0 ? incls : ['before'];
+  // Unknown inclusivity: both readings, so the strict (UNK at equality) and the inclusive (definite
+  // failure one tick later) boundaries are both candidates (F04 cancelRequestAt 'unknown' side).
+  const incl: ('before' | 'at_or_before')[] = incls.length > 0 ? incls : ['before', 'at_or_before'];
   // An open bound's top delay also stands for sub-second delays just below the bound (MT-9): the
   // latest safe request then needs one more tick, as for a strict cutoff.
   const dmaxes = readings(c.processing).map((p) => ({ d: p.maxClosed ? BigInt(p.maxSec) : BigInt(p.maxSec) - 1n, open: !p.maxClosed })).filter((x) => x.d >= 0n);
@@ -191,7 +193,11 @@ export function runPlans(env: Env, plans: Plan[], base: Plan, extraGaps: Coverag
       at: latest?.plan.cancelRequestAt ?? null, firstFailingAfter: fail?.plan.cancelRequestAt ?? null, searchComplete,
     });
     if (latest && fail && latestR !== null && cancelKey(fail.plan) === latestR + 1n && fail.plan.cancelRequestAt !== null) {
-      requestBreakpoints.push({ planId: fail.planId, interpretation: {}, param: 'cancelRequestAt', constraintId: 'robust', threshold: fail.plan.cancelRequestAt, at: fail.plan.cancelRequestAt, side: 'closed', below: 'SAT', above: fail.violated.length > 0 ? 'VIOL' : 'UNK' });
+      // As for processing delays (SEM-6): a one-tick UNK-only candidate exactly at the boundary,
+      // followed one tick later by a candidate with a violation, is one 'unknown' record.
+      const next = g.find((c) => cancelKey(c.plan) === latestR + 2n) ?? null;
+      const unknownSide = fail.violated.length === 0 && next !== null && !next.robust && next.violated.length > 0;
+      requestBreakpoints.push({ planId: fail.planId, interpretation: {}, param: 'cancelRequestAt', constraintId: 'robust', threshold: fail.plan.cancelRequestAt, at: fail.plan.cancelRequestAt, side: unknownSide ? 'unknown' : 'closed', below: 'SAT', above: fail.violated.length > 0 || unknownSide ? 'VIOL' : 'UNK' });
     }
   }
 
