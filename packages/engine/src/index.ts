@@ -7,7 +7,7 @@ import { rankClarifications } from './clarify.js';
 import { corePlan, coreVerify, guarded, makeEnv, newBudget, prepare, type Core } from './core.js';
 import { baselinePlan, generateCandidates } from './plan.js';
 import type { EngineDecision, EngineInput, ExpectationCheck, PlanSearchInput } from './types.js';
-import { cmpStr, normalizePlan, planId, sortGaps } from './util.js';
+import { cmpStr, normalizePlan, planId, sortGaps, uniqSorted } from './util.js';
 import type { Budget } from './worlds.js';
 
 export * from './types.js';
@@ -126,22 +126,39 @@ export function planExits(input: PlanSearchInput): EngineDecision {
 /**
  * F15: confirmed expectations vs modelled consequences. Neutral wording; never attributes intent.
  * Only the relevant worlds count (verify: all; plan query: the recommended plan, else the
- * baseline). 'consistent' requires complete coverage, a decisive state and every relevant world
- * SAT; any definite witness is a 'mismatch'; everything else is 'uncertain' (FR-5/SEM-4).
+ * baseline when it was evaluated, else every evaluated plan). 'consistent' requires complete
+ * coverage, a decisive state and every relevant world SAT; a definite witness is a 'mismatch' (with
+ * no recommended or baseline plan: only when every evaluated plan has one, ND-4); everything else
+ * is 'uncertain' (FR-5/SEM-4).
  */
 export function reconcileExpectations(d: EngineDecision): ExpectationCheck[] {
   let worlds = d.worlds;
+  // Plan ids whose own definite witness is required for a mismatch (null: any definite witness).
+  let perPlan: string[] | null = null;
   if (d.planSearch) {
-    const id = planId(d.planSearch.recommended ?? d.planSearch.baseline);
-    worlds = d.worlds.filter((w) => w.planId === id);
+    const rec = d.planSearch.recommended;
+    const baseId = planId(d.planSearch.baseline);
+    if (rec) { const id = planId(rec); worlds = d.worlds.filter((w) => w.planId === id); }
+    else if (d.worlds.some((w) => w.planId === baseId)) worlds = d.worlds.filter((w) => w.planId === baseId);
+    else perPlan = uniqSorted(d.planSearch.candidates.map((c) => c.planId));
   }
   const ids = new Set(worlds.map((w) => w.worldId));
   const witnesses = d.witnesses.filter((w) => ids.has(w.worldId));
+  const planOf = new Map(worlds.map((w) => [w.worldId, w.planId]));
   const assured = d.coverage.complete && (d.state === 'SUPPORTED_IN_MODEL' || d.state === 'VIOLATION_FOUND' || d.state === 'NO_SUPPORTED_PLAN');
   return CONSTRAINT_IDS.map((c): ExpectationCheck => {
     const ws = witnesses.filter((w) => w.constraintId === c);
-    if (ws.some((w) => w.definite)) return { constraintId: c, status: 'mismatch', detail: `Evidenced terms conflict with the confirmed expectation (${c}).` };
+    const definite = ws.filter((w) => w.definite);
+    if (perPlan === null ? definite.length > 0 : perPlan.length > 0 && perPlan.every((p) => definite.some((w) => planOf.get(w.worldId) === p))) {
+      return { constraintId: c, status: 'mismatch', detail: perPlan === null
+        ? `Evidenced terms conflict with the confirmed expectation (${c}).`
+        : `Evidenced terms conflict with the confirmed expectation (${c}) in every evaluated plan.` };
+    }
     if (worlds.length === 0) return { constraintId: c, status: 'uncertain', detail: 'No current modelled result.' };
+    if (perPlan !== null && definite.length > 0) {
+      const n = new Set(definite.map((w) => planOf.get(w.worldId))).size;
+      return { constraintId: c, status: 'uncertain', detail: `No plan is recommended; evidenced terms conflict with the confirmed expectation (${c}) in ${n} of ${perPlan.length} evaluated plans.` };
+    }
     if (!assured) return { constraintId: c, status: 'uncertain', detail: `Whether the confirmed expectation (${c}) holds depends on terms outside the model or unresolved coverage.` };
     if (ws.length > 0 || worlds.some((w) => w.constraints[c].verdict !== 'SAT')) return { constraintId: c, status: 'uncertain', detail: `Whether the confirmed expectation (${c}) holds depends on unresolved terms.` };
     return { constraintId: c, status: 'consistent', detail: `Consistent with the confirmed expectation (${c}) in all modelled worlds.` };

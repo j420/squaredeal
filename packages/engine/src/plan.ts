@@ -160,12 +160,17 @@ export function runPlans(env: Env, plans: Plan[], base: Plan, extraGaps: Coverag
   const searchComplete = searchCaps.length === 0;
   let state: DecisionState;
   let coverageGaps: CoverageGap[];
+  let allDefinite = false;
   if (best) {
     coverageGaps = sortGaps([...best.pe.coverage.gaps, ...searchCaps]);
     state = searchComplete ? 'SUPPORTED_IN_MODEL' : 'UNRESOLVED';
   } else {
     coverageGaps = sortGaps([...evals.flatMap((e) => e.coverage.gaps), ...extraGaps, ...blockedToggleGaps, ...optionsGap]);
-    state = coverageGaps.length === 0 && evals.length > 0 ? 'NO_SUPPORTED_PLAN' : 'UNRESOLVED';
+    // ND-2: decisive only when coverage is complete AND every candidate has a definite violation
+    // (a candidate whose violation depends on the reading of evidenced alternatives, or on an
+    // engine interpretation, gives no decisive reason): plan and verify queries then agree.
+    allDefinite = evals.length > 0 && evals.every((e) => e.witnesses.some((w) => w.definite));
+    state = coverageGaps.length === 0 && allDefinite ? 'NO_SUPPORTED_PLAN' : 'UNRESOLVED';
   }
 
   // Latest robust request time per (option, add-ons), and the first failing candidate after it.
@@ -194,6 +199,7 @@ export function runPlans(env: Env, plans: Plan[], base: Plan, extraGaps: Coverag
   if (best && !searchComplete) message = 'candidate search truncated by caps; the recommended plan is robust in the model, but better or later plans may exist';
   else if (!best && optionsGap.length > 0) message = 'no matching option among inspected choices';
   else if (state === 'NO_SUPPORTED_PLAN') message = 'no candidate plan satisfies the confirmed intent in the covered model';
+  else if (!best && coverageGaps.length === 0 && !allDefinite) message = 'no robust plan; some candidate violates the confirmed intent only under some readings of the evidence (no definite violation)';
   else if (!best) message = `no robust plan; unresolved: ${missingOf(coverageGaps).join(', ') || 'see coverage'}`;
 
   return {

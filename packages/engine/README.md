@@ -79,15 +79,22 @@ leaving out one of undeterminate optionality is a `missing_field addon:<id>.opti
 resolve in the evidenced `offer.scope.zone`; without one, in the computing zone (`input.zone`,
 default UTC). Every calendar computation records whether it depended on the zone, on the month-end
 `constrain` policy (day missing in the target month: Jan 31 + 1 month = Feb 28/29) or on DST
-disambiguation. Only instants before `max(horizonEnd, accessUntil) + 7 days` count (a zone shifts an
-instant by at most a few days). An unevidenced zone adds `missing_field scope.zone` (never SUPPORTED);
-DST disambiguation adds `missing_field calendar.dst`; month-end `constrain` is recorded as the
-interpretation `calendar.month_end` on the trace (it is the conservative reading for charges, cutoffs
-and access, and adds a gap only when an exit fee is computed in that world, where it is not
-conservative). Values resting on any of these are *tainted*: a VIOL that needs a tainted value
-(budget only exceeded by tainted charges, renewal charged only at a tainted instant, access end at a
-tainted instant, exit fee from tainted term statuses) names the calendar fields in
-`dependsOnUnknown` and is never definite. The 24-month horizon cap is engine policy computed in UTC.
+disambiguation. Only instants before `max(horizonEnd, accessUntil, e⁺) + 7 days` count, where `e⁺` is
+the latest possible cancellation effective instant of a plan with a cancellation (`r` for
+`effectiveOn=request`, `r + maxSec` over every processing reading for `completion`; unbounded — every
+instant counts — when `effectiveOn` or a needed processing bound is unknown, conflicting or a
+non-exhaustive/hypothesis set) (ND-1): the exit fee depends on term-charge statuses near `e`, which
+may lie long after the horizon. A zone shifts an instant by at most ~2 days and month-end clamping by
+3, so later instants cannot change a verdict. An unevidenced zone adds `missing_field scope.zone`
+(never SUPPORTED); DST disambiguation adds `missing_field calendar.dst`; month-end `constrain` is
+recorded as the interpretation `calendar.month_end` on the trace (it is the conservative reading for
+charges, cutoffs and access) and adds a `missing_field calendar.month_end` gap when an exit fee is
+computed in that world (where it is not conservative) or when any VIOL rests on it (ND-2: such a
+violation is not definite, so coverage is not complete either). Values resting on any of these are
+*tainted*: a VIOL that needs a tainted value (budget only exceeded by tainted charges, renewal charged
+only at a tainted instant, access end at a tainted instant, exit fee from tainted term statuses) names
+the calendar fields in `dependsOnUnknown` and is never definite. The 24-month horizon cap is engine
+policy computed in UTC.
 
 **Cancellation effective instant `e`.** `effectiveOn=request` → `e = r` (request time);
 `completion` → `e = r + d` where `d` is the merchant processing delay, an environment variable of
@@ -161,7 +168,8 @@ Caps (`limits`, defaults per REVIEW §3.10): 128 worlds per evaluated plan (per 
 candidate plan), 200 000 deterministic steps per decision (counted in `steps`), 24-month horizon
 (longer horizons are clipped, total → `null` with `cap:horizon`), 256 events per world, 64
 candidate plans, 2 toggleable add-ons; one step budget is shared by the decision and its clarification
-re-runs. Any cap trip adds a `{kind:'cap'}` gap; never SUPPORTED.
+re-runs (`trueTotal` is not a decision: its projection uses one budget and its minimum search a
+second, see True Total). Any cap trip adds a `{kind:'cap'}` gap; never SUPPORTED.
 
 ## Constraints and decisions
 
@@ -184,8 +192,11 @@ robust iff all its worlds are SAT and its coverage is complete (and, if it chang
 `offer.optionsComplete`). Some robust and the candidate search not capped → SUPPORTED with the best
 plan; some robust but a search cap (`candidate_plans`, `toggleable_add_ons`) tripped → UNRESOLVED
 with the cap gap, the robust plan still reported as `recommended` and `searchComplete: false`
-(EXIT-1/FR-7); none and complete coverage over all candidates → NO_SUPPORTED_PLAN; else UNRESOLVED
-(with `no matching option among inspected choices` when the option list is incomplete).
+(EXIT-1/FR-7); none, complete coverage over all candidates **and** a definite witness for every
+candidate → NO_SUPPORTED_PLAN (ND-2: a candidate that violates only under some readings of exhaustive
+worded alternatives, or only under an engine interpretation, gives no decisive reason, so the plan
+query agrees with verify on each plan); else UNRESOLVED (with `no matching option among inspected
+choices` when the option list is incomplete).
 
 Candidate cancel times (`planExits`): never, purchase time, the last second before the horizon end,
 `intent.accessUntil`, and for each recurring charge `k` (in horizon + one beyond) and each reading of
@@ -238,12 +249,25 @@ due-now is ambiguous, or when an each-charge add-on rides on a $0 due-now — MT
 horizon (never cancelling, and every engine cancel-time candidate), with mandatory and
 possibly-mandatory selected add-ons and without evidenced-optional ones — exit fees included, so the
 F10 minimum is 13000, not 2000; `null` when any candidate's total is unknown or capped, with the
-reasons in `unknowns` (MT-3); projection to horizon from the as-selected no-cancellation worlds;
-unknown components, coverage-gap fields and unsupported constructs listed; horizon labelled in UTC.
-Currency mismatch with the intent is flagged; no conversion.
+reasons in `unknowns` (MT-3). The minimum search has its own step budget (`limits.maxSteps`, fresh)
+and its own candidate cap (`HARD_LIMITS.maxCandidatePlans` = 256 cancel times + never; above it
+`cap:candidate_plans`), and evaluates only candidates that can be the minimum (ND-5): cancelling at
+purchase, never cancelling, and requests `r` with `r + e⁺ ≥ horizonEnd` (or every candidate when `e⁺`
+is unbounded or the fee is not monotone). Justification: while every reading's effective instant
+stays inside the horizon, a later request only adds charges (statuses are monotone in `e`), and with no
+fee or a remaining-fraction fee with `num ≤ den` under every reading each extra term charge `a` lowers
+the fee by at most `a` under any rounding, so the worst-case total is ≥ cancelling at purchase in
+every world. A fixed exit fee (which vanishes once the term completes) gets no reduction. Projection to
+horizon from the as-selected no-cancellation worlds, computed first on the call's step budget; a
+truncated or capped enumeration gives no projection (`projectedToHorizon` and `projectedRange` null,
+`cap:projection` in `unknowns`; ND-3); unknown components, coverage-gap fields and unsupported
+constructs listed; horizon labelled in UTC. Currency mismatch with the intent is flagged; no conversion.
 
 **Expectation reconciliation** (F15): only the relevant worlds count — all of them for verify, the
-recommended plan's (else the baseline's) for a plan query. Any definite witness → `mismatch`;
+recommended plan's (else the baseline's, when it was evaluated) for a plan query. Any definite witness →
+`mismatch`. With neither a recommended nor an evaluated baseline plan (e.g. `evaluate` over caller plans
+that all differ from the baseline), every evaluated plan counts: `mismatch` only when each of them has a
+definite witness for that constraint; when only some do, `uncertain` naming how many (ND-4).
 `consistent` needs complete coverage, a decisive state (SUPPORTED / VIOLATION_FOUND /
 NO_SUPPORTED_PLAN) and every relevant world SAT on that constraint; otherwise `uncertain` (FR-5/SEM-4).
 

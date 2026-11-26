@@ -597,3 +597,184 @@ describe('domain additions are optional and validated', () => {
     expect(addOnShape.optional.kind).toBe('observed');
   });
 });
+
+// ── Re-verification findings ND-1..ND-5 (synthetic fictional data) ───────────────────────────
+
+describe('reverify ND-1 calendar taint covers every instant the exit fee consults', () => {
+  // Monthly 2000 from purchase, 12-period term, remaining-fraction fee 1/1, cutoff = charge (lead 0).
+  const feeOffer = (z?: string): Offer => offer({
+    scope: zoneScope(z),
+    options: [option('m', {
+      dueNow: na('first month billed as the monthly charge'),
+      recurring: obs({ amount: usd(2000), period: calendarMonths(1), first: { kind: 'after_purchase', offset: seconds(0) } }),
+      minimumTermPeriods: obs(12),
+      exitFee: obs({ kind: 'remaining_fraction' as const, num: 1, den: 1 }),
+    })],
+    cancellation: {
+      effectiveOn: obs<'request' | 'completion'>('request'), processing: obs({ maxSec: '0', maxClosed: true }),
+      cutoff: obs({ kind: 'after_purchase', offset: seconds(0) }), inclusivity: obs<'before' | 'at_or_before'>('before'),
+      accessEnd: obs<'on_request' | 'on_completion' | 'at_period_end'>('at_period_end'),
+    },
+  });
+  // Horizon of one day: the term-charge instants that decide the fee lie months past it.
+  const i = intent({ recurrencePolicy: 'recurring_ok', horizonEnd: '2026-11-27T00:00:00Z', maxExitFee: usd(9000) });
+  it('(a) no false SUPPORTED: unevidenced zone → UNRESOLVED with a scope.zone gap; Sydney → VIOLATION_FOUND', () => {
+    const p = plan('m', [], '2027-06-26T00:30:00Z');
+    const d = evaluate({ offer: feeOffer(), intent: i, now: NOW, plans: [p] });
+    expect(d.state).toBe('UNRESOLVED');
+    expect(d.coverage.gaps).toContainEqual({ kind: 'missing_field', field: 'scope.zone' });
+    expect(d.worlds[0]?.openFields).toContainEqual({ field: 'scope.zone', kind: 'unknown' });
+    const syd = evaluate({ offer: feeOffer('Australia/Sydney'), intent: i, now: NOW, plans: [p] });
+    expect(syd.state).toBe('VIOLATION_FOUND');
+    expect(syd.worlds[0]?.exitFee).toMatchObject({ kind: 'known', amount: usd(10000) });
+  });
+  it('(b) no false definite VIOLATION: unevidenced zone → UNRESOLVED (non-definite witness); New York → SUPPORTED', () => {
+    const p = plan('m', [], '2027-06-25T23:30:00Z');
+    const d = evaluate({ offer: feeOffer(), intent: i, now: NOW, plans: [p] });
+    expect(d.state).toBe('UNRESOLVED');
+    expect(d.witnesses.find((w) => w.constraintId === 'max_exit_fee')?.definite).toBe(false);
+    expect(d.worlds[0]?.constraints.max_exit_fee.dependsOnUnknown).toContain('scope.zone');
+    expect(evaluate({ offer: feeOffer('America/New_York'), intent: i, now: NOW, plans: [p] }).state).toBe('SUPPORTED_IN_MODEL');
+  });
+  it('(c) a long processing delay carries the effective instant (and the taint window) past the horizon', () => {
+    const o = feeOffer();
+    const r = '2026-11-26T12:00:00Z';
+    o.cancellation.effectiveOn = obs<'request' | 'completion'>('completion');
+    o.cancellation.processing = obs({ maxSec: String((Date.parse('2027-06-26T00:30:00Z') - Date.parse(r)) / 1000), maxClosed: true });
+    const d = evaluate({ offer: o, intent: i, now: NOW, plans: [plan('m', [], r)], clarify: false });
+    expect(d.state).toBe('UNRESOLVED');
+    expect(d.coverage.gaps).toContainEqual({ kind: 'missing_field', field: 'scope.zone' });
+  });
+  it('(d) evidenced zone: month-end clamping that decides the fee is a calendar.month_end gap, never SUPPORTED', () => {
+    const now = '2027-01-31T10:00:00Z';
+    const o = feeOffer('UTC');
+    // Constrain: charge #1 on Feb 28 is charged before e = Mar 1 (fee 20000 ≤ 21000); a non-clamping
+    // reading puts it after e (fee 22000 > 21000).
+    const i2 = intent({ recurrencePolicy: 'recurring_ok', horizonEnd: '2027-02-01T10:00:00Z', maxExitFee: usd(21000), confirmedAt: now });
+    const d = evaluate({ offer: o, intent: i2, now, plans: [plan('m', [], '2027-03-01T00:00:00Z', now)] });
+    expect(d.state).toBe('UNRESOLVED');
+    expect(d.coverage.gaps).toContainEqual({ kind: 'missing_field', field: 'calendar.month_end' });
+    expect(d.worlds[0]?.exitFee).toMatchObject({ kind: 'known', amount: usd(20000) });
+  });
+  it('control: an evidenced zone with no month-end/DST dependence stays decisive', () => {
+    const d = evaluate({ offer: feeOffer('UTC'), intent: i, now: NOW, plans: [plan('m', [], '2027-06-26T00:30:00Z')] });
+    expect(d.state).toBe('SUPPORTED_IN_MODEL');
+    expect(d.worlds[0]?.exitFee).toMatchObject({ kind: 'known', amount: usd(8000) });
+  });
+});
+
+describe('reverify ND-2 a violation resting on an interpretation never yields NO_SUPPORTED_PLAN', () => {
+  it('month-end clamping alone: plan query UNRESOLVED with calendar.month_end, agreeing with verify', () => {
+    const now = '2027-01-31T10:00:00Z';
+    const o = offer({
+      options: [option('m', { recurring: obs({ amount: usd(999), period: calendarMonths(1), first: { kind: 'after_purchase', offset: calendarMonths(1) } }) })],
+      addOns: [addOn('wrap', { amount: obs(usd(0)), initiallySelected: false })],
+    });
+    const i = intent({ horizonEnd: '2027-03-01T00:00:00Z', confirmedAt: now });
+    const ps = [plan('m', [], null, now), plan('m', ['wrap'], null, now)];
+    const v = evaluate({ offer: o, intent: i, now, plans: [ps[0] as Plan] });
+    const q = evaluate({ offer: o, intent: i, now, plans: ps });
+    for (const d of [v, q]) {
+      expect(d.state).toBe('UNRESOLVED');
+      expect(d.coverage.gaps).toContainEqual({ kind: 'missing_field', field: 'calendar.month_end' });
+      expect(d.witnesses.every((w) => !w.definite)).toBe(true);
+    }
+    expect(q.planSearch?.message).toContain('calendar.month_end');
+  });
+  it('a violation under only one of exhaustive worded readings: UNRESOLVED (no decisive reason), not NO_SUPPORTED_PLAN', () => {
+    const o = offer({
+      options: [option('x', { dueNow: alts([['hi', usd(5000), 'wording'], ['lo', usd(100), 'wording']]) })],
+      addOns: [addOn('a', { amount: obs(usd(0)), initiallySelected: false })],
+    });
+    const i = intent({ maxTotal: usd(1000) });
+    const q = evaluate({ offer: o, intent: i, now: NOW, plans: [plan('x', []), plan('x', ['a'])] });
+    expect(q.coverage.gaps).toEqual([]);
+    expect(q.state).toBe('UNRESOLVED');
+    expect(q.planSearch?.message).toMatch(/only under some readings/);
+    expect(evaluate({ offer: o, intent: i, now: NOW, plans: [plan('x', [])] }).state).toBe('UNRESOLVED');
+  });
+  it('control: definite violations in every candidate with complete coverage stay NO_SUPPORTED_PLAN', () => {
+    const o = offer({ options: [option('x', { dueNow: obs(usd(5000)) })], addOns: [addOn('a', { amount: obs(usd(0)), initiallySelected: false })] });
+    expect(evaluate({ offer: o, intent: intent({ maxTotal: usd(1000) }), now: NOW, plans: [plan('x', []), plan('x', ['a'])] }).state).toBe('NO_SUPPORTED_PLAN');
+  });
+});
+
+describe('reverify ND-3 trueTotal never reports a projection from a truncated enumeration', () => {
+  const o = offer({ options: [option('m', { dueNow: alts([['hi', usd(999), 'wording'], ['lo', usd(100), 'wording']]) })] });
+  const i = intent({ recurrencePolicy: 'recurring_ok' });
+  it('step caps that truncate the projection give null + cap:projection, never one reading as definite', () => {
+    let capped = 0;
+    for (let s = 1; s <= 60; s++) {
+      const t = trueTotal({ offer: o, intent: i, now: NOW, limits: { maxSteps: s } });
+      // Two readings: a single definite projection would silently drop one of them.
+      expect(t.projectedToHorizon).toBeNull();
+      if (t.projectedRange === null) { expect(t.unknowns).toContain('cap:projection'); capped++; }
+      else expect(t.projectedRange).toEqual({ min: usd(100), max: usd(999) });
+    }
+    expect(capped).toBeGreaterThan(0);
+  });
+  it('control: default limits give the full range 100..999', () => {
+    const t = trueTotal({ offer: o, intent: i, now: NOW });
+    expect(t.projectedToHorizon).toBeNull();
+    expect(t.projectedRange).toEqual({ min: usd(100), max: usd(999) });
+    expect(t.unknowns).not.toContain('cap:projection');
+  });
+});
+
+describe('reverify ND-4 reconcileExpectations without a recommended or evaluated baseline plan', () => {
+  const now = NOW;
+  it('every evaluated plan definitely violates → mismatch', () => {
+    const o = offer({ options: [option('x', { dueNow: obs(usd(5000)) })], addOns: [addOn('a', { initiallySelected: false }), addOn('b', { initiallySelected: false })] });
+    const d = evaluate({ offer: o, intent: intent({ maxTotal: usd(1000) }), now, plans: [plan('x', ['a']), plan('x', ['b'])] });
+    expect(d.state).toBe('NO_SUPPORTED_PLAN');
+    expect(reconcileExpectations(d).find((c) => c.constraintId === 'max_total')).toMatchObject({ status: 'mismatch' });
+  });
+  it('only some evaluated plans definitely violate → uncertain with an accurate count, never "No current modelled result"', () => {
+    const o = offer({ options: [option('x', { dueNow: obs(usd(500)) })], addOns: [addOn('a', { amount: obs(usd(5000)), initiallySelected: false }), addOn('b', { amount: unk(), initiallySelected: false })] });
+    const d = evaluate({ offer: o, intent: intent({ maxTotal: usd(1000) }), now, plans: [plan('x', ['a']), plan('x', ['b'])] });
+    expect(d.planSearch?.recommended).toBeNull();
+    const c = reconcileExpectations(d).find((x) => x.constraintId === 'max_total');
+    expect(c?.status).toBe('uncertain');
+    expect(c?.detail).toMatch(/in 1 of 2 evaluated plans/);
+  });
+});
+
+describe('reverify ND-5 minimumCommitted for ordinary weekly subscriptions', () => {
+  const weekly = (effectiveOn: 'request' | 'completion', exitFee: Fact<{ kind: 'remaining_fraction'; num: number; den: number } | { kind: 'fixed'; amount: ReturnType<typeof usd> }>): Offer => offer({
+    options: [option('w', {
+      dueNow: obs(usd(999)),
+      recurring: obs({ amount: usd(500), period: calendarDays(7), first: { kind: 'after_purchase', offset: calendarDays(7) } }),
+      minimumTermPeriods: obs(4), exitFee,
+    })],
+    cancellation: {
+      effectiveOn: obs(effectiveOn), processing: obs({ maxSec: String(2 * 86400), maxClosed: true }),
+      cutoff: obs({ kind: 'after_purchase', offset: calendarDays(7) }), inclusivity: obs<'before' | 'at_or_before'>('before'), accessEnd: unk(),
+    },
+  });
+  const i = intent({ recurrencePolicy: 'recurring_ok', horizonEnd: '2027-11-01T00:00:00Z' });
+  const fraction = obs({ kind: 'remaining_fraction' as const, num: 1, den: 1 });
+  for (const eff of ['request', 'completion'] as const) {
+    it(`${eff}: about a year of weekly renewals gives a minimum (no cap), equal to the exhaustive plan-search minimum`, () => {
+      const o = weekly(eff, fraction);
+      const t = trueTotal({ offer: o, intent: i, now: NOW });
+      expect(t.unknowns).not.toContain('cap:candidate_plans');
+      // Cancelling at purchase: 999 + a 4 × 500 exit fee; any later cancel costs at least as much.
+      expect(t.minimumCommitted).toEqual(usd(2999));
+      // Cross-check against every engine cancel-time candidate (generous candidate cap).
+      const px = planExits({ offer: o, intent: i, now: NOW, clarify: false, limits: { maxCandidatePlans: 256, maxSteps: 1_000_000 } });
+      expect(px.coverage.gaps.some((g) => g.kind === 'cap')).toBe(false);
+      const worst = (px.planSearch?.candidates ?? []).map((c) => c.worstTotal);
+      expect(worst.every((w) => w !== null)).toBe(true);
+      expect(worst.reduce((m, w) => (w !== null && BigInt(w.minor) < m ? BigInt(w.minor) : m), 1n << 60n)).toBe(2999n);
+    });
+  }
+  it('a fixed exit fee is not monotone (no reduction): the minimum is after the term, within the dedicated candidate cap', () => {
+    const o = weekly('request', obs({ kind: 'fixed' as const, amount: usd(3000) }));
+    // Cancelling at purchase costs 999 + 3000; serving the 4-week term costs 999 + 4 × 500.
+    for (const horizonEnd of ['2027-02-01T00:00:00Z', '2028-11-01T00:00:00Z']) {
+      const t = trueTotal({ offer: o, intent: intent({ recurrencePolicy: 'recurring_ok', horizonEnd }), now: NOW });
+      expect(t.minimumCommitted).toEqual(usd(2999));
+      expect(t.unknowns).toEqual([]);
+    }
+  });
+});

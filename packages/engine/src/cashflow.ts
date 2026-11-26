@@ -4,8 +4,8 @@
  * fields branch. Pure and deterministic.
  */
 import {
-  epochSec, minorOf, money,
-  type CashFlow, type CoverageGap, type Currency, type EvidenceRef, type Fact, type Intent, type Money,
+  epochSec, isDeterminate, minorOf, money,
+  type Cancellation, type CashFlow, type CoverageGap, type Currency, type EvidenceRef, type Fact, type Intent, type Money,
   type Offer, type OfferAddOn, type OfferOption, type Plan, type TimeRef, type TraceStep,
 } from '@sd/domain';
 import { calNth, calRef, type CalResult } from './caltime.js';
@@ -18,8 +18,56 @@ import { at, canonicalRefs, choicesKey, cmpBig, cmpStr, gapKey, sortGaps, sorted
 export const ZONE_FIELD = 'scope.zone';
 export const MONTH_END_FIELD = 'calendar.month_end';
 export const DST_FIELD = 'calendar.dst';
-/** Calendar-derived instants this far past the horizon (or accessUntil) cannot affect any verdict in any zone. */
+/**
+ * Calendar-derived instants this far past every instant a verdict consults (horizon end,
+ * accessUntil, and the latest possible cancellation effective instant) cannot affect any verdict in
+ * any zone or month-end reading: a zone shifts an instant by at most ~2 days, month-end clamping by 3.
+ */
 const CAL_MARGIN_SEC = 7n * 86400n;
+
+/** Readings the world enumeration can take for a fact; null when some reading is unknown (unknown, conflict, n/a, unlisted remainder). */
+export function boundedReadings<T>(f: Fact<T>): T[] | null {
+  if (isDeterminate(f)) return [f.value];
+  if (f.kind === 'alternatives' && f.exhaustive && f.candidates.every((c) => c.source === 'wording')) return f.candidates.map((c) => c.value);
+  return null;
+}
+
+/**
+ * Upper bound in seconds on `e − r` (cancellation effective instant minus request) over every
+ * reading of `effectiveOn`/`processing`; null = unbounded (`e` is then only known to be `≥ r`).
+ * An open processing bound counts as its bound (it stands for delays just below it, MT-9).
+ */
+export function effectiveDelayUpper(cancel: Cancellation): bigint | null {
+  const eo = boundedReadings(cancel.effectiveOn);
+  if (eo === null) return null;
+  if (!eo.includes('completion')) return 0n;
+  const pr = boundedReadings(cancel.processing);
+  if (pr === null || pr.length === 0) return null;
+  let max = 0n;
+  for (const p of pr) {
+    const m = BigInt(p.maxSec);
+    if ((p.maxClosed ? m : m - 1n) < 0n) return null;
+    if (m > max) max = m;
+  }
+  return max;
+}
+
+/**
+ * End of the window in which calendar dependence is recorded (ND-1): margin past the horizon end,
+ * accessUntil and, with a planned cancellation, the latest possible effective instant (term-charge
+ * statuses near it decide the exit fee). null = no window end (effective instant unbounded).
+ */
+export function calRelevantEnd(ctx: Pick<SimCtx, 'offer' | 'intent' | 'plan' | 'horizonEnd'>): bigint | null {
+  let end = ctx.horizonEnd;
+  if (ctx.intent.accessUntil !== undefined) { const a = epochSec(ctx.intent.accessUntil); if (a > end) end = a; }
+  if (ctx.plan.cancelRequestAt !== null) {
+    const du = effectiveDelayUpper(ctx.offer.cancellation);
+    if (du === null) return null;
+    const eUpper = epochSec(ctx.plan.cancelRequestAt) + du;
+    if (eUpper > end) end = eUpper;
+  }
+  return end + CAL_MARGIN_SEC;
+}
 /** Unsupported constructs that can only add charges (never reduce a total or fee). */
 export const NON_MITIGATING_UNSUPPORTED: ReadonlySet<string> = new Set(['usage_tiers']);
 
@@ -76,8 +124,12 @@ class Sim {
   events = 0;
   eventCapHit = false;
   delayUsed: bigint | null = null;
+  /** Calendar instants at or after this cannot affect a verdict (null: every instant may). */
+  readonly relevantEnd: bigint | null;
 
-  constructor(readonly ctx: SimCtx, readonly choices: Readonly<Record<string, string>>, readonly sources: Readonly<Record<string, 'wording' | 'hypothesis'>>, readonly delay: bigint | undefined) {}
+  constructor(readonly ctx: SimCtx, readonly choices: Readonly<Record<string, string>>, readonly sources: Readonly<Record<string, 'wording' | 'hypothesis'>>, readonly delay: bigint | undefined) {
+    this.relevantEnd = calRelevantEnd(ctx);
+  }
 
   gap(g: CoverageGap): void { this.gaps.set(gapKey(g), g); }
   step(step: string, detail: string, refs: readonly EvidenceRef[] = []): void {
@@ -107,8 +159,7 @@ class Sim {
   cal(r: CalResult, what: string): { t: bigint; taint: boolean } {
     const n = r.note;
     if (!n) return { t: r.t, taint: false };
-    const relevantEnd = (this.ctx.intent.accessUntil !== undefined && epochSec(this.ctx.intent.accessUntil) > this.ctx.horizonEnd ? epochSec(this.ctx.intent.accessUntil) : this.ctx.horizonEnd) + CAL_MARGIN_SEC;
-    if (r.t >= relevantEnd) return { t: r.t, taint: false };
+    if (this.relevantEnd !== null && r.t >= this.relevantEnd) return { t: r.t, taint: false };
     const taint = (n.zone && !this.ctx.zoneEvidenced) || n.monthEnd || n.dst;
     if (n.zone && !this.ctx.zoneEvidenced && !this.open.has(ZONE_FIELD)) {
       this.open.set(ZONE_FIELD, this.ctx.zoneGapKind === 'conflict' ? 'conflict' : 'unknown');
@@ -626,6 +677,9 @@ export function simulate(ctx: SimCtx, choices: Readonly<Record<string, string>>,
     recurringCharged, recurringUnknownDeps, recurringScanGaps, quantity, access, exitFee,
     calendar: { deps: s.calFields(), robustLower, recurringChargedRobust, accessTaint, exitFeeTaint: feeTaint },
   });
+  // ND-2: a violation resting on the month-end reading is not definite, so it cannot complete
+  // coverage either (else a plan query would report NO_SUPPORTED_PLAN on clamping alone).
+  if (Object.values(constraints).some((c) => c.verdict === 'VIOL' && c.dependsOnUnknown.includes(MONTH_END_FIELD))) s.gap({ kind: 'missing_field', field: MONTH_END_FIELD });
 
   const interp = sortedChoices(choices);
   const worldId = `${ctx.planId}|${choicesKey(choices)}|d=${s.delayUsed === null ? '-' : s.delayUsed.toString()}`;
