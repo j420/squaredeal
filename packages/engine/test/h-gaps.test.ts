@@ -3,10 +3,11 @@
  * fictional fixtures only; expected values live here, never in src/.
  */
 import { describe, expect, it } from 'vitest';
-import { epochSec, minorOf, type Fact, type Money, type Plan } from '@sd/domain';
+import { epochSec, minorOf, type Fact, type Money, type OfferOption, type Plan } from '@sd/domain';
 import { evaluate, planExits, type PlanCandidate } from '../src/index.js';
 import {
-  B_NOW, C_S, addOn, alts, caseBIntent, caseBOffer, caseBPlan, caseCIntent, caseCOffer, obs, ref, unk, usd,
+  A_NOW, B_NOW, B_REQUEST, C_S, F10_NOW, addOn, alts, caseAIntent, caseAOffer, caseBIntent, caseBOffer, caseBPlan, caseCIntent, caseCOffer,
+  conflict, f10Intent, f10Offer, na, obs, ref, unk, usd,
 } from './fixtures.js';
 
 describe('F05 uncertainty groups carry their own source refs', () => {
@@ -187,5 +188,66 @@ describe('F04 cancelRequestAt breakpoint on the inclusive and unknown side', () 
     const b = caseCOffer(obs('at_period_end'));
     const v = evaluate({ offer: { ...b, cancellation: { ...b.cancellation, inclusivity: unk() } }, intent: caseCIntent(), now: C_S, plans: [{ optionId: 'trial', addOnIds: [], purchaseAt: C_S, cancelRequestAt: '2026-12-05T00:00:00Z' }] });
     expect(v.state).toBe('UNRESOLVED');
+  });
+});
+
+describe('exit fee without a minimum term (F03 review defect: unknown is not zero)', () => {
+  // Request-effective trial with "no minimum term" evidenced (option default) and a timely request.
+  const run = (exitFee: OfferOption['exitFee'], i = {}, over: Partial<OfferOption> = {}) => evaluate({
+    offer: caseBOffer({ effectiveOn: obs('request') }, { exitFee, ...over }), intent: caseBIntent(i), now: B_NOW, plans: [caseBPlan(B_REQUEST)],
+  });
+
+  it('repro: minimum term not applicable + exit fee unknown → UNRESOLVED (was SUPPORTED_IN_MODEL), total null', () => {
+    const d = run(unk('cancellation fee'));
+    expect(d.state).toBe('UNRESOLVED');
+    expect(d.coverage.gaps).toContainEqual({ kind: 'missing_field', field: 'option:annual.exitFee' });
+    expect(d.missing).toContain('option:annual.exitFee');
+    expect(d.worlds.map((w) => w.total)).toEqual([null]);
+    expect(d.worlds[0]?.exitFee).toEqual({ kind: 'unknown', dependsOn: ['option:annual.exitFee'] });
+    // A conflicting fee is likewise never SUPPORTED.
+    expect(run(conflict()).state).toBe('UNRESOLVED');
+    // A fraction of remaining term charges with no term has no evidenced base: unknown, never 0.
+    const frac = run(obs({ kind: 'remaining_fraction' as const, num: 1, den: 2 }));
+    expect(frac.state).toBe('UNRESOLVED');
+    expect(frac.coverage.gaps).toContainEqual({ kind: 'missing_field', field: 'option:annual.exitFee' });
+  });
+
+  it('observed $50 fee, no term, $10 exit-fee limit → definite VIOLATION; the fee is charged at the effective instant', () => {
+    const d = run(obs({ kind: 'fixed' as const, amount: usd(5000) }, '$50 cancellation fee'), { maxExitFee: usd(1000), maxTotal: usd(10000) });
+    expect(d.state).toBe('VIOLATION_FOUND');
+    const w = d.witnesses.find((x) => x.constraintId === 'max_exit_fee');
+    expect(w?.definite).toBe(true);
+    expect(d.worlds[0]?.exitFee).toEqual({ kind: 'known', amount: usd(5000), at: B_REQUEST, inHorizon: true });
+    expect(d.worlds[0]?.total).toEqual(usd(5000));
+    expect(d.worlds[0]?.cashflows.filter((c) => c.kind === 'fee').map((c) => [c.amount.minor, c.at])).toEqual([['5000', B_REQUEST]]);
+    // The same fee also counts toward max_total ($0 budget): violated, not hidden.
+    expect(run(obs({ kind: 'fixed' as const, amount: usd(5000) }), { maxExitFee: usd(10000) }).worlds[0]?.constraints.max_total.verdict).toBe('VIOL');
+    // An evidenced 0-period minimum term does not waive a fixed fee either.
+    expect(run(obs({ kind: 'fixed' as const, amount: usd(5000) }), { maxExitFee: usd(1000) }, { minimumTermPeriods: obs(0) }).state).toBe('VIOLATION_FOUND');
+  });
+
+  it('exit fee evidenced not applicable stays SUPPORTED_IN_MODEL with complete coverage', () => {
+    const d = run(na('no cancellation fee'));
+    expect(d.state).toBe('SUPPORTED_IN_MODEL');
+    expect(d.coverage).toEqual({ complete: true, gaps: [] });
+    expect(d.worlds[0]?.total).toEqual(usd(0));
+  });
+
+  it('a cancelling plan on a non-recurring option also accounts for the exit fee', () => {
+    const o = caseAOffer({ selectedOptionId: 'onetime' });
+    const withFee = { ...o, options: o.options.map((x) => (x.id === 'onetime' ? { ...x, exitFee: unk<never>('fee') } : x)) };
+    const plan = [{ optionId: 'onetime', addOnIds: [], purchaseAt: A_NOW, cancelRequestAt: '2026-11-27T00:00:00Z' }];
+    // (Case A has no cancellation evidence, so both are UNRESOLVED; only the fee field differs.)
+    expect(evaluate({ offer: o, intent: caseAIntent(3000), now: A_NOW, plans: plan }).missing).not.toContain('option:onetime.exitFee');
+    const d = evaluate({ offer: withFee, intent: caseAIntent(3000), now: A_NOW, plans: plan });
+    expect(d.state).toBe('UNRESOLVED');
+    expect(d.missing).toContain('option:onetime.exitFee');
+  });
+
+  it('F10 minimum-term oracle unchanged: $130 / $180 / $240', () => {
+    const total = (cancelAt: string) => evaluate({ offer: f10Offer(), intent: f10Intent(), now: F10_NOW, plans: [{ optionId: 'monthly', addOnIds: [], purchaseAt: F10_NOW, cancelRequestAt: cancelAt }] }).worlds[0]?.total;
+    expect(total('2027-01-16T00:00:00Z')).toEqual(usd(13000));
+    expect(total('2027-06-16T00:00:00Z')).toEqual(usd(18000));
+    expect(total('2027-12-16T00:00:00Z')).toEqual(usd(24000));
   });
 });

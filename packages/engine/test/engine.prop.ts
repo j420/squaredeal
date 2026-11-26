@@ -125,6 +125,20 @@ describe('engine properties', () => {
     }), runs(150));
   }, 600_000);
 
+  it('I1b: an unknown or conflicting exit fee on a cancelling plan with no positive minimum term never yields SUPPORTED and leaves a coverage gap', () => {
+    // Under a positive term the existing semantics read the fee only while the term is unfinished (F10).
+    const arb = fc.record({ c: caseArb, fee: fc.constantFrom<'unknown' | 'conflict'>('unknown', 'conflict'), term: fc.constantFrom<'na' | 'zero'>('na', 'zero'), at: fc.integer({ min: 0, max: 40 * 86400 }) });
+    fc.assert(fc.property(arb, ({ c, fee, term, at }) => {
+      const ef: Fact<unknown> = fee === 'unknown' ? unk('gen fee') : { kind: 'conflict', refs: [...ref('fee A'), ...ref('fee B')], reason: 'gen conflict' };
+      const mt: Fact<unknown> = term === 'na' ? { kind: 'not_applicable', refs: ref('no minimum term') } : obs(0);
+      const o = withOptionFact(withOptionFact(c.offer, 'exitFee', ef), 'minimumTermPeriods', mt);
+      const d = verify(o, c.intent, at);
+      expect(d.state).not.toBe('SUPPORTED_IN_MODEL');
+      const sel = d.worlds[0]?.plan.optionId;
+      expect(d.coverage.gaps.some((g) => 'field' in g && g.field === `option:${sel}.exitFee` || 'field' in g && g.field === `option:${sel}.recurring`)).toBe(true);
+    }), runs(1000));
+  }, 600_000);
+
   it('I3: determinism — identical input gives byte-identical JSON', () => {
     fc.assert(fc.property(caseArb, ({ offer, intent, cancel }) => {
       expect(JSON.stringify(verify(offer, intent, cancel))).toBe(JSON.stringify(verify(offer, intent, cancel)));
