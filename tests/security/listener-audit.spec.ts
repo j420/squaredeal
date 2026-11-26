@@ -2,8 +2,11 @@
  * F35 "No Pay interception, verified by a DOM listener audit" (REVIEW_AND_PLAN §7).
  *
  * Real Chromium, the real test-build extension, the real built fictional store (apps/web/dist/store).
- * Before the content script is injected, EventTarget.prototype.addEventListener (and the onclick /
- * onsubmit / onkeydown property setters) are wrapped in BOTH worlds of the store tab:
+ * Before the content script is injected, EventTarget.prototype.addEventListener, the on<type>
+ * property setters for the full activation/input list (HTMLElement, SVGElement, MathMLElement,
+ * Document prototypes and window's own descriptors) and setAttribute/setAttributeNS/toggleAttribute
+ * of on* attributes are wrapped in BOTH worlds of the store tab (a missing required descriptor fails
+ * the test rather than silently narrowing the audit):
  *  - the extension's ISOLATED world (where content.js runs; chrome.scripting.executeScript with
  *    world 'ISOLATED' shares that world with the later content.js injection), and
  *  - the page's MAIN world (addInitScript), to show nothing is registered there either.
@@ -23,15 +26,30 @@ import { existsSync } from 'node:fs';
 import { launch, teardown, capture, SHOP, type Env } from '../fixtures/pages/_support/env.js';
 
 type Reg = { type: string; target: string; capture: boolean; via: string };
-declare global { var __sdAudit: Reg[] | undefined; var __sdBuy: { defaultPrevented: boolean }[] | undefined; }
+declare global { var __sdAudit: Reg[] | undefined; var __sdAuditInstall: AuditInstall | undefined; var __sdBuy: { defaultPrevented: boolean }[] | undefined; }
 
-/** Activation/input events an interceptor of Pay would need. click/submit/keydown are the contract; the rest widen it. */
-const INTERCEPT = new Set(['click', 'submit', 'keydown', 'keyup', 'keypress', 'auxclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend', 'beforeinput']);
+/**
+ * Activation/input events an interceptor of Pay would need (full list). Must equal the list inside
+ * installAudit, which is serialized into another world and cannot see this module (asserted).
+ */
+const INTERCEPT = new Set(['click', 'auxclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'submit', 'touchstart', 'touchend']);
+/** Touch handler properties exist only on touch-enabled builds; elsewhere assigning them registers nothing. */
+const OPTIONAL_ON = new Set(['ontouchstart', 'ontouchend']);
 
-/** Installed in a world before content.js: logs every listener registration (type + coarse target, no page text). */
-function installAudit(): string {
+type AuditInstall = { status: 'installed' | 'already' | 'failed'; types: string[]; wrapped: string[]; missing: string[]; skippedOptional: string[] };
+
+/**
+ * Installed in a world before content.js: logs every listener registration (type + coarse target,
+ * no page text) through addEventListener, every on<type> property setter (HTMLElement, SVGElement,
+ * MathMLElement and Document prototypes, and window's OWN descriptors — Window.prototype has none in
+ * Chromium) and setAttribute/setAttributeNS/toggleAttribute of any on* attribute. A required
+ * descriptor that is missing or cannot be wrapped makes it report 'failed' (the test then fails).
+ */
+function installAudit(): AuditInstall {
+  const TYPES = ['click', 'auxclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'submit', 'touchstart', 'touchend'];
+  const OPTIONAL = ['ontouchstart', 'ontouchend'];
   const g = globalThis as typeof globalThis & { __sdAudit?: Reg[] };
-  if (g.__sdAudit) return 'already';
+  if (g.__sdAudit) return { status: 'already', types: TYPES, wrapped: [], missing: [], skippedOptional: [] };
   const log: Reg[] = []; g.__sdAudit = log;
   const desc = (t: unknown): string => t === window ? 'window' : t === document ? 'document'
     : t instanceof Element ? `${t.tagName.toLowerCase()}${t.id ? `#${t.id}` : ''}${t.classList.length ? `.${[...t.classList].join('.')}` : ''}` : Object.prototype.toString.call(t);
@@ -40,14 +58,40 @@ function installAudit(): string {
     log.push({ type: String(type), target: desc(this), capture: typeof o === 'boolean' ? o : o?.capture === true, via: 'addEventListener' });
     return orig.call(this, type, l, o);
   };
-  for (const proto of [HTMLElement.prototype, Document.prototype, Window.prototype] as object[]) {
-    for (const p of ['onclick', 'onsubmit', 'onkeydown']) {
-      const d = Object.getOwnPropertyDescriptor(proto, p);
-      if (!d?.set) continue;
-      Object.defineProperty(proto, p, { ...d, set(this: unknown, v: unknown) { log.push({ type: p.slice(2), target: desc(this), capture: false, via: p }); d.set!.call(this, v); } });
+  const wrapped: string[] = [], missing: string[] = [], skippedOptional: string[] = [];
+  const holders: [string, object][] = [['HTMLElement.prototype', HTMLElement.prototype], ['SVGElement.prototype', SVGElement.prototype], ['Document.prototype', Document.prototype], ['window', window]];
+  const mathml = (globalThis as { MathMLElement?: { prototype: object } }).MathMLElement;
+  if (mathml) holders.push(['MathMLElement.prototype', mathml.prototype]);
+  for (const [name, holder] of holders) {
+    for (const t of TYPES) {
+      const p = `on${t}`;
+      const d = Object.getOwnPropertyDescriptor(holder, p);
+      if (!d?.set) { (OPTIONAL.includes(p) ? skippedOptional : missing).push(`${name}.${p}`); continue; }
+      const set = d.set;
+      try {
+        Object.defineProperty(holder, p, { ...d, set(this: unknown, v: unknown) { log.push({ type: t, target: desc(this), capture: false, via: p }); set.call(this, v); } });
+        wrapped.push(`${name}.${p}`);
+      } catch { missing.push(`${name}.${p} (not wrappable)`); }
     }
   }
-  return 'installed';
+  const isOn = (n: unknown): boolean => /^on/i.test(String(n));
+  const sa = Element.prototype.setAttribute, sans = Element.prototype.setAttributeNS, ta = Element.prototype.toggleAttribute;
+  Element.prototype.setAttribute = function (this: Element, n: string, v: string) { if (isOn(n)) log.push({ type: String(n).slice(2).toLowerCase(), target: desc(this), capture: false, via: 'setAttribute' }); return sa.call(this, n, v); };
+  Element.prototype.setAttributeNS = function (this: Element, ns: string | null, n: string, v: string) { const local = String(n).split(':').pop() ?? ''; if (isOn(local)) log.push({ type: local.slice(2).toLowerCase(), target: desc(this), capture: false, via: 'setAttributeNS' }); return sans.call(this, ns, n, v); };
+  Element.prototype.toggleAttribute = function (this: Element, n: string, f?: boolean) { if (isOn(n)) log.push({ type: String(n).slice(2).toLowerCase(), target: desc(this), capture: false, via: 'toggleAttribute' }); return f === undefined ? ta.call(this, n) : ta.call(this, n, f); };
+  wrapped.push('Element.prototype.setAttribute', 'Element.prototype.setAttributeNS', 'Element.prototype.toggleAttribute');
+  const result: AuditInstall = { status: missing.length === 0 ? 'installed' : 'failed', types: TYPES, wrapped, missing, skippedOptional };
+  (globalThis as typeof globalThis & { __sdAuditInstall?: AuditInstall }).__sdAuditInstall = result;
+  return result;
+}
+
+/** The install must be complete and use the full list; otherwise the audit is not trusted (fail, never continue). */
+function expectInstalled(r: AuditInstall, world: string): void {
+  expect(r.missing, `${world}: expected on* descriptors missing or unwrappable`).toEqual([]);
+  expect(r.status, world).toBe('installed');
+  expect(new Set(r.types), `${world}: audit list`).toEqual(INTERCEPT);
+  for (const h of ['HTMLElement.prototype', 'SVGElement.prototype', 'Document.prototype', 'window'])
+    for (const t of INTERCEPT) if (!OPTIONAL_ON.has(`on${t}`)) expect(r.wrapped, world).toContain(`${h}.on${t}`);
 }
 
 /**
@@ -84,7 +128,12 @@ async function openStore(): Promise<{ page: Page; tabId: number }> {
 
 test('capture registers no click/submit/keydown (or other activation) listeners in either world; the store Buy click reaches the page with defaultPrevented=false', async () => {
   const { page, tabId } = await openStore();
-  expect(await isolated(e, tabId, installAudit)).toBe('installed');
+  const isoInstall = await isolated(e, tabId, installAudit);
+  const mainInstall = await page.evaluate(() => globalThis.__sdAuditInstall);
+  console.log(`[observation] audit install: ISOLATED wrapped ${isoInstall.wrapped.length} (optional skipped: ${isoInstall.skippedOptional.join(', ') || 'none'}); MAIN wrapped ${mainInstall?.wrapped.length ?? 0}`);
+  expectInstalled(isoInstall, 'ISOLATED');
+  expect(mainInstall).toBeDefined();
+  expectInstalled(mainInstall!, 'MAIN');
   const mainBefore = (await page.evaluate(() => globalThis.__sdAudit ?? [])).length;
 
   const r = await capture(e, tabId); // injects content.js into the ISOLATED world, captures, starts the revision observer
@@ -114,17 +163,31 @@ test('capture registers no click/submit/keydown (or other activation) listeners 
   await page.close();
 });
 
-test('CONTROL: a deliberate ISOLATED-world click listener that calls preventDefault is logged and seen at the page', async () => {
+test('CONTROL: deliberate ISOLATED-world registrations (listener with preventDefault, on* properties, on* attribute) are all logged; the page sees defaultPrevented', async () => {
   const { page, tabId } = await openStore();
-  expect(await isolated(e, tabId, installAudit)).toBe('installed');
+  expectInstalled(await isolated(e, tabId, installAudit), 'ISOLATED');
   await capture(e, tabId);
   await isolated(e, tabId, () => {
     document.addEventListener('click', (ev) => { if ((ev.target as Element | null)?.closest?.('button.buy')) ev.preventDefault(); }, true);
+    // Each other registration path the audit wraps must be logged too (on* property on HTMLElement,
+    // SVGElement and window's own descriptor; an on* attribute). These handlers do nothing.
+    const buyBtn = document.querySelector('button.buy') as HTMLButtonElement;
+    buyBtn.onclick = () => undefined;
+    buyBtn.setAttribute('onmousedown', '');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.onpointerdown = () => undefined;
+    window.onkeydown = () => undefined;
     return true;
   });
   await page.locator('button.buy').click();
   expect(await page.evaluate(() => globalThis.__sdBuy ?? [])).toEqual([{ defaultPrevented: true }]);
   const iso = await isolated(e, tabId, () => globalThis.__sdAudit ?? null);
-  expect(iso!.filter((x) => INTERCEPT.has(x.type))).toEqual([{ type: 'click', target: 'document', capture: true, via: 'addEventListener' }]);
+  expect(iso!.filter((x) => INTERCEPT.has(x.type))).toEqual([
+    { type: 'click', target: 'document', capture: true, via: 'addEventListener' },
+    { type: 'click', target: 'button.buy', capture: false, via: 'onclick' },
+    { type: 'mousedown', target: 'button.buy', capture: false, via: 'setAttribute' },
+    { type: 'pointerdown', target: 'svg', capture: false, via: 'onpointerdown' },
+    { type: 'keydown', target: 'window', capture: false, via: 'onkeydown' },
+  ]);
   await page.close();
 });

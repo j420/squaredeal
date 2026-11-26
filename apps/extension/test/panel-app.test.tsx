@@ -315,7 +315,7 @@ describe('F06 (WP4): answering a clarification moves the panel to the next quest
 
 // Appended F26/F39/F40 cases (WP-B). Imports are hoisted; kept here so the block stays append-only.
 import { localLane } from '../src/panel/App.js';
-import { localLaneView, packLaneView } from '@sd/ui';
+import { localLaneView, packLaneView, privacyMeterView } from '@sd/ui';
 
 /** Render App with a given controller and log (no local AI card capability). */
 function renderApp(controller: PanelController, privacy: PrivacyLog): HTMLElement {
@@ -329,47 +329,80 @@ function renderApp(controller: PanelController, privacy: PrivacyLog): HTMLElemen
 }
 const fakeOrchestrator = () => ({ captureActiveTab: async () => capture(TRIAL), onRevisionChanged: () => () => undefined });
 
-describe('F39: CSP violations feed the privacy meter (boot.ts listener → PrivacyLog)', () => {
-  /** A synthetic violation carrying a URL and page-like sample in the fields that must NOT be recorded. */
-  function violation(directive: unknown): Event {
+const panelFor = (privacy: PrivacyLog): HTMLElement => renderApp(new PanelController({ capture: capturePort(fakeOrchestrator(), async () => 7), extract: extractPort, local: null, now: () => NOW, merchantKeyFor }), privacy);
+const URLISH = 'https://exfil.sd-canary.test/x?c=SDCANARY-CHECKOUT-7f3a91';
+
+describe('F39: blocked network attempts feed the privacy meter (boot.ts → PrivacyLog)', () => {
+  /** A violation-shaped object carrying a URL and page-like sample in the fields that must NOT be recorded. */
+  const shaped = (directive: unknown, isTrusted: boolean): Event => ({
+    type: 'securitypolicyviolation', isTrusted, effectiveDirective: directive, violatedDirective: directive, blockedURI: URLISH,
+    sample: 'SDCANARY-CHECKOUT-7f3a91 Renews at $119.88', sourceFile: 'chrome-extension://abc/panel.js', originalPolicy: "connect-src 'none'",
+  }) as unknown as Event;
+  /** A real DOM event dispatched by script: isTrusted is false (unforgeable), as for a page script faking one. */
+  function synthetic(directive: string): Event {
     const SPV = (globalThis as { SecurityPolicyViolationEvent?: typeof SecurityPolicyViolationEvent }).SecurityPolicyViolationEvent;
-    const fields = {
-      effectiveDirective: directive, violatedDirective: directive, blockedURI: 'https://exfil.sd-canary.test/x?c=SDCANARY-CHECKOUT-7f3a91',
-      sample: 'SDCANARY-CHECKOUT-7f3a91 Renews at $119.88', sourceFile: 'chrome-extension://abc/panel.js', documentURI: 'chrome-extension://abc/panel.html',
-      originalPolicy: "connect-src 'none'", disposition: 'enforce', statusCode: 0, lineNumber: 1, columnNumber: 1,
-    };
-    // jsdom has no SecurityPolicyViolationEvent; there the same shape is built on a plain Event.
-    if (SPV && typeof directive === 'string') return new SPV('securitypolicyviolation', fields as SecurityPolicyViolationEventInit);
-    const e = new Event('securitypolicyviolation');
-    for (const [k, v] of Object.entries(fields)) Object.defineProperty(e, k, { value: v });
+    if (SPV) return new SPV('securitypolicyviolation', { effectiveDirective: directive, violatedDirective: directive, blockedURI: URLISH, originalPolicy: '', disposition: 'enforce', statusCode: 0 } as SecurityPolicyViolationEventInit);
+    const e = new Event('securitypolicyviolation'); // jsdom has no SecurityPolicyViolationEvent
+    for (const [k, v] of Object.entries({ effectiveDirective: directive, blockedURI: URLISH })) Object.defineProperty(e, k, { value: v });
     return e;
   }
 
-  it("one violation → '1 blocked or discarded attempt'; the event holds the directive only, no URL or sample", async () => {
-    // Listener only: boot.ts hardening is covered by panel-boot-guard.test.ts and would cancel jsdom link clicks here.
-    (globalThis as Record<string, unknown>).__SD_DISABLE_HARDENING__ = true;
+  it('violationChannel: only TRUSTED violations of a network directive count, as the bare directive; never a URL', async () => {
+    (globalThis as Record<string, unknown>).__SD_DISABLE_HARDENING__ = true; // listener only in this describe; hardening has its own case below
+    const { violationChannel, NETWORK_DIRECTIVES } = await import('../src/panel/boot.js');
+    expect([...NETWORK_DIRECTIVES].sort()).toEqual(['connect-src', 'default-src', 'font-src', 'form-action', 'frame-src', 'img-src', 'manifest-src', 'media-src', 'worker-src']);
+    for (const d of NETWORK_DIRECTIVES) expect(violationChannel(shaped(d, true))).toBe(d);
+    // Code/style policies are not egress.
+    for (const d of ['style-src', 'style-src-elem', 'script-src', 'script-src-elem', 'require-trusted-types-for', 'trusted-types', 'object-src', 'base-uri'])
+      expect(violationChannel(shaped(d, true)), d).toBeNull();
+    // Untrusted (script-dispatched) events and non-token directives are ignored.
+    expect(violationChannel(shaped('connect-src', false))).toBeNull();
+    expect(violationChannel(shaped(`connect-src ${URLISH}`, true))).toBeNull();
+    expect(violationChannel(shaped(undefined, true))).toBeNull();
+  });
+
+  it('an untrusted synthetic violation (5 of them) is not counted; the meter stays at 0 blocked network attempts', async () => {
     const boot = await import('../src/panel/boot.js');
     const privacy = new PrivacyLog();
     boot.onEgressBlocked(privacy.push); // exactly as main.tsx wires it
-    const controller = new PanelController({ capture: capturePort(fakeOrchestrator(), async () => 7), extract: extractPort, local: null, now: () => NOW, merchantKeyFor });
-    const el = renderApp(controller, privacy);
+    const el = panelFor(privacy);
     await flush();
-    expect(text(el)).toContain('0 blocked or discarded attempts');
-    act(() => { document.dispatchEvent(violation('connect-src')); });
+    expect(text(el)).toContain('0 blocked network attempts');
+    act(() => { for (let i = 0; i < 5; i++) document.dispatchEvent(synthetic('connect-src')); document.dispatchEvent(synthetic('style-src')); });
     await flush();
-    expect(text(el)).toContain('1 blocked or discarded attempt');
-    expect(text(el)).not.toContain('1 blocked or discarded attempts');
-    const events = privacy.snapshot();
-    expect(events).toHaveLength(1);
-    expect(events[0]).toEqual({ type: 'egress_blocked', channel: 'connect-src', at: expect.any(Number) });
-    const json = JSON.stringify(events);
-    for (const bad of ['http', 'sd-canary', 'SDCANARY', '119.88', 'chrome-extension', 'panel.js', "'none'"]) expect(json).not.toContain(bad);
-    // A non-token directive (or none at all) is recorded as 'unknown', never echoed.
-    act(() => { document.dispatchEvent(violation('connect-src https://exfil.sd-canary.test')); document.dispatchEvent(violation(undefined)); });
+    expect(privacy.snapshot().filter((e) => e.type === 'egress_blocked')).toEqual([]);
+    expect(text(el)).toContain('0 blocked network attempts');
+  });
+
+  it('meter copy is split by kind: blocked network attempts vs discarded non-local results; scope says this panel only', async () => {
+    const privacy = new PrivacyLog();
+    const el = panelFor(privacy);
+    act(() => {
+      privacy.push({ type: 'egress_blocked', channel: 'connect-src', at: 1 });
+      privacy.push({ type: 'run', promptId: 'n1', source: 'in_cloud', ok: false, durationMs: 3, inputChars: 10, at: 2 });
+      privacy.push({ type: 'run', promptId: 'n1', source: 'unknown', ok: false, durationMs: 3, inputChars: 10, at: 3 });
+    });
     await flush();
-    expect(privacy.snapshot().slice(1).map((e) => (e.type === 'egress_blocked' ? e.channel : e.type))).toEqual(['unknown', 'unknown']);
-    expect(text(el)).toContain('3 blocked or discarded attempts');
-    expect(JSON.stringify(privacy.snapshot())).not.toMatch(/http|sd-canary/);
+    const lines = [...el.querySelectorAll('.sd-privacy li')].map((li) => li.textContent);
+    expect(lines).toEqual(['0 on-device AI runs', '0 runs refused before the model started', '1 blocked network attempt', '2 discarded non-local results']);
+    expect(text(el)).not.toMatch(/blocked or discarded/);
+    expect(text(el)).toContain('Counts cover this panel only');
+    expect(text(el)).toContain('The service worker and content script are protected by their own policy but not counted here.');
+  });
+
+  it('PrivacyLog is bounded (≤ MAX events + one summary) and its counts stay exact', () => {
+    const privacy = new PrivacyLog();
+    for (let i = 0; i < 1000; i++) {
+      privacy.push({ type: 'egress_blocked', channel: 'img-src', at: i });
+      privacy.push({ type: 'run', promptId: 'n1', source: 'on_device', ok: true, durationMs: i, inputChars: 1, at: i });
+      if (i % 7 === 0) privacy.snapshot(); // interleaved reads, as React does
+    }
+    const snap = privacy.snapshot();
+    expect(snap.length).toBeLessThanOrEqual(PrivacyLog.MAX + 1);
+    expect(snap[0]?.type).toBe('summary');
+    expect(snap).toBe(privacy.snapshot()); // stable between changes (useSyncExternalStore contract)
+    const v = privacyMeterView(snap);
+    expect([v.blockedNetwork, v.onDeviceRuns, v.lastDurationMs]).toEqual([1000, 1000, 999]);
   });
 });
 
@@ -428,5 +461,35 @@ describe('F26: pack age in the pack lane (packLaneView)', () => {
     // No builtAt or no clock → no age at all (never a guessed age).
     expect(packLaneView({ ...base, validTo: '2027-11-20T00:00:00Z', now: '2026-11-26T00:00:00Z' }).age).toBeNull();
     expect(packLaneView(base).age).toBeNull();
+  });
+});
+
+// Last in the file: it installs the real boot.ts link guard on this jsdom document.
+describe('F39: attempts refused by boot.ts hardening are counted (fixed channel names, no URL)', () => {
+  it('window.open and an external link click are refused and each counted as one blocked network attempt', async () => {
+    vi.resetModules(); // a fresh boot.ts instance with hardening ON
+    const g = globalThis as Record<string, unknown>;
+    g.__SD_DISABLE_HARDENING__ = false;
+    g.chrome = { runtime: { getURL: (p: string) => `${location.origin}/${p}` } };
+    // As in panel-boot-guard.test.ts: boot.ts makes `open` non-configurable, which would break jsdom
+    // teardown on the real window; it gets a stand-in, while the link guard lands on the real document.
+    const w = Object.create(window) as Window;
+    vi.stubGlobal('window', w);
+    let boot: typeof import('../src/panel/boot.js');
+    try { boot = await import('../src/panel/boot.js'); } finally { vi.unstubAllGlobals(); }
+    const privacy = new PrivacyLog();
+    boot.onEgressBlocked(privacy.push);
+    const el = panelFor(privacy);
+    await flush();
+    expect(() => w.open(URLISH)).toThrow(/window.open is disabled/);
+    const a = document.createElement('a'); a.href = URLISH; a.textContent = 'external'; document.body.append(a);
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    act(() => { a.dispatchEvent(click); });
+    a.remove();
+    expect(click.defaultPrevented).toBe(true);
+    await flush();
+    expect(privacy.snapshot().map((e) => (e.type === 'egress_blocked' ? e.channel : e.type))).toEqual(['window.open', 'link']);
+    expect(JSON.stringify(privacy.snapshot())).not.toMatch(/http|sd-canary|SDCANARY/);
+    expect(text(el)).toContain('2 blocked network attempts');
   });
 });

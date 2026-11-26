@@ -96,7 +96,8 @@ export function packOriginText(provider: PackProvider | undefined, trust: PackTr
 
 const DAY_S = 86_400;
 const epochS = (i: Instant): number | null => { try { return Temporal.Instant.from(i).epochMilliseconds / 1000; } catch { return null; } };
-const ymd = (i: Instant): string => i.slice(0, 10);
+/** The UTC calendar date of an instant (computed, not a string prefix). */
+const ymd = (i: Instant): string => { try { return Temporal.Instant.from(i).toZonedDateTimeISO('UTC').toPlainDate().toString(); } catch { return 'an unreadable date'; } };
 
 /**
  * F26 cache age: whole days elapsed (floor) from builtAt to now, and validity against validTo
@@ -133,35 +134,46 @@ export type PrivacyEvent =
   | { type: 'capability'; state: string; at: number }
   | { type: 'guard_refused'; promptId: string; state: string; at: number }
   | { type: 'run'; promptId: string; source: string; ok: boolean; durationMs: number; inputChars: number; at: number }
-  | { type: 'egress_blocked'; channel: string; at: number };
+  /** A network attempt this panel refused: a CSP network directive or a fixed hardening channel name. Never a URL. */
+  | { type: 'egress_blocked'; channel: string; at: number }
+  /** Counts folded from older events a bounded log no longer keeps (see foldPrivacyEvent). */
+  | { type: 'summary'; counts: PrivacyCounts; folded: number; at: number };
 
-export type PrivacyMeterView = {
-  onDeviceRuns: number;
-  guardRefusals: number;
-  blockedAttempts: number;
-  lastDurationMs: number | null;
-  lines: string[];
-  scope: string;
-};
+export type PrivacyCounts = { onDeviceRuns: number; guardRefusals: number; blockedNetwork: number; discardedNonLocal: number; lastDurationMs: number | null };
+export const EMPTY_PRIVACY_COUNTS: PrivacyCounts = Object.freeze({ onDeviceRuns: 0, guardRefusals: 0, blockedNetwork: 0, discardedNonLocal: 0, lastDurationMs: null });
+
+/** Pure: the counts after one more event. The meter and a bounded log fold with the same rules. */
+export function foldPrivacyEvent(c: PrivacyCounts, e: PrivacyEvent): PrivacyCounts {
+  switch (e.type) {
+    case 'run':
+      if (e.source === 'on_device' && e.ok) return { ...c, onDeviceRuns: c.onDeviceRuns + 1, lastDurationMs: e.durationMs };
+      if (e.source !== 'on_device') return { ...c, discardedNonLocal: c.discardedNonLocal + 1 }; // non-local source on a private call: discarded
+      return c;
+    case 'guard_refused': return { ...c, guardRefusals: c.guardRefusals + 1 };
+    case 'egress_blocked': return { ...c, blockedNetwork: c.blockedNetwork + 1 };
+    case 'summary': return {
+      onDeviceRuns: c.onDeviceRuns + e.counts.onDeviceRuns, guardRefusals: c.guardRefusals + e.counts.guardRefusals,
+      blockedNetwork: c.blockedNetwork + e.counts.blockedNetwork, discardedNonLocal: c.discardedNonLocal + e.counts.discardedNonLocal,
+      lastDurationMs: c.lastDurationMs ?? e.counts.lastDurationMs,
+    };
+    default: return c;
+  }
+}
+
+export type PrivacyMeterView = PrivacyCounts & { lines: string[]; scope: string };
 
 export function privacyMeterView(events: readonly PrivacyEvent[]): PrivacyMeterView {
-  let onDeviceRuns = 0, guardRefusals = 0, blockedAttempts = 0;
-  let lastDurationMs: number | null = null;
-  for (const e of events) {
-    if (e.type === 'run') {
-      if (e.source === 'on_device' && e.ok) { onDeviceRuns++; lastDurationMs = e.durationMs; }
-      else if (e.source !== 'on_device') blockedAttempts++; // non-local source on a private call: discarded
-    } else if (e.type === 'guard_refused') guardRefusals++;
-    else if (e.type === 'egress_blocked') blockedAttempts++;
-  }
+  const c = events.reduce(foldPrivacyEvent, EMPTY_PRIVACY_COUNTS);
   const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
   return {
-    onDeviceRuns, guardRefusals, blockedAttempts, lastDurationMs,
+    ...c,
+    // One line per kind; kinds are never merged into one figure.
     lines: [
-      plural(onDeviceRuns, 'on-device AI run', 'on-device AI runs'),
-      plural(guardRefusals, 'run refused before the model started', 'runs refused before the model started'),
-      plural(blockedAttempts, 'blocked or discarded attempt', 'blocked or discarded attempts'),
+      plural(c.onDeviceRuns, 'on-device AI run', 'on-device AI runs'),
+      plural(c.guardRefusals, 'run refused before the model started', 'runs refused before the model started'),
+      plural(c.blockedNetwork, 'blocked network attempt', 'blocked network attempts'),
+      plural(c.discardedNonLocal, 'discarded non-local result', 'discarded non-local results'),
     ],
-    scope: 'Counts come from this panel’s own log for this session; the log never stores page text. Square Deal’s pages are blocked from sending network requests (tested in Chrome). Chrome itself may download or update its built-in model.',
+    scope: 'Counts cover this panel only, for this session, from its own log; the log never stores page text or web addresses. The service worker and content script are protected by their own policy but not counted here. Chrome itself may download or update its built-in model.',
   };
 }

@@ -333,8 +333,9 @@ describe('provenance lanes (F40/F23) and privacy meter (F39)', () => {
       { type: 'egress_blocked', channel: 'img', at: 4 },
       { type: 'capability', state: 'available', at: 5 },
     ]);
-    expect([v.onDeviceRuns, v.guardRefusals, v.blockedAttempts]).toEqual([1, 1, 2]);
-    expect(v.lines).toEqual(['1 on-device AI run', '1 run refused before the model started', '2 blocked or discarded attempts']);
+    expect([v.onDeviceRuns, v.guardRefusals, v.blockedNetwork, v.discardedNonLocal]).toEqual([1, 1, 1, 1]);
+    // Kinds are never merged (F39 review): blocked network attempts and discarded non-local results are separate lines.
+    expect(v.lines).toEqual(['1 on-device AI run', '1 run refused before the model started', '1 blocked network attempt', '1 discarded non-local result']);
     expect(JSON.stringify(v)).not.toMatch(/0 bytes|zero bytes/i);
   });
 });
