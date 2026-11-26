@@ -7,8 +7,10 @@
  *
  * The request cannot carry intent, money limits, decisions, selectors, URLs or page text: only a
  * single-use random token, the captured revision, the captured controlId and the expected current
- * value. Binding to the tab and document is enforced by the sender (chrome.tabs.sendMessage with
- * frameId 0 + documentId); the content script re-checks everything else against the live DOM.
+ * value. The token is a single-use nonce, NOT a cryptographic binding: the {tab, document} part is
+ * enforced by routing (the panel sends with chrome.tabs.sendMessage to frame 0 of one documentId,
+ * and only extension pages can message the content script); the content script independently
+ * re-checks revision, control identity and state against the live DOM and refuses replays.
  * The modeled total never leaves the panel: the content script reports what it OBSERVED (a fresh
  * read-only capture) and the panel compares.
  */
@@ -66,6 +68,7 @@ export const DisarmRefusalSchema = z.enum([
   'unexpected_state',     // current value differs from `expected`
   'unsupported_context',  // form-owned, or inside a link/button/summary/interactive ancestor
   'not_undoable',         // retick of a box this document's Square Deal did not untick
+  'unverifiable_label',   // CSS-generated content on label/control/container: text we cannot vouch for
 ]);
 export type DisarmRefusal = z.infer<typeof DisarmRefusalSchema>;
 
@@ -94,3 +97,40 @@ export const DisarmResultSchema = z.discriminatedUnion('status', [
   }),
 ]);
 export type DisarmResult = z.infer<typeof DisarmResultSchema>;
+
+// ---- shared rules: the panel preview AND the content-script enforcement use exactly these ----
+
+/** Demo pages = a build-time demo-store origin AND the store path (that origin also serves /studio/ and /preview/). */
+export const DEMO_STORE_PATH_PREFIX = '/store/';
+export function isDemoStorePage(url: string, demoOrigins: readonly string[]): boolean {
+  let u: URL;
+  try { u = new URL(url); } catch { return false; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  return u.origin !== 'null' && demoOrigins.includes(u.origin) && u.pathname.startsWith(DEMO_STORE_PATH_PREFIX);
+}
+
+export const OPTIONAL_WORD_RE = /\boptional\b/i;
+/** Any negation in a text that also says "optional" makes that evidence unusable (fail closed). */
+export const NEGATION_RE = /\b(not|no|non|never|nor|cannot|without)\b|n['’]t\b|\bnon-/i;
+export const MANDATORY_RE = /\b(required|requires|mandatory|compulsory|must|obligatory|i agree|i accept|i consent|i have read|i understand|terms (and|&) conditions|terms of (service|use)|privacy policy)\b/i;
+/** A bare asterisk is the conventional "required" marker. */
+export const REQUIRED_MARK_RE = /\*/;
+
+export type OptionalVerdict = 'optional' | 'mandatory' | 'unknown';
+/**
+ * Decide from visible text only.
+ *  - `label`: the control's own visible label text.
+ *  - `description`: the control's own visible description (content script: aria-describedby
+ *    targets; panel preview: the visible snippet right after the label, attributed to the control).
+ *  - `attributed`: every other visible text structurally attributed to the control.
+ *  - `generated`: CSS-generated (::before/::after) text on label/control/container/description.
+ * Mandatory wording or a required mark → 'mandatory'. "optional" together with ANY negation in
+ * the same text → 'unknown'. Otherwise 'optional' only if the label or its own description says so.
+ */
+export function classifyOptional(t: { label: string; description: readonly string[]; attributed: readonly string[]; generated?: readonly string[] }): OptionalVerdict {
+  const generated = t.generated ?? [];
+  const all = [t.label, ...t.description, ...t.attributed, ...generated];
+  if (all.some((x) => MANDATORY_RE.test(x)) || REQUIRED_MARK_RE.test(t.label) || generated.some((x) => REQUIRED_MARK_RE.test(x))) return 'mandatory';
+  if (all.some((x) => OPTIONAL_WORD_RE.test(x) && NEGATION_RE.test(x))) return 'unknown';
+  return [t.label, ...t.description].some((x) => OPTIONAL_WORD_RE.test(x)) ? 'optional' : 'unknown';
+}

@@ -4,8 +4,9 @@
  *  prepare(tabId)            locates the tab's current top-frame document (re-injects content.js,
  *                            which is idempotent, and reads the InjectionResult's documentId).
  *  mint(binding)             after the user confirms the preview: a single-use, random 128-bit
- *                            token bound to {tabId, documentId, revision, controlId, op, expected}
- *                            and valid for 30 s.
+ *                            nonce recorded here with {tabId, documentId, revision, controlId, op,
+ *                            expected}, valid for 30 s. Not a cryptographic binding: the panel keeps
+ *                            the binding and routes by documentId; the page re-checks the rest.
  *  execute(token)            consumes the token FIRST (a second call with the same token is
  *                            refused locally and nothing is sent), checks expiry, sends the strict
  *                            `sd.disarm` request to frame 0 of exactly that document, and validates
@@ -29,9 +30,13 @@ export type DocumentLocator = (tabId: number) => Promise<string | null>;
 export type ActionBinding = { tabId: number; documentId: string | null; revision: string; controlId: string; op: DisarmOp };
 export type MintedToken = { token: string; expiresAt: number; binding: ActionBinding };
 
-export type LocalRefusal = 'token_unknown_or_used' | 'token_expired' | 'no_response' | 'invalid_response';
+/** Refused BEFORE anything was sent: the page cannot have been touched. */
+export type LocalRefusal = 'token_unknown_or_used' | 'token_expired' | 'invalid_request';
+/** A request WAS sent but no valid reply came back: the page may or may not have changed. */
+export type UnknownOutcome = 'no_response' | 'invalid_response';
 export type ActionOutcome =
   | { kind: 'local_refusal'; reason: LocalRefusal }
+  | { kind: 'unknown'; reason: UnknownOutcome }
   | { kind: 'result'; result: DisarmResult };
 
 export interface ActionOrchestrator {
@@ -82,17 +87,18 @@ export function createActionOrchestrator(deps: ActionDeps): ActionOrchestrator {
         type: 'sd.disarm', requestId: `req_${hex(b12)}`, token, op: b.op, controlId: b.controlId,
         revision: b.revision, expected: EXPECTED_FOR[b.op], expiresAt: minted.expiresAt,
       });
-      if (!req.success) return { kind: 'local_refusal', reason: 'invalid_response' };
+      if (!req.success) return { kind: 'local_refusal', reason: 'invalid_request' };
       let raw: unknown;
-      try { raw = await deps.send(b.tabId, b.documentId, req.data); } catch { return { kind: 'local_refusal', reason: 'no_response' }; }
-      if (raw === undefined || raw === null) return { kind: 'local_refusal', reason: 'no_response' };
+      // From here on the request may have reached the page: failures are "outcome unknown", never "not changed".
+      try { raw = await deps.send(b.tabId, b.documentId, req.data); } catch { return { kind: 'unknown', reason: 'no_response' }; }
+      if (raw === undefined || raw === null) return { kind: 'unknown', reason: 'no_response' };
       const parsed = DisarmResultSchema.safeParse(raw);
-      if (!parsed.success) return { kind: 'local_refusal', reason: 'invalid_response' };
+      if (!parsed.success) return { kind: 'unknown', reason: 'invalid_response' };
       const r = parsed.data;
       if (r.requestId !== req.data.requestId || r.token !== token || r.op !== b.op || r.controlId !== b.controlId) {
-        return { kind: 'local_refusal', reason: 'invalid_response' };
+        return { kind: 'unknown', reason: 'invalid_response' };
       }
-      if (r.status === 'performed' && r.after.requestId !== req.data.requestId) return { kind: 'local_refusal', reason: 'invalid_response' };
+      if (r.status === 'performed' && r.after.requestId !== req.data.requestId) return { kind: 'unknown', reason: 'invalid_response' };
       return { kind: 'result', result: r };
     },
     liveTokens: () => { prune(); return live.size; },

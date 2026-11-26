@@ -56,10 +56,10 @@ describe('action orchestrator', () => {
     expect(orch.liveTokens()).toBe(0);
   });
 
-  it('a token is consumed even when the send fails (no retry with the same approval)', async () => {
-    const { orch } = setup(() => { throw new Error('Could not establish connection'); });
+  it('a send that fails AFTER being attempted is "outcome unknown" (never "not changed"), and the token is consumed', async () => {
+    const { orch } = setup(() => { throw new Error('message port closed'); });
     const t = orch.mint(binding);
-    expect(await orch.execute(t.token)).toEqual({ kind: 'local_refusal', reason: 'no_response' });
+    expect(await orch.execute(t.token)).toEqual({ kind: 'unknown', reason: 'no_response' });
     expect(await orch.execute(t.token)).toEqual({ kind: 'local_refusal', reason: 'token_unknown_or_used' });
   });
 
@@ -87,9 +87,9 @@ describe('action orchestrator', () => {
     ['other op echoed', (m) => ({ ...performed(m), op: 'retick' }), 'invalid_response'],
     ['after capture for another request', (m) => ({ ...performed(m), after: after('req_yyyyyyyyyyyy') }), 'invalid_response'],
     ['extra field', (m) => ({ ...performed(m), note: 'hi' }), 'invalid_response'],
-  ])('rejects a bad reply: %s', async (_n, reply, reason) => {
+  ])('a bad reply after sending → outcome unknown: %s', async (_n, reply, reason) => {
     const { orch } = setup(reply);
-    expect(await orch.execute(orch.mint(binding).token)).toEqual({ kind: 'local_refusal', reason });
+    expect(await orch.execute(orch.mint(binding).token)).toEqual({ kind: 'unknown', reason });
   });
 
   it('passes content-side refusals through as typed results', async () => {

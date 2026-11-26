@@ -11,6 +11,7 @@
  *     merchant origin sees only the page load, and the page never sees submit/beforeunload/click.
  */
 import { test, expect, chromium } from '@playwright/test';
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -97,4 +98,27 @@ test('untick + undo on the demo store: zero egress beyond baseline, merchant ori
     const unexpected = e.fixtures.requests.filter((r) => !/^shop\.sd-fixture\.test\/(store\/\?ref=SDCANARY-DISARM|assets\/[A-Za-z0-9_.-]+)$/.test(r));
     expect(unexpected).toEqual([]);
   } finally { await teardown(e); }
+});
+
+test('ESLint: page-acting constructs are banned in src/content/** except content/action.ts', () => {
+  const probe = [
+    'const d = EventTarget.prototype.dispatchEvent;',
+    'Reflect.apply(d, document.body, []);',
+    "const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.set;",
+    "(document.getElementById('x') as HTMLInputElement).checked = false;",
+    "document.getElementById('x')?.click();",
+    'document.forms[0]?.requestSubmit();',
+    "document.body.setAttribute('data-x', '1');",
+    'export { d, s };',
+  ].join('\n');
+  const lint = (filename: string): Set<number> => {
+    const r = spawnSync('npx', ['eslint', '--format', 'json', '--stdin', '--stdin-filename', filename], { input: probe, encoding: 'utf8' });
+    const msgs = (JSON.parse(r.stdout) as { messages: { line: number; ruleId: string | null }[] }[])[0]!.messages;
+    return new Set(msgs.filter((x) => x.ruleId?.startsWith('no-restricted')).map((x) => x.line));
+  };
+  const other = lint('apps/extension/src/content/__probe__.ts');
+  for (let line = 1; line <= 7; line++) expect(other.has(line), `ban fires on probe line ${line}`).toBe(true);
+  // The single audited write path may use the extraction/apply/setter pattern.
+  const action = lint('apps/extension/src/content/action.ts');
+  for (const line of [1, 2, 3]) expect(action.has(line), `allowed in action.ts: line ${line}`).toBe(false);
 });

@@ -78,14 +78,38 @@ describe('DisarmCard', () => {
     expect(v.text()).toContain(`“${LABEL}” is now ticked and the page total shows $4.99, as modeled.`);
   });
 
-  it('page total differs from the model → failure copy, no Undo, no "verified"', async () => {
+  it('box changed but total differs → reason-specific copy (not "nothing else touched"), no "Verified", Undo offered', async () => {
     const v = render(page({ total: '$4.99', state: 'checked' }), (m) => performed(m, page({ rev: REV2, total: '$4.99', state: 'unchecked' })));
     await click(v.button('Preview untick'));
     await click(v.button('Confirm: untick it'));
-    expect(v.text()).toContain(NO_CHANGE_COPY);
+    expect(v.text()).toContain('The page total isn’t what Square Deal modeled.');
+    expect(v.text()).not.toContain(NO_CHANGE_COPY);
     expect(v.text()).toContain('Modeled total $0.00; the page shows $4.99.');
     expect(v.text()).not.toContain('Verified');
+    expect(v.button('Undo (tick it again)')).toBeDefined();
+  });
+
+  it('box did not change → "Page didn’t change as expected; nothing else touched.", no Undo', async () => {
+    const v = render(page({ total: '$4.99', state: 'checked' }), (m) => performed(m, page({ rev: REV2, total: '$4.99', state: 'checked' }), 'checked'));
+    await click(v.button('Preview untick'));
+    await click(v.button('Confirm: untick it'));
+    expect(v.text()).toContain(NO_CHANGE_COPY);
     expect(v.button('Undo (tick it again)')).toBeUndefined();
+  });
+
+  it.each<[string, (m: DisarmRequest) => unknown]>([
+    ['no reply (page navigated / port closed)', () => undefined],
+    ['null reply (content script failed after acting)', () => null],
+    ['send threw', () => { throw new Error('message port closed'); }],
+    ['malformed reply', () => ({ type: 'sd.actionObserved' })],
+  ])('after a send: %s → "outcome unknown", never "Not changed."', async (_n, reply) => {
+    const v = render(page({ total: '$4.99', state: 'checked' }), reply);
+    await click(v.button('Preview untick'));
+    await click(v.button('Confirm: untick it'));
+    expect(v.sent).toHaveLength(1);
+    expect(v.text()).toContain('Square Deal may have changed the box; it couldn’t confirm the result — look at the page.');
+    expect(v.text()).not.toContain('Not changed.');
+    expect(v.text()).not.toContain('Nothing was changed');
   });
 
   it('content refusal is shown with fixed copy', async () => {

@@ -1,14 +1,19 @@
 /**
  * F32 "Untick add-on (preview)" — the ONLY code in the content script that changes a page.
  *
- * Scope (H): one checkbox on a build-time demo-store origin. For a validated `sd.disarm` request
- * (DisarmRequestSchema, strict) this module:
- *   1. consumes the single-use token (TokenLedger; expiry ≤ 30 s);
+ * Scope (H): one checkbox on a build-time demo-store origin under /store/. For a validated
+ * `sd.disarm` request (DisarmRequestSchema, strict) this module:
+ *   1. consumes the single-use nonce (TokenLedger: never forgotten for the document's life,
+ *      expiry ≤ 30 s). The token is not a cryptographic binding; see packages/domain/src/action.ts;
  *   2. takes a fresh read-only snapshot and recomputes the semantic revision;
  *   3. resolves the control by its captured controlId and re-checks its identity (structural path
  *      digest + label digest remembered at capture time; refuses if >1 checkbox shares the label
- *      or path), optional evidence, mandatory wording/required, disabled, form owner and
- *      interactive ancestors, and its current value (action-guard.ts decides);
+ *      or path), disabled, form owner and interactive ancestors, its current value and — for an
+ *      untick — `required`/aria-required/aria-invalid, CSS-generated ::before/::after text and the
+ *      shared wording rules (@sd/domain classifyOptional: "optional" must be in the label or its
+ *      aria-describedby description, any negation or mandatory wording refuses). A retick (Undo)
+ *      of a box this document's Square Deal unticked skips only the wording checks.
+ *      action-guard.ts decides;
  *   4. performs exactly one write: the `checked` property through the prototype setter, then
  *      `input` + `change` events (bubbling, untrusted). It never calls click(), submit(),
  *      requestSubmit(), focus() or any navigation API, and never touches any other element;
@@ -20,15 +25,13 @@
  * No network, no postMessage, no page-world code: same bans as the rest of src/content.
  */
 import {
-  DisarmRequestSchema, DisarmResultSchema, TARGET_FOR, type CaptureResult, type ControlObs, type DisarmRefusal,
+  DisarmRequestSchema, DisarmResultSchema, TARGET_FOR, classifyOptional, type CaptureResult, type ControlObs, type DisarmRefusal,
   type DisarmRequest, type DisarmResult,
 } from '@sd/domain';
 import { isExcludedDemoNode, snapshot, type Snapshot, type SnapshotOptions } from './collect.js';
 import { sha256Hex } from './digest.js';
-import { closest, docElement, docURL, inputChecked, inputDisabled, parentElement, tagName } from './dom.js';
-import {
-  MANDATORY_RE, NOT_OPTIONAL_RE, OPTIONAL_RE, TokenLedger, evaluateDisarm, type RememberedIdentity, type TargetFacts,
-} from './action-guard.js';
+import { attr, byId, closest, docElement, docURL, inputChecked, inputDisabled, inputLabels, parentElement, qsaEl, tagName } from './dom.js';
+import { TokenLedger, evaluateDisarm, type RememberedIdentity, type TargetFacts } from './action-guard.js';
 
 function protoGetter<R>(proto: object, name: string): (obj: object) => R {
   for (let p: object | null = proto; p; p = Object.getPrototypeOf(p) as object | null) {
@@ -42,6 +45,9 @@ const checkedSetter = checkedDescriptor?.set;
 const inputRequired = protoGetter<boolean>(HTMLInputElement.prototype, 'required');
 const inputForm = protoGetter<HTMLFormElement | null>(HTMLInputElement.prototype, 'form');
 const prevElementSibling = protoGetter<Element | null>(Element.prototype, 'previousElementSibling');
+const nodeText = protoGetter<string | null>(Node.prototype, 'textContent');
+const gcs = globalThis.getComputedStyle.bind(globalThis);
+const pseudoStyle = (el: Element, pseudo: '::before' | '::after'): CSSStyleDeclaration => gcs(el, pseudo);
 const eventDispatch = EventTarget.prototype.dispatchEvent;
 const EventCtor = Event;
 const MutationObserverCtor = MutationObserver;
@@ -53,6 +59,29 @@ const SETTLE_MAX_MS = 2_000;
 const MAX_REMEMBERED_REVISIONS = 8;
 /** An ancestor (or the control itself) that makes a synthetic change unsafe to reason about. */
 const INTERACTIVE_ANCESTOR = 'a[href], area[href], button, summary, [role="button" i], [role="link" i], [role="menuitem" i], [contenteditable]';
+
+const norm = (x: string): string => x.normalize('NFC').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim();
+
+/**
+ * CSS-generated text (::before/::after) on the given elements. Quoted strings are decoded;
+ * anything else that is not none/normal (counter(), attr(), url(), …) cannot be vouched for.
+ */
+function generatedText(els: readonly Element[]): { texts: string[]; unreadable: boolean } {
+  const texts: string[] = [];
+  let unreadable = false;
+  for (const el of els) {
+    for (const pseudo of ['::before', '::after'] as const) {
+      let c: string;
+      try { c = pseudoStyle(el, pseudo).content; } catch { unreadable = true; continue; }
+      if (c === '' || c === 'none' || c === 'normal') continue;
+      const m = /^"((?:[^"\\]|\\.)*)"$/.exec(c);
+      if (!m) { unreadable = true; continue; }
+      const t = norm((m[1] ?? '').replace(/\\(.)/g, '$1'));
+      if (t) texts.push(t);
+    }
+  }
+  return { texts, unreadable };
+}
 
 /** Structural path from <html> to `el`: tag + element-sibling index at every level, digested. */
 function pathDigest(el: Element): string {
@@ -119,17 +148,36 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
       if (x.labelText === me.labelText) sameLabelCount += 1;
       if (pathDigest(x.el) === myPath) samePathCount += 1;
     }
-    const attributed = snap.snippets.filter((s) => s.visibility === 'visible' && (s.controlId === controlId || s.evidenceId === me.obs.labelEvidenceId));
     const labelVisible = snap.snippets.some((s) => s.evidenceId === me.obs.labelEvidenceId && s.visibility === 'visible');
-    const optionalEvidence = labelVisible && attributed.some((s) => OPTIONAL_RE.test(s.text) && !NOT_OPTIONAL_RE.test(s.text));
+    const mine = snap.snippets.filter((s) => s.visibility === 'visible' && s.controlId === controlId && s.evidenceId !== me.obs.labelEvidenceId);
+    // The control's own description: aria-describedby targets whose text is a visible snippet attributed to it.
+    const descEls: Element[] = [];
+    const description: string[] = [];
+    for (const id of (attr(el, 'aria-describedby') ?? '').split(/\s+/).filter(Boolean)) {
+      const d = byId(doc, id);
+      if (!d) continue;
+      descEls.push(d, ...qsaEl(d, '*'));
+      const text = norm(nodeText(d) ?? '');
+      if (text && mine.some((s) => s.text === text)) description.push(text);
+    }
+    const attributed = mine.map((s) => s.text).filter((t) => !description.includes(t));
+    // Generated content on the label(s) and their descendants, the control, its container and description.
+    const labelEls: Element[] = isInput ? Array.from(inputLabels(el) ?? []).flatMap((l) => [l, ...qsaEl(l, '*')]) : [];
+    const container = parentElement(el);
+    const gen = generatedText([el, ...labelEls, ...(container ? [container] : []), ...descEls]);
+    const ariaRequired = (attr(el, 'aria-required') ?? '').trim().toLowerCase() === 'true';
+    const ariaInvalid = attr(el, 'aria-invalid');
+    const wording = labelVisible
+      ? classifyOptional({ label: me.labelText, description, attributed, generated: gen.texts })
+      : 'unknown';
     return {
       kind: me.obs.kind, pathDigest: myPath, labelDigest: sha256Hex(me.labelText), sameLabelCount, samePathCount,
       checked: isInput ? inputChecked(el) : false,
       disabled: isInput ? inputDisabled(el) : true,
-      required: isInput ? inputRequired(el) : true,
+      required: !isInput || inputRequired(el) || ariaRequired || (ariaInvalid !== null && ariaInvalid.trim().toLowerCase() !== 'false'),
       unsupportedContext: !isInput || inputForm(el) !== null || closest(el, INTERACTIVE_ANCESTOR) !== null,
-      optionalEvidence,
-      mandatoryWording: attributed.some((s) => MANDATORY_RE.test(s.text)) || MANDATORY_RE.test(me.labelText),
+      wording,
+      generatedContent: gen.unreadable ? 'unreadable' : gen.texts.length ? 'present' : 'none',
     };
   };
 
@@ -152,13 +200,12 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
   async function perform(req: DisarmRequest): Promise<DisarmResult> {
     const tokenProblem = ledger.consume(req.token, req.expiresAt, now());
     if (tokenProblem) return refuse(req, tokenProblem);
-    let pageOrigin = '';
-    try { pageOrigin = new URL(docURL(doc)).origin; } catch { /* opaque → refused below */ }
+    const pageUrl = docURL(doc);
     const before = snapshot(doc, opts);
     const target = factsFor(before, req.controlId);
     const el = before.controlElements.get(req.controlId) ?? null;
     const refusal = evaluateDisarm(req, {
-      pageOrigin, demoOrigins: opts.demoStoreOrigins, currentRevision: before.revision,
+      pageUrl, demoOrigins: opts.demoStoreOrigins, currentRevision: before.revision,
       remembered: remembered.get(req.revision)?.get(req.controlId) ?? null,
       target, untickedByUs: el !== null && untickedByUs.has(el),
     });

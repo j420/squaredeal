@@ -1,15 +1,24 @@
 /**
  * F32 "Untick add-on (preview)" card. Two-step: preview sheet → explicit confirm → one
- * token-gated change on the demo store → observed result verified to the cent. Undo is a separate
- * confirmed, token-gated action. On any non-demo origin this card shows guidance text only.
+ * token-gated change on the demo store → observed result verified to the cent and against every
+ * other page text. Undo is a separate confirmed, token-gated action, offered whenever Square Deal's
+ * change took effect. On any non-demo page this card shows guidance text only.
+ *
+ * Outcome honesty:
+ *  - "Not changed." only for typed content-script refusals and refusals before anything was sent;
+ *  - a request that was sent without a valid reply → "outcome unknown" (the page may have changed);
+ *  - a performed change that does not match the model → copy chosen by the mismatch reason.
  *
  * Nothing here sends data anywhere: the only output is the injected `DisarmApi` (panel → content
  * messaging over chrome.tabs.sendMessage, bound in main.tsx).
  */
 import { useEffect, useState, type ReactNode } from 'react';
-import type { CaptureResult, DisarmOp, DisarmRefusal, Money } from '@sd/domain';
+import type { CaptureResult, DisarmOp, Money } from '@sd/domain';
 import type { ActionOrchestrator } from '../capture/action-orchestrator.js';
-import { REFUSAL_COPY, fmt, modeled, planDisarm, verifyObserved, type DisarmCandidate } from './disarm.js';
+import {
+  OUTCOME_UNKNOWN_COPY, REFUSAL_COPY, fmt, mismatchCopy, modeled, planDisarm, verifyObserved,
+  type DisarmCandidate, type MismatchWhy,
+} from './disarm.js';
 
 export type DisarmApi = {
   /** Build-time demo-store origins (same list as the content script's). */
@@ -20,13 +29,16 @@ export type DisarmApi = {
 };
 
 type Prepared = { tabId: number; documentId: string | null };
+/** A candidate plus the capture it was computed from (the "before" for verification). */
+type Step = { cand: DisarmCandidate; base: CaptureResult };
 type View =
   | { kind: 'idle' }
-  | { kind: 'preview'; op: DisarmOp; cand: DisarmCandidate; prepared: Prepared }
-  | { kind: 'working'; op: DisarmOp; cand: DisarmCandidate }
-  | { kind: 'verified'; op: DisarmOp; cand: DisarmCandidate; observed: Money }
-  | { kind: 'failed'; op: DisarmOp; cand: DisarmCandidate; observed: Money | null }
-  | { kind: 'refused'; op: DisarmOp; reason: keyof typeof REFUSAL_COPY; cand: DisarmCandidate | null };
+  | { kind: 'preview'; op: DisarmOp; step: Step; prepared: Prepared }
+  | { kind: 'working'; op: DisarmOp }
+  | { kind: 'verified'; op: DisarmOp; label: string; observed: Money; undo: Step | null }
+  | { kind: 'failed'; op: DisarmOp; why: MismatchWhy; modeledTo: Money; observed: Money | null; undo: Step | null; unexpected: string[] }
+  | { kind: 'unknown'; op: DisarmOp }
+  | { kind: 'refused'; op: DisarmOp; reason: keyof typeof REFUSAL_COPY };
 
 export const NO_CHANGE_COPY = 'Page didn’t change as expected; nothing else touched.';
 
@@ -38,34 +50,46 @@ export function DisarmCard({ capture, currentRevision, api }: { capture: Capture
 
   if (plan.kind === 'none' && view.kind === 'idle') return null;
 
-  const openPreview = (op: DisarmOp, cand: DisarmCandidate): void => {
+  const openPreview = (op: DisarmOp, step: Step): void => {
     const tabId = api.capturedTab();
-    if (tabId === null) { setView({ kind: 'refused', op, reason: 'no_response', cand }); return; }
+    if (tabId === null) { setView({ kind: 'refused', op, reason: 'no_tab' }); return; }
     void api.orchestrator.prepare(tabId).then(
-      (prepared) => setView({ kind: 'preview', op, cand, prepared }),
-      () => setView({ kind: 'refused', op, reason: 'no_response', cand }),
+      (prepared) => setView({ kind: 'preview', op, step, prepared }),
+      () => setView({ kind: 'refused', op, reason: 'no_tab' }), // nothing was sent
     );
   };
 
   const confirm = (v: Extract<View, { kind: 'preview' }>): void => {
+    const { cand, base } = v.step;
     // Panel-side staleness check (the content script re-checks independently).
-    if (v.op === 'untick' && currentRevision !== null && currentRevision !== v.cand.revision) {
-      setView({ kind: 'refused', op: v.op, reason: 'stale_panel', cand: v.cand }); return;
+    if (v.op === 'untick' && currentRevision !== null && currentRevision !== cand.revision) {
+      setView({ kind: 'refused', op: v.op, reason: 'stale_panel' }); return;
     }
-    const minted = api.orchestrator.mint({ ...v.prepared, revision: v.cand.revision, controlId: v.cand.controlId, op: v.op });
-    setView({ kind: 'working', op: v.op, cand: v.cand });
+    const minted = api.orchestrator.mint({ ...v.prepared, revision: cand.revision, controlId: cand.controlId, op: v.op });
+    setView({ kind: 'working', op: v.op });
     void api.orchestrator.execute(minted.token).then((out) => {
-      if (out.kind === 'local_refusal') { setView({ kind: 'refused', op: v.op, reason: out.reason, cand: v.cand }); return; }
+      if (out.kind === 'local_refusal') { setView({ kind: 'refused', op: v.op, reason: out.reason }); return; }
+      if (out.kind === 'unknown') { setView({ kind: 'unknown', op: v.op }); return; }
       const r = out.result;
-      if (r.status === 'refused') { setView({ kind: 'refused', op: v.op, reason: r.reason satisfies DisarmRefusal, cand: v.cand }); return; }
-      const check = verifyObserved(v.cand, v.op, r);
+      if (r.status === 'refused') { setView({ kind: 'refused', op: v.op, reason: r.reason }); return; }
+      const check = verifyObserved(cand, v.op, r, base);
+      // Undo binds to what the page shows NOW; offered whenever our change took effect.
+      const undoFrom = (afterControlId: string | null, after: CaptureResult, observed: Money | null): Step | null =>
+        v.op === 'untick' && afterControlId
+          ? { cand: { ...cand, controlId: afterControlId, revision: after.revision, totalAfter: observed ?? cand.totalAfter }, base: after }
+          : null;
       if (check.kind === 'verified') {
-        // The next action (Undo) binds to what the page shows NOW.
-        const cand: DisarmCandidate = { ...v.cand, controlId: check.afterControlId, revision: check.after.revision };
-        setView({ kind: 'verified', op: v.op, cand, observed: check.observedTotal });
-      } else setView({ kind: 'failed', op: v.op, cand: v.cand, observed: check.observedTotal });
-    }, () => setView({ kind: 'refused', op: v.op, reason: 'no_response', cand: v.cand }));
+        setView({ kind: 'verified', op: v.op, label: cand.label, observed: check.observedTotal, undo: undoFrom(check.afterControlId, check.after, check.observedTotal) });
+      } else {
+        setView({ kind: 'failed', op: v.op, why: check.why, modeledTo: modeled(cand, v.op).to, observed: check.observedTotal, unexpected: check.unexpected,
+          undo: check.changed ? undoFrom(check.afterControlId, check.after, check.observedTotal) : null });
+      }
+    }, () => setView({ kind: 'unknown', op: v.op }));
   };
+
+  const undoButton = (undo: Step | null): ReactNode => undo
+    ? <button type="button" className="sd-button sd-button--secondary" onClick={() => openPreview('retick', undo)}>Undo (tick it again)</button>
+    : null;
 
   return (
     <section className="sd-card sd-panel__disarm" aria-labelledby="sd-disarm-h">
@@ -83,22 +107,34 @@ export function DisarmCard({ capture, currentRevision, api }: { capture: Capture
         <>
           <p>Optional add-on ticked: “{plan.candidate.label}”.</p>
           <p className="sd-muted">Demo store only. Square Deal shows you exactly what it will change first.</p>
-          <button type="button" className="sd-button" onClick={() => openPreview('untick', plan.candidate)}>Preview untick</button>
+          <button type="button" className="sd-button" onClick={() => openPreview('untick', { cand: plan.candidate, base: capture })}>Preview untick</button>
         </>
       ) : null}
       {view.kind === 'preview' ? <PreviewSheet v={view} onConfirm={() => confirm(view)} onCancel={() => setView({ kind: 'idle' })} /> : null}
       {view.kind === 'working' ? <p role="status">Changing one box on the page…</p> : null}
       {view.kind === 'verified' ? (
         <div role="status" className="sd-disarm__result">
-          <p><strong>Verified on the page:</strong> “{view.cand.label}” is now {view.op === 'untick' ? 'unticked' : 'ticked'} and the page total shows {fmt(view.observed)}, as modeled.</p>
+          <p><strong>Verified on the page:</strong> “{view.label}” is now {view.op === 'untick' ? 'unticked' : 'ticked'} and the page total shows {fmt(view.observed)}, as modeled.</p>
           <p className="sd-muted">Square Deal changed only this box. It did not press Buy or submit anything. This is what the page shows, not a confirmation from the merchant.</p>
-          {view.op === 'untick' ? <button type="button" className="sd-button sd-button--secondary" onClick={() => openPreview('retick', view.cand)}>Undo (tick it again)</button> : null}
+          {undoButton(view.undo)}
         </div>
       ) : null}
       {view.kind === 'failed' ? (
         <div role="alert" className="sd-disarm__result">
-          <p><strong>{NO_CHANGE_COPY}</strong></p>
-          <p className="sd-muted">Modeled total {fmt(modeled(view.cand, view.op).to)}; the page shows {view.observed ? fmt(view.observed) : 'no readable total'}. Look at the page before you continue.</p>
+          <p><strong>{mismatchCopy(view.why)}</strong></p>
+          <p className="sd-muted">Modeled total {fmt(view.modeledTo)}; the page shows {view.observed ? fmt(view.observed) : 'no readable total'}. Look at the page before you continue.</p>
+          {view.unexpected.length ? (
+            <ul className="sd-disarm__changed" aria-label="Other text that changed on the page">
+              {view.unexpected.map((t, i) => <li key={`${i}:${t}`}>{t}</li>)}
+            </ul>
+          ) : null}
+          {undoButton(view.undo)}
+        </div>
+      ) : null}
+      {view.kind === 'unknown' ? (
+        <div role="alert" className="sd-disarm__result">
+          <p><strong>Result unknown.</strong> {OUTCOME_UNKNOWN_COPY}</p>
+          <button type="button" className="sd-button sd-button--secondary" onClick={() => setView({ kind: 'idle' })}>Close</button>
         </div>
       ) : null}
       {view.kind === 'refused' ? (
@@ -112,10 +148,11 @@ export function DisarmCard({ capture, currentRevision, api }: { capture: Capture
 }
 
 function PreviewSheet({ v, onConfirm, onCancel }: { v: Extract<View, { kind: 'preview' }>; onConfirm: () => void; onCancel: () => void }): ReactNode {
-  const m = modeled(v.cand, v.op);
+  const { cand } = v.step;
+  const m = modeled(cand, v.op);
   return (
     <div className="sd-disarm__sheet" role="group" aria-label="Preview of the change">
-      <p>{v.op === 'untick' ? 'We’ll untick' : 'We’ll tick again'}: {v.cand.label} ({fmt(v.cand.amount)}). Your total should go from {fmt(m.from)} to {fmt(m.to)} (modeled). We won’t press Buy.</p>
+      <p>{v.op === 'untick' ? 'We’ll untick' : 'We’ll tick again'}: {cand.label} ({fmt(cand.amount)}). Your total should go from {fmt(m.from)} to {fmt(m.to)} (modeled). We won’t press Buy.</p>
       <p className="sd-muted">Nothing changes until you confirm. The approval is single-use and lasts 30 seconds.</p>
       <div className="sd-disarm__actions">
         <button type="button" className="sd-button" onClick={onConfirm}>{v.op === 'untick' ? 'Confirm: untick it' : 'Confirm: tick it again'}</button>

@@ -30,18 +30,27 @@ test.afterAll(async () => { await teardown(e); });
 
 // ------------------------------------------------------------------------------------ helpers
 
-type Guards = { submits: number; beforeunloads: number; clicks: number; inputs: number; changes: number; pageshows: number };
-/** Main-world counters on the store page: forms submitted, unload hooks, clicks, input/change events. */
+type Guards = { submits: number; beforeunloads: number; clicks: number; inputs: number; changes: number; pageshows: number;
+  inputsAnywhere: number; changesAnywhere: number; focus: number; keys: number; pointer: number };
+/**
+ * Main-world capture-phase counters on the store page: forms submitted, unload hooks, clicks,
+ * focus, keyboard and pointer/mouse events, and input/change events on the add-on vs anywhere.
+ */
 async function installGuards(page: Page): Promise<void> {
   await page.evaluate(() => {
-    const g = { submits: 0, beforeunloads: 0, clicks: 0, inputs: 0, changes: 0, pageshows: 0 };
+    const g = { submits: 0, beforeunloads: 0, clicks: 0, inputs: 0, changes: 0, pageshows: 0, inputsAnywhere: 0, changesAnywhere: 0, focus: 0, keys: 0, pointer: 0 };
     (window as unknown as { __sdGuards: typeof g }).__sdGuards = g;
-    document.addEventListener('submit', () => { g.submits += 1; }, true);
+    const on = (t: string, f: (ev: Event) => void): void => { window.addEventListener(t, f, true); };
+    on('submit', () => { g.submits += 1; });
     window.addEventListener('beforeunload', () => { g.beforeunloads += 1; });
     window.addEventListener('pageshow', () => { g.pageshows += 1; });
-    document.addEventListener('click', () => { g.clicks += 1; }, true);
-    document.addEventListener('input', (ev) => { if ((ev.target as Element).id === 'addon') g.inputs += 1; }, true);
-    document.addEventListener('change', (ev) => { if ((ev.target as Element).id === 'addon') g.changes += 1; }, true);
+    for (const t of ['click', 'auxclick', 'dblclick', 'contextmenu']) on(t, () => { g.clicks += 1; });
+    // Element focus only (window focus/blur from switching to the panel tab is not page-acting).
+    for (const t of ['focus', 'focusin', 'blur', 'focusout']) on(t, (ev) => { if (ev.target instanceof Element) g.focus += 1; });
+    for (const t of ['keydown', 'keyup', 'keypress']) on(t, () => { g.keys += 1; });
+    for (const t of ['pointerdown', 'pointerup', 'pointerover', 'pointerenter', 'mousedown', 'mouseup', 'touchstart', 'touchend']) on(t, () => { g.pointer += 1; });
+    on('input', (ev) => { g.inputsAnywhere += 1; if ((ev.target as Element).id === 'addon') g.inputs += 1; });
+    on('change', (ev) => { g.changesAnywhere += 1; if ((ev.target as Element).id === 'addon') g.changes += 1; });
   });
 }
 const guards = (page: Page): Promise<Guards> => page.evaluate(() => (window as unknown as { __sdGuards: Guards }).__sdGuards);
@@ -131,7 +140,8 @@ test('preview → confirm: the add-on is unticked, the page total drops by exact
   expect(before - after).toBe(499n); // exactly the add-on amount
   await expect(page.locator('.summary')).not.toContainText('Priority Support');
   const g1 = await guards(page);
-  expect(g1).toMatchObject({ submits: 0, beforeunloads: 0, clicks: 0, inputs: 1, changes: 1 });
+  // Exactly one input + one change, both on the add-on; no focus, click, submit, key or pointer event at all.
+  expect(g1).toMatchObject({ submits: 0, beforeunloads: 0, clicks: 0, inputs: 1, changes: 1, inputsAnywhere: 1, changesAnywhere: 1, focus: 0, keys: 0, pointer: 0 });
   const shots = process.env.SD_PANEL_SHOTS;
   if (shots) await panel.screenshot({ path: `${shots}/disarm-verified.png`, fullPage: true });
 
@@ -143,7 +153,7 @@ test('preview → confirm: the add-on is unticked, the page total drops by exact
   await expect(page.locator('#addon')).toBeChecked();
   expect(await pageTotal(page)).toBe(499n);
   const g2 = await guards(page);
-  expect(g2).toMatchObject({ submits: 0, beforeunloads: 0, clicks: 0, inputs: 2, changes: 2, pageshows: 0 });
+  expect(g2).toMatchObject({ submits: 0, beforeunloads: 0, clicks: 0, inputs: 2, changes: 2, inputsAnywhere: 2, changesAnywhere: 2, focus: 0, keys: 0, pointer: 0, pageshows: 0 });
 
   // No navigation of the store tab, no order attempted.
   expect(page.url()).toBe(urlBefore);
@@ -262,7 +272,13 @@ test('two concurrent requests are serialized: the first acts, the second sees a 
   await panel.close();
 });
 
-test('page does not follow the change (its own handler swallows it, or re-ticks the box) → "Page didn’t change as expected; nothing else touched."', async () => {
+test('page does not follow the change: copy follows the reason, Undo only when Square Deal\'s change took effect', async () => {
+  const expected = {
+    // The box IS unticked (our change took effect) but the store never updated its total.
+    swallow: { copy: 'The page total isn’t what Square Deal modeled.', undo: 1 },
+    // The page put the box back: our change did not stick.
+    retick: { copy: 'Page didn’t change as expected; nothing else touched.', undo: 0 },
+  } as const;
   for (const hostile of ['swallow', 'retick'] as const) {
     const { page } = await openFixture(e, SCENARIO);
     // Main-world page behaviour (the merchant's own script), installed after load.
@@ -279,10 +295,11 @@ test('page does not follow the change (its own handler swallows it, or re-ticks 
     const card = panel.getByRole('region', { name: 'Untick add-on (preview)' });
     await card.getByRole('button', { name: 'Preview untick' }).click();
     await card.getByRole('button', { name: 'Confirm: untick it' }).click();
-    await expect(card.getByText('Page didn’t change as expected; nothing else touched.')).toBeVisible({ timeout: 10_000 });
+    await expect(card.getByText(expected[hostile].copy, { exact: false })).toBeVisible({ timeout: 10_000 });
     await expect(card.getByText('Modeled total $0.00; the page shows $4.99.', { exact: false })).toBeVisible();
     await expect(card.getByText('Verified on the page:', { exact: false })).toHaveCount(0);
-    await expect(card.getByRole('button', { name: 'Undo (tick it again)' })).toHaveCount(0);
+    await expect(card.getByRole('button', { name: 'Undo (tick it again)' })).toHaveCount(expected[hostile].undo);
+    if (hostile === 'swallow') await expect(card.getByText('nothing else touched', { exact: false })).toHaveCount(0);
     await expect(page.getByTestId('total')).toHaveText('Due today $4.99');
     expect(errors, hostile).toEqual([]);
     await panel.close();

@@ -1,7 +1,7 @@
 /** F32 panel model: candidate selection from capture evidence and exact-cents verification. Synthetic, fictional data. */
 import { describe, expect, it } from 'vitest';
 import { CaptureResultSchema, type CaptureResult, type ControlObs, type DisarmResult } from '@sd/domain';
-import { dueTodayTotal, modeled, planDisarm, singleAmount, verifyObserved, type DisarmCandidate } from '../src/panel/disarm.js';
+import { dueTodayTotal, mismatchCopy, modeled, planDisarm, singleAmount, unexpectedTextChanges, verifyObserved, type DisarmCandidate } from '../src/panel/disarm.js';
 
 const DEMO = 'http://shop.sd-fixture.test';
 const REV1 = `sha256:${'1'.repeat(64)}`, REV2 = `sha256:${'2'.repeat(64)}`;
@@ -54,6 +54,9 @@ describe('planDisarm', () => {
   it('a non-demo origin gets guidance only, never a candidate', () => {
     expect(planDisarm(store({}, STORE, 'https://merchant.example/checkout'), [DEMO])).toEqual({ kind: 'guidance', labels: ['Add Priority Support — $4.99/month'] });
     expect(planDisarm(store(), [])).toMatchObject({ kind: 'guidance' }); // a build with no demo store
+    // The demo origin also hosts the studio and the preview: only /store/ may be acted on.
+    expect(planDisarm(store({}, STORE, `${DEMO}/preview/`), [DEMO])).toMatchObject({ kind: 'guidance' });
+    expect(planDisarm(store({}, STORE, `${DEMO}/studio/`), [DEMO])).toMatchObject({ kind: 'guidance' });
   });
   it.each<[string, CaptureResult]>([
     ['unchecked', store({ state: 'unchecked' })],
@@ -61,6 +64,10 @@ describe('planDisarm', () => {
     ['radio', store({ kind: 'radio', group: 'plan' })],
     ['no optional evidence', store({}, STORE.filter((s) => s.id !== 'hint'))],
     ['"not optional"', store({}, STORE.map((s) => s.id === 'hint' ? { ...s, text: 'Not optional for annual plans.' } : s))],
+    ['"not really optional"', store({}, STORE.map((s) => s.id === 'hint' ? { ...s, text: 'This plan is not really optional for this gadget.' } : s))],
+    ['"isn’t optional"', store({}, STORE.map((s) => s.id === 'hint' ? { ...s, text: 'Optional? No — it isn’t optional for financed orders.' } : s))],
+    ['split: label optional, other attributed text negates', store({}, [...STORE.map((s) => s.id === 'label' ? { ...s, text: 'Add Priority Support (optional) — $4.99/month' } : s), { id: 'neg', text: 'Not optional for financed orders.', ctl: 'ctl_addon' }])],
+    ['asterisk in label', store({}, STORE.map((s) => s.id === 'label' ? { ...s, text: 'Add Priority Support — $4.99/month *' } : s))],
     ['optional only in hidden text', store({}, STORE.map((s) => s.id === 'hint' ? { ...s, vis: 'suspicious' as const } : s))],
     ['optional text not attributed to the control', store({}, STORE.map((s) => s.id === 'hint' ? { id: s.id, text: s.text } : s))],
     ['mandatory wording', store({}, [...STORE, { id: 'req', text: 'Required for this plan.', ctl: 'ctl_addon' }])],
@@ -89,7 +96,7 @@ describe('verifyObserved (exact cents)', () => {
     observedState: 'unchecked', afterControlId: 'ctl_addon', otherControlsChanged: false, after, ...over,
   });
   it('verified when the page shows exactly the modeled total and the box changed', () => {
-    expect(verifyObserved(cand, 'untick', res(afterPage('$0.00')))).toMatchObject({ kind: 'verified', observedTotal: { minor: '0' }, afterControlId: 'ctl_addon' });
+    expect(verifyObserved(cand, 'untick', res(afterPage('$0.00')), store())).toMatchObject({ kind: 'verified', observedTotal: { minor: '0' }, afterControlId: 'ctl_addon' });
     expect(modeled(cand, 'retick')).toEqual({ from: { currency: 'USD', minor: '0' }, to: { currency: 'USD', minor: '499' } });
   });
   it.each<[string, Extract<DisarmResult, { status: 'performed' }>, string]>([
@@ -98,8 +105,33 @@ describe('verifyObserved (exact cents)', () => {
     ['box re-ticked by the page', res(afterPage('$0.00', 'checked'), { observedState: 'checked' }), 'value_unchanged'],
     ['other controls changed too', res(afterPage('$0.00'), { otherControlsChanged: true }), 'other_controls_changed'],
     ['control vanished', res(afterPage('$0.00'), { afterControlId: null }), 'control_lost'],
-    ['total unreadable', res(cap({ rev: REV2, snippets: [STORE[0]!], controls: [{ state: 'unchecked' }] })), 'total_unreadable'],
+    ['total unreadable', res(cap({ rev: REV2, snippets: [STORE[0]!, STORE[1]!], controls: [{ state: 'unchecked' }] })), 'total_unreadable'],
+    ['page also says "Order placed"', res(cap({ rev: REV2, snippets: [...afterPage('$0.00').snippets.map((x) => ({ id: x.evidenceId.slice(3), text: x.text, ...(x.controlId ? { ctl: x.controlId } : {}) })), { id: 'ord', text: 'Order placed: #F-0001 (fictional)' }], controls: [{ state: 'unchecked' }] })), 'page_changed_more'],
+    ['hint turned into "required" after the untick', res(cap({ rev: REV2, snippets: [STORE[0]!, { id: 'hint', text: 'Priority Support is required for financed orders.', ctl: 'ctl_addon' }, { id: 'due', text: 'Due today' }, { id: 'amt', text: '$0.00' }], controls: [{ state: 'unchecked' }] })), 'page_changed_more'],
   ])('mismatch: %s', (_n, r, why) => {
-    expect(verifyObserved(cand, 'untick', r)).toMatchObject({ kind: 'mismatch', why });
+    expect(verifyObserved(cand, 'untick', r, store())).toMatchObject({ kind: 'mismatch', why });
+  });
+  it('a mismatch records whether Square Deal\'s change took effect (Undo is offered then)', () => {
+    expect(verifyObserved(cand, 'untick', res(afterPage('$0.00'), { otherControlsChanged: true }), store())).toMatchObject({ changed: true });
+    expect(verifyObserved(cand, 'untick', res(afterPage('$0.00', 'checked'), { observedState: 'checked' }), store())).toMatchObject({ changed: false });
+  });
+  it('the add-on\'s own summary lines may disappear on untick (and only on untick)', () => {
+    expect(unexpectedTextChanges(cand, 'untick', store(), afterPage('$0.00'))).toEqual([]);
+    // The same line APPEARING on an untick is wrong-way.
+    expect(unexpectedTextChanges(cand, 'untick', afterPage('$0.00'), store())).toEqual(['$4.99 today']);
+    expect(unexpectedTextChanges(cand, 'retick', afterPage('$0.00'), store())).toEqual([]);
+    // Grouped summary line ("name: amount today") is the add-on's own line; another name or amount is not.
+    const withLine = (t: string) => cap({ snippets: [...STORE.filter((s) => s.id !== 'line'), { id: 'line', text: t }], controls: [{}] });
+    expect(unexpectedTextChanges(cand, 'untick', withLine('Priority Support: $4.99 today'), afterPage('$0.00'))).toEqual([]);
+    expect(unexpectedTextChanges(cand, 'untick', withLine('Gift wrap: $4.99 today'), afterPage('$0.00'))).toEqual(['Gift wrap: $4.99 today']);
+    expect(unexpectedTextChanges(cand, 'untick', withLine('Priority Support: $5.99 today'), afterPage('$0.00'))).toEqual(['Priority Support: $5.99 today']);
+  });
+  it('failure copy follows the reason: "nothing else touched" only when the box itself did not change', () => {
+    expect(mismatchCopy('value_unchanged')).toBe('Page didn’t change as expected; nothing else touched.');
+    for (const w of ['other_controls_changed', 'page_changed_more', 'total_differs', 'total_unreadable', 'control_lost'] as const) {
+      expect(mismatchCopy(w)).not.toContain('nothing else touched');
+    }
+    expect(mismatchCopy('other_controls_changed')).toContain('The page changed more than expected');
+    expect(mismatchCopy('page_changed_more')).toContain('The page changed more than expected');
   });
 });
