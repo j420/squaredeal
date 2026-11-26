@@ -1,0 +1,216 @@
+/**
+ * Square Deal side panel (lane A): renders the @sd/ui DecisionFlow from PanelController state.
+ *
+ * All data shown comes from the controller (capture → validated extraction → pure engine) or from
+ * the guarded local adapter's content-free event log. Nothing here sends data anywhere: the only
+ * outputs are controller calls, the local (in-memory) record store and chrome.tabs.query for the
+ * full-tab fallback's tab picker (titles and origins only).
+ */
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import type { Instant, Intent, LocalCapability } from '@sd/domain';
+import { DecisionFlow, clarificationView, localLaneView, type CaptureStatus, type LocalLaneInput, type PrivacyEvent } from '@sd/ui';
+import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
+import type { PanelController, PanelState } from './controller.js';
+
+export type LocalAi = {
+  readonly capability: LocalCapability;
+  refreshCapability(): Promise<LocalCapability>;
+  /** Must be called from a user gesture. */
+  arm(onProgress: (fraction: number) => void): Promise<LocalCapability>;
+};
+
+/** Content-free privacy log (GuardedLocalModel onEvent). */
+export class PrivacyLog {
+  #events: PrivacyEvent[] = [];
+  #listeners = new Set<() => void>();
+  readonly push = (e: PrivacyEvent): void => { this.#events = [...this.#events, e]; for (const l of this.#listeners) l(); };
+  readonly snapshot = (): readonly PrivacyEvent[] => this.#events;
+  readonly subscribe = (fn: () => void): (() => void) => { this.#listeners.add(fn); return () => { this.#listeners.delete(fn); }; };
+}
+
+export type TabChoice = { id: number; title: string; origin: string | null };
+
+/**
+ * Which tab a check reads. In the side panel it is the active tab of the panel's window, looked up
+ * inside the click. Opened as a full tab (ADR-004 fallback) the active tab is the panel itself, so
+ * the user picks the tab instead.
+ */
+export type TabTargetApi = {
+  readonly mode: 'side_panel' | 'full_tab';
+  listTabs(): Promise<TabChoice[]>;
+  picked: number | null;
+};
+
+export type AppProps = {
+  controller: PanelController;
+  local: LocalAi | null;
+  privacy: PrivacyLog;
+  target: TabTargetApi;
+  records: RecordStore;
+  clock: () => Instant;
+};
+
+const CAP_TEXT: Record<LocalCapability['state'], string> = {
+  api_missing: 'On-device AI is not available in this browser. Square Deal will use rules only.',
+  unavailable: 'This device cannot run the on-device model. Square Deal will use rules only.',
+  downloadable: 'The on-device model can be downloaded by Chrome. Until then Square Deal uses rules only.',
+  downloading: 'Chrome is downloading the on-device model. Until it is ready Square Deal uses rules only.',
+  available: 'On-device AI is ready. Page text is read on this device; results are still checked by fixed rules.',
+  error: 'On-device AI reported an error. Square Deal will use rules only.',
+};
+
+function captureStatus(s: PanelState): CaptureStatus {
+  switch (s.phase) {
+    case 'idle': return { kind: 'none' };
+    case 'capturing': case 'extracting': return { kind: 'capturing' };
+    case 'error': return { kind: 'failed', reason: s.message };
+    case 'interrupted': return { kind: 'failed', reason: 'the page changed while it was being checked. Check it again.' };
+    case 'ready': return { kind: 'captured', title: s.capture.title || 'Untitled page', capturedAt: s.capture.capturedAt };
+    case 'stale': return { kind: 'changed', title: s.capture.title || 'Untitled page', capturedAt: s.capture.capturedAt };
+  }
+}
+
+/** Provenance from the ACTUAL extraction: the device label only for an accepted on-device result. */
+export function localLane(s: PanelState): LocalLaneInput {
+  if (s.phase !== 'ready' && s.phase !== 'stale') return { kind: 'not_run' };
+  const x = s.extraction;
+  if (x.source === 'on_device' && x.modelOutcome === 'accepted' && x.local?.ok && x.local.source === 'on_device') {
+    return { kind: 'inference', outcome: { ok: true, source: 'on_device', ...(x.local.durationMs !== undefined ? { durationMs: x.local.durationMs } : {}) } };
+  }
+  return { kind: 'rules' };
+}
+
+function useController(c: PanelController): PanelState {
+  const [s, setS] = useState<PanelState>(c.state);
+  useEffect(() => c.subscribe(setS), [c]);
+  return s;
+}
+
+function LocalAiCard({ local }: { local: LocalAi | null }): ReactNode {
+  const [cap, setCap] = useState<LocalCapability>(local?.capability ?? { state: 'api_missing' });
+  const [progress, setProgress] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (local) void local.refreshCapability().then(setCap); }, [local]);
+  const canArm = local !== null && (cap.state === 'downloadable' || cap.state === 'downloading');
+  return (
+    <section className="sd-card sd-panel__settings" aria-label="On-device AI status">
+      <p>{CAP_TEXT[cap.state]}</p>
+      {progress !== null && cap.state !== 'available' ? <p className="sd-muted" role="status">Download: {Math.round(progress * 100)}%</p> : null}
+      {canArm ? (
+        <button type="button" className="sd-button" disabled={busy} onClick={() => {
+          setBusy(true);
+          void local.arm((p) => setProgress(p)).then(setCap, () => setCap({ state: 'error', message: 'arm_failed' })).finally(() => setBusy(false));
+        }}>Set up on-device AI</button>
+      ) : null}
+      {canArm ? <p className="sd-muted">Setting it up asks Chrome to download its built-in model; Chrome, not Square Deal, contacts Google for that. Square Deal&rsquo;s own pages are blocked from sending network requests.</p> : null}
+    </section>
+  );
+}
+
+function TabPicker({ target, onPick }: { target: TabTargetApi; onPick: () => void }): ReactNode {
+  const [tabs, setTabs] = useState<TabChoice[] | null>(null);
+  const [picked, setPicked] = useState<number | null>(target.picked);
+  const refresh = (): void => { void target.listTabs().then(setTabs, () => setTabs([])); };
+  useEffect(refresh, [target]);
+  return (
+    <section className="sd-card sd-panel__picker" aria-label="Choose a tab">
+      <p className="sd-muted">Square Deal is open in its own tab, so it can&rsquo;t tell which page you mean. Choose the tab to check. Only page titles and site addresses are listed.</p>
+      <div className="sd-field">
+        <label htmlFor="sd-tab-pick">Tab to check</label>
+        <select id="sd-tab-pick" value={picked === null ? '' : String(picked)} onChange={(e) => {
+          const v = e.currentTarget.value === '' ? null : Number(e.currentTarget.value);
+          target.picked = v; setPicked(v); onPick();
+        }}>
+          <option value="">Choose a tab…</option>
+          {(tabs ?? []).map((t) => <option key={t.id} value={String(t.id)}>{t.title}{t.origin ? ` — ${t.origin}` : ''}</option>)}
+        </select>
+      </div>
+      {tabs !== null && tabs.length === 0 ? <p className="sd-muted">No other tabs found in this window.</p> : null}
+      <button type="button" className="sd-button sd-button--secondary" onClick={refresh}>Refresh tab list</button>
+    </section>
+  );
+}
+
+type SaveState = { kind: 'idle' } | { kind: 'saved'; count: number } | { kind: 'failed'; reason: string };
+
+export function App({ controller, local, privacy, target, records, clock }: AppProps): ReactNode {
+  const s = useController(controller);
+  const events = useSyncExternalStore(privacy.subscribe, privacy.snapshot);
+  const [intent, setIntent] = useState<Intent | null>(null);
+  const [save, setSave] = useState<SaveState>({ kind: 'idle' });
+  const [, setPickTick] = useState(0);
+  const result = s.phase === 'ready' || s.phase === 'stale' ? s : null;
+  const registry = useMemo(() => new Map((result?.evidence ?? []).map((e) => [e.id, e])), [result?.evidence]);
+
+  useEffect(() => { setSave({ kind: 'idle' }); }, [result?.capture.revision]);
+
+  const lane = localLane(s);
+  const modelNote = result && result.extraction.modelOutcome === 'failed' && result.extraction.local && !result.extraction.local.ok
+    ? localLaneView({ kind: 'inference', outcome: { ok: false, source: result.extraction.local.source, ...(result.extraction.local.reason ? { reason: result.extraction.local.reason } : {}) } }).detail
+    : null;
+
+  const onSaveRecord = (): void => {
+    if (!result || s.phase !== 'ready' || !result.verify || !result.intent) return;
+    const decision = result.verify;
+    const confirmed = result.intent;
+    const optionId = decision.worlds[0]?.plan.optionId;
+    const label = result.offer.options.find((o) => o.id === optionId)?.label.trim() || 'Selected plan';
+    void (async () => {
+      try {
+        const receipt = createReceiptRecord({
+          receiptId: randomId('rcpt_'), createdAt: clock(), merchantLabel: result.offer.scope.merchantKey.slice(0, 120),
+          planLabel: label.slice(0, 120), offer: result.offer, intent: confirmed, decision,
+        });
+        await records.saveReceipt(receipt, result.evidence);
+        setSave({ kind: 'saved', count: (await records.listReceiptIds()).length });
+      } catch (e) {
+        setSave({ kind: 'failed', reason: e instanceof Error && e.name === 'ReceiptInputError' ? 'this result can’t back a record (for example it has no modeled charges)' : 'the record could not be saved' });
+      }
+    })();
+  };
+
+  return (
+    <div className="sd-root sd-panel">
+      <div className="sd-panel__head">
+        <span className="sd-badge">Private mode</span>
+      </div>
+      <LocalAiCard local={local} />
+      {target.mode === 'full_tab' ? <TabPicker target={target} onPick={() => setPickTick((n) => n + 1)} /> : null}
+      {modelNote ? <p className="sd-muted sd-panel__note">On-device AI: {modelNote}</p> : null}
+      <DecisionFlow
+        capture={captureStatus(s)}
+        offer={result?.offer ?? null}
+        intent={intent}
+        decision={result?.verify ?? null}
+        exitPlan={result?.plan ?? null}
+        total={result?.total ?? null}
+        registry={registry}
+        currentRevision={controller.currentRevision}
+        local={lane}
+        pack={null}
+        privacyEvents={events}
+        clock={clock}
+        cancelAt={result?.cancelAt ?? null}
+        onCancelAtChange={(at) => controller.setCancelAt(at)}
+        onCheckPage={() => { void controller.check(); }}
+        /* onShowOnPage omitted: the G2 highlight path is not implemented, so no dead "Show on page" buttons render. */
+        onAnswer={(field, value) => {
+          if (!result?.verify) return;
+          const v = clarificationView(result.verify, result.offer, result.intent ?? undefined);
+          const label = v?.answers.find((a) => JSON.stringify(a.value) === JSON.stringify(value))?.label ?? String(value);
+          void controller.answer(field, value, label);
+        }}
+        onIntentConfirmed={(i) => { setIntent(i); controller.setIntent(i); }}
+        onSaveRecord={onSaveRecord}
+      />
+      <section className="sd-card sd-panel__records" aria-label="Saved records">
+        {records.persistence === 'ephemeral' ? (
+          <p className="sd-muted">Records are kept in this panel&rsquo;s memory only and are gone when it closes. Encrypted on-device storage stays off until it has been verified on your Chrome. Nothing is written to disk.</p>
+        ) : <p className="sd-muted">Records are encrypted on this device.</p>}
+        <p className="sd-muted">A record is your observation of the page, not a confirmation from the merchant.</p>
+        {save.kind === 'saved' ? <p role="status">Record saved ({save.count} in this session).</p> : null}
+        {save.kind === 'failed' ? <p role="status">Not saved: {save.reason}.</p> : null}
+      </section>
+    </div>
+  );
+}

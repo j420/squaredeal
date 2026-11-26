@@ -257,7 +257,9 @@ export function deriveDeadline(q: string): Derived<'before_trial_end' | 'before_
  */
 export function deriveZone(q: string): Derived<string> {
   const t = lc(q);
-  if (/\bnot (?:in )?utc\b/.test(t)) return no('negated_zone_wording');
+  if (/\b(?:not|never|except|unless)\b/.test(t)) return no('negated_zone_wording');
+  // "All dates and times on this page are in UTC." (fictional store wording) — whole-page scope only.
+  if (/\ball (?:dates and times|times and dates)(?: (?:on|shown on) this page)? are (?:shown |given )?in utc\b/.test(t)) return ok('UTC');
   if (/\b(?:all )?(?:times|dates|deadlines|times and dates)(?: and dates)? (?:are |are shown |shown |are given |given )?in utc\b|\ball (?:times|dates|times and dates|deadlines) are utc\b/.test(t)) return ok('UTC');
   return no('no_zone_wording');
 }

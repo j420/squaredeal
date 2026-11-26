@@ -40,3 +40,14 @@ describe('studio logic', () => {
     expect(cmp.every((r) => r.hints.candidates.every((c) => c.witnesses.every((w) => !w.definite)))).toBe(true);
   });
 });
+
+describe('M-4 review regression: runs are bound to their document', () => {
+  it('assemblePack refuses to mix a C1 run of one document with another document', async () => {
+    const MEAL = PUBLIC_CORPUS[1]!;
+    const gen = fakeGenerator({ C1_interpretPublicPolicy: FAKE_C1 });
+    const c1 = await runC1(gen, 'gemini-3.5-flash-lite', FIT, clock);
+    expect(c1.docId).toBe(FIT.id);
+    expect(await assemblePack(MEAL, c1, null, '2026-11-26T10:00:00Z')).toEqual({ ok: false, issues: ['run_document_mismatch'] });
+    await expect(runC2(gen, 'gemini-3.5-flash-lite', MEAL, c1.validation!.accepted, clock)).rejects.toThrow(/another document/);
+  });
+});

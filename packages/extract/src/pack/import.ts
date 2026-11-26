@@ -46,9 +46,16 @@ export async function importPack(bytes: Uint8Array, bundledManifest: readonly Bu
   const s = PolicyPackSchema.safeParse(raw);
   if (!s.success) return { ok: false, reasons: s.error.issues.slice(0, 10).map((i) => `schema:${i.path.join('.')}`) };
   const pack = s.data;
-  const digest = await packDigest(pack);
-  if (digest !== pack.digest) return { ok: false, reasons: ['digest_mismatch'] };
-  const issues = await verifyPackContent(pack, opts.now);
+  let digest: string;
+  let issues: string[];
+  try {
+    digest = await packDigest(pack);
+    if (digest !== pack.digest) return { ok: false, reasons: ['digest_mismatch'] };
+    issues = await verifyPackContent(pack, opts.now);
+  } catch {
+    // e.g. lone surrogates or -0, which have no canonical form we implement: fail closed.
+    return { ok: false, reasons: ['non_canonical_value'] };
+  }
   if (issues.length > 0) return { ok: false, reasons: issues };
   const reviewed = bundledManifest.some((m) => m.digest === digest && m.packId === pack.packId && m.version === pack.version);
   return { ok: true, pack, trust: reviewed ? 'bundled-reviewed' : 'imported-candidate', digest };

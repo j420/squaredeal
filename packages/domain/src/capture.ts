@@ -19,6 +19,13 @@ export const SnippetSchema = z.strictObject({
   visibility: z.enum(['visible', 'suspicious']),
   /** Document order index, for stable display and deterministic ids. */
   order: z.number().int().min(0).max(100000),
+  /**
+   * The checkout control (radio/checkbox/select) whose option group this text belongs to, when the
+   * DOM structure evidences it (the control's label element, or the nearest ancestor that contains
+   * exactly one such control). Absent = not attributable. Lets extraction scope a price to its plan
+   * (review H5/H4). Structural evidence only; never inferred from wording.
+   */
+  controlId: z.string().regex(/^ctl_[a-z0-9_-]{1,48}$/).optional(),
 });
 export type Snippet = z.infer<typeof SnippetSchema>;
 
@@ -56,6 +63,10 @@ export const CaptureResultSchema = z.strictObject({
     crossOriginFrames: z.number().int().min(0),
     truncated: z.boolean(),
     excludedSensitiveFields: z.number().int().min(0),
+    /** Number of PII redactions applied to snippet text (lane C request R2). */
+    redactions: z.number().int().min(0).optional(),
+    /** Open shadow roots / slotted content not captured (review H2): coverage is incomplete. */
+    shadowRootsSkipped: z.number().int().min(0).optional(),
   }),
 });
 export type CaptureResult = z.infer<typeof CaptureResultSchema>;

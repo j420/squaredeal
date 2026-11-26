@@ -11,17 +11,23 @@
  *  - F02/F11: changing the confirmed intent or what-if inputs re-runs only the engine — no model.
  *  - No intent → no engine call; the engine only ever receives an explicitly confirmed Intent.
  */
-import type { CaptureResult, Evidence, InferenceOutcome, Instant, Intent, Offer, OfferProposal, ResultSource } from '@sd/domain';
+import type { CaptureResult, Evidence, InferenceFailure, InferenceOutcome, Instant, Intent, Offer, OfferProposal, ResultSource } from '@sd/domain';
 import type { EngineDecision, TrueTotal } from '@sd/engine';
 import { evaluate, fieldDescriptors, planExits, trueTotal } from '@sd/engine';
+import type { ClaimSet } from '@sd/extract';
 
+/** Mirrors @sd/extract (rulesExtract, validateProposal, mergeRulesAndModel, compileOffer, buildN1Payload). */
 export type ExtractPort = {
-  rules(capture: CaptureResult): OfferProposal;
-  validate(proposal: unknown, capture: CaptureResult): { proposal: OfferProposal; rejected: { path: string; reason: string }[] };
-  merge(rules: OfferProposal, model: OfferProposal): OfferProposal;
-  compile(proposal: OfferProposal, capture: CaptureResult, ctx: { now: Instant; merchantKey: string; zone: 'UTC' }): Promise<{ offer: Offer; evidence: Evidence[]; unsupported: string[] }>;
+  rules(capture: CaptureResult): OfferProposal | null;
+  validate(proposal: unknown, capture: CaptureResult): { proposal: OfferProposal | null; rejected: { path: string; reason: string }[] };
+  merge(rules: OfferProposal | null, model: OfferProposal | null): OfferProposal | ClaimSet;
+  /** Throws when nothing on the page can anchor an option (fail closed → error state). */
+  compile(proposal: OfferProposal | ClaimSet, capture: CaptureResult, ctx: { now: Instant; merchantKey: string; zone: 'UTC' }): Promise<{ offer: Offer; evidence: Evidence[]; unsupported: string[] }>;
   modelPayload(capture: CaptureResult): unknown;
 };
+
+/** What the provenance strip may show: copied from the adapter outcome, never asserted. */
+export type LocalOutcomeSummary = { ok: boolean; source: ResultSource; reason?: InferenceFailure; durationMs?: number };
 export type LocalModelPort = { generate(payload: unknown): Promise<InferenceOutcome<unknown>> };
 export type CapturePort = { capture(): Promise<CaptureResult>; onRevisionChanged(cb: (revision: string) => void): () => void };
 
@@ -30,7 +36,12 @@ export type ExtractionSummary = {
   modelOutcome: 'accepted' | 'not_attempted' | 'failed';
   modelFailure: string | null;
   rejectedModelFields: number;
+  /** The local adapter's own outcome (ok/source/reason/duration only — never content), or null if not called. */
+  local: LocalOutcomeSummary | null;
 };
+
+/** Typed reason shown to the user; `message` is fixed copy, never page text or browser error strings. */
+export const NO_TERMS_MESSAGE = 'Square Deal couldn\u2019t find a plan or price on this page that it can check.';
 
 export type PanelState =
   | { phase: 'idle' }
@@ -67,6 +78,8 @@ export class PanelController {
   }
 
   get state(): PanelState { return this.#state; }
+  /** Latest revision reported for the captured page (may be newer than the shown result). */
+  get currentRevision(): string | null { return this.#currentRevision; }
   subscribe(fn: (s: PanelState) => void): () => void { this.#listeners.add(fn); fn(this.#state); return () => this.#listeners.delete(fn); }
   dispose(): void { this.#unsub?.(); this.#listeners.clear(); }
 
@@ -97,24 +110,32 @@ export class PanelController {
     this.#set({ phase: 'extracting' });
 
     const ex = this.#deps.extract;
-    const rules = ex.rules(capture);
-    let proposal = ex.validate(rules, capture).proposal;
-    const extraction: ExtractionSummary = { source: 'rules', modelOutcome: 'not_attempted', modelFailure: null, rejectedModelFields: 0 };
-    if (this.#deps.local) {
+    const rules = ex.validate(ex.rules(capture), capture).proposal;
+    let model: OfferProposal | null = null;
+    const extraction: ExtractionSummary = { source: 'rules', modelOutcome: 'not_attempted', modelFailure: null, rejectedModelFields: 0, local: null };
+    if (this.#deps.local && capture.language !== 'en') {
+      extraction.modelFailure = 'language_not_supported'; // ADR-006: N1 is English-only in H
+    } else if (this.#deps.local) {
       const out = await this.#deps.local.generate(ex.modelPayload(capture));
       if (!alive()) return;
+      extraction.local = out.ok ? { ok: true, source: out.source, durationMs: out.durationMs } : { ok: false, source: out.source, reason: out.reason };
       if (out.ok && out.source === 'on_device') {
         const v = ex.validate(out.value, capture);
-        proposal = ex.merge(proposal, v.proposal);
-        extraction.source = 'on_device';
-        extraction.modelOutcome = 'accepted';
+        model = v.proposal;
         extraction.rejectedModelFields = v.rejected.length;
+        if (model) { extraction.source = 'on_device'; extraction.modelOutcome = 'accepted'; } else { extraction.modelOutcome = 'failed'; extraction.modelFailure = 'invalid_output'; }
       } else {
         extraction.modelOutcome = 'failed';
         extraction.modelFailure = out.ok ? `source:${out.source}` : out.reason;
       }
     }
-    const compiled = await ex.compile(proposal, capture, { now: this.#deps.now(), merchantKey: this.#deps.merchantKeyFor(capture), zone: 'UTC' });
+    let compiled: { offer: Offer; evidence: Evidence[] };
+    try {
+      compiled = await ex.compile(ex.merge(rules, model), capture, { now: this.#deps.now(), merchantKey: this.#deps.merchantKeyFor(capture), zone: 'UTC' });
+    } catch {
+      if (alive()) this.#set({ phase: 'error', message: NO_TERMS_MESSAGE });
+      return;
+    }
     if (!alive() || this.#currentRevision !== capture.revision) return;
     this.#cancelAt = null;
     const base = { capture, offer: compiled.offer, evidence: compiled.evidence, extraction, intent: this.#intent, cancelAt: null };

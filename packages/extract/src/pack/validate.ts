@@ -11,10 +11,11 @@ import {
   type ClauseFactKey, type CloudScenarioCandidate,
 } from './cloud-output.js';
 import {
-  ACCESS_END, BOUND_WORDS, EFFECTIVE_ON, FORBIDDEN_PROSE, INCLUSIVITY, REGIONS, RENEWAL_AUTOMATIC, TOPIC,
-  durationsIn, enumSupported, locateQuote, type Located,
+  ACCESS_END, BENIGN_CONDITIONS, BOUND_PHRASES, BOUND_WORDS, EFFECTIVE_ON, FORBIDDEN_PROSE, INCLUSIVITY, LOWER_BOUND_WORDS,
+  NON_INTEGER_NUMBER, REGIONS, RENEWAL_AUTOMATIC, TOPIC,
+  durationsIn, enumSupported, hasContradiction, locateQuote, type Located,
 } from './derive.js';
-import { canonicalize, fnv1a32 } from './jcs.js';
+import { canonicalize, sha256HexSync } from './jcs.js';
 
 /** A public document as the validator needs it (structural; matches ai-cloud `PublicDoc`). */
 export type PublicDocInput = { readonly id: string; readonly text: string };
@@ -30,7 +31,8 @@ export type RejectReason =
   | 'conflicting_values' | 'duplicate' | 'over_max_count' | 'out_of_range'
   | 'hypothesis_value_not_in_enum' | 'hypothesis_field_not_in_quote' | 'anchor_not_supported_by_quote'
   | 'processing_not_derivable' | 'processing_exceeds_stated_bound' | 'access_not_in_quote'
-  | 'prose_forbidden_content' | 'envelope_schema';
+  | 'prose_forbidden_content' | 'envelope_schema'
+  | 'negation_or_condition_in_quote' | 'number_format_unsupported' | 'non_canonical_number';
 
 export type ItemVerdict<T> =
   | { index: number; ok: true; item: T; reasons: [] }
@@ -66,7 +68,7 @@ export function deriveClauseFact(key: ClauseFactKey, value: unknown, quote: stri
       return r.ok ? [] : [r.reason];
     }
     case 'renewal.automatic': {
-      const r = enumSupported(quote, RENEWAL_AUTOMATIC, value === true ? 'true' : 'false');
+      const r = enumSupported(quote, RENEWAL_AUTOMATIC, value === true ? 'true' : 'false', BENIGN_CONDITIONS);
       return r.ok ? [] : [r.reason];
     }
     case 'scope.region': {
@@ -75,16 +77,32 @@ export function deriveClauseFact(key: ClauseFactKey, value: unknown, quote: stri
       return r.ok ? [] : [r.reason];
     }
     case 'cancellation.processingMaxHours': {
-      const ds = durationsIn(quote);
-      if (ds.length === 0) return ['value_not_in_quote'];
-      if (ds.some((d) => !d.fixed)) return ['unit_not_fixed_length'];
-      if (ds.length > 1) return ['duration_ambiguous_in_quote'];
-      if (!BOUND_WORDS.test(quote)) return ['bound_direction_unclear'];
-      const d = ds[0];
-      if (!d || typeof value !== 'number' || d.seconds !== BigInt(value) * 3600n) return ['value_not_in_quote'];
+      const r = deriveProcessingMax(quote);
+      if (!r.ok) return [r.reason];
+      if (typeof value !== 'number' || r.seconds !== BigInt(value) * 3600n) return ['value_not_in_quote'];
       return [];
     }
   }
+}
+
+/**
+ * The maximum cancellation-processing time a quote states, or why it states none. Requires: a
+ * cancellation-processing topic, exactly one fixed-unit integer duration, an upper-bound word, no
+ * lower-bound wording, no decimal/grouped numbers, and no negation/condition outside the bound phrase.
+ */
+export function deriveProcessingMax(quote: string): { ok: true; seconds: bigint } | { ok: false; reason: RejectReason } {
+  if (!TOPIC['cancellation.processingMaxHours']?.test(quote)) return { ok: false, reason: 'quote_off_topic' };
+  if (NON_INTEGER_NUMBER.test(quote)) return { ok: false, reason: 'number_format_unsupported' };
+  const ds = durationsIn(quote);
+  if (ds.length === 0) return { ok: false, reason: 'value_not_in_quote' };
+  if (ds.some((d) => !d.fixed)) return { ok: false, reason: 'unit_not_fixed_length' };
+  if (ds.length > 1) return { ok: false, reason: 'duration_ambiguous_in_quote' };
+  let rest = quote.toLowerCase();
+  for (const p of BOUND_PHRASES) rest = rest.split(p).join(' '); // "no more than" is an upper bound, not "more than"
+  if (LOWER_BOUND_WORDS.test(rest) || !BOUND_WORDS.test(quote)) return { ok: false, reason: 'bound_direction_unclear' };
+  if (hasContradiction(rest)) return { ok: false, reason: 'negation_or_condition_in_quote' };
+  const d = ds[0];
+  return d ? { ok: true, seconds: d.seconds } : { ok: false, reason: 'value_not_in_quote' };
 }
 
 export type ValidatedAmbiguity = { key: ClauseFactKey; ref: EvidenceRef };
@@ -184,9 +202,21 @@ const HYPOTHESIS_DOMAIN: Readonly<Record<'effectiveOn' | 'accessEnd' | 'inclusiv
 export function candidateKey(c: { template: string; variables: unknown }): string {
   return canonicalize({ template: c.template, variables: c.variables });
 }
-/** Deterministic candidate id (FNV-1a of the canonical key; ids are labels, not integrity). */
+/**
+ * Canonical digit strings for numeric variables ("0259200" → "259200", "-0" → "0"), so dedupe
+ * and ids cannot be bypassed by leading zeros. Applied by the validator; verify() requires it.
+ */
+export function canonicalVariables<V extends Record<string, unknown>>(v: V): V {
+  const out: Record<string, unknown> = { ...v };
+  for (const k of ['requestOffsetSec', 'processingSec']) {
+    const x = out[k];
+    if (typeof x === 'string' && /^-?\d+$/.test(x)) out[k] = BigInt(x).toString();
+  }
+  return out as V;
+}
+/** Deterministic candidate id: first 64 bits of SHA-256 of the canonical key. */
 export function candidateId(c: { template: string; variables: unknown }): string {
-  return `sc_${c.template}_${fnv1a32(candidateKey(c))}`;
+  return `sc_${c.template}_${sha256HexSync(candidateKey(c)).slice(0, 16)}`;
 }
 
 /** Stated processing upper bound in seconds, from validated facts or the cited quotes. */
@@ -195,10 +225,8 @@ function statedProcessingBound(quotes: readonly string[], facts: readonly Clause
   if (f && typeof f.value === 'number') return BigInt(f.value) * 3600n;
   let best: bigint | null = null;
   for (const q of quotes) {
-    if (!TOPIC['cancellation.processingMaxHours']?.test(q) || !BOUND_WORDS.test(q)) continue;
-    const ds = durationsIn(q);
-    if (ds.length !== 1 || !ds[0]?.fixed) continue;
-    if (best === null || ds[0].seconds > best) best = ds[0].seconds;
+    const r = deriveProcessingMax(q);
+    if (r.ok && (best === null || r.seconds > best)) best = r.seconds;
   }
   return best;
 }
@@ -241,8 +269,9 @@ export function validateScenarioCandidates(output: unknown, doc: PublicDocInput,
     if (typeof tpl !== 'string' || !(SCENARIO_TEMPLATES as readonly string[]).includes(tpl)) {
       return { index, ok: false, reasons: ['unknown_template'], detail: typeof tpl === 'string' ? tpl.slice(0, 40) : '' };
     }
-    const p = CloudScenarioCandidateSchema.safeParse(raw);
-    if (!p.success) return { index, ok: false, reasons: ['schema'], detail: schemaDetail(p.error.issues) };
+    const parsed = CloudScenarioCandidateSchema.safeParse(raw);
+    if (!parsed.success) return { index, ok: false, reasons: ['schema'], detail: schemaDetail(parsed.error.issues) };
+    const p = { data: { ...parsed.data, variables: canonicalVariables(parsed.data.variables) } as CloudScenarioCandidate };
     const refs: EvidenceRef[] = [];
     for (const q of p.data.evidenceQuotes) {
       const loc = locateQuote(doc.text, q);

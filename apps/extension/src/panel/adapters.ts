@@ -1,0 +1,74 @@
+/**
+ * Real adapters from the panel controller's ports to the packages (lane A wiring). No UI here.
+ *
+ *  - extract: @sd/extract (rules → validate → merge → compile; N1 payload builder).
+ *  - local:   GuardedLocalModel.generate(N1_EXTRACT_PROMPT, payload) — the guard refuses before any
+ *             model object exists when on-device AI is unavailable; never a cloud path.
+ *  - capture: the capture orchestrator, on the tab chosen by a TabTarget resolved inside the user
+ *             gesture (side panel: the active tab; full-tab fallback: the tab the user picked).
+ * Errors shown to the user are fixed copy keyed by a typed code — never browser error strings,
+ * which can contain page URLs.
+ */
+import type { CaptureResult, InferenceOutcome, Instant, OfferProposal } from '@sd/domain';
+import { N1_EXTRACT_PROMPT, buildN1Payload, compileOffer, mergeRulesAndModel, rulesExtract, validateProposal } from '@sd/extract';
+import type { CaptureOrchestrator, CaptureErrorCode } from '../capture/orchestrator.js';
+import type { CapturePort, ExtractPort, LocalModelPort } from './controller.js';
+
+export const extractPort: ExtractPort = {
+  rules: (c) => rulesExtract(c),
+  validate: (p, c) => { const v = validateProposal(p, c); return { proposal: v.proposal, rejected: v.rejected }; },
+  merge: (rules, model) => mergeRulesAndModel(rules, model),
+  compile: (p, c, ctx) => compileOffer(p, c, ctx),
+  modelPayload: (c) => buildN1Payload(c).records,
+};
+
+export function localModelPort(model: { generate(p: typeof N1_EXTRACT_PROMPT, payload: unknown): Promise<InferenceOutcome<OfferProposal>> }): LocalModelPort {
+  return { generate: (payload) => model.generate(N1_EXTRACT_PROMPT, payload) };
+}
+
+export const CAPTURE_ERROR_COPY: Readonly<Record<CaptureErrorCode | 'no_tab', string>> = {
+  no_tab: 'choose the tab you want to check first',
+  inject_failed: 'Chrome didn’t let Square Deal read this tab (for example a Chrome page, the Web Store, or a tab you didn’t open Square Deal on)',
+  no_response: 'the page didn’t answer — reload it and try again',
+  invalid_response: 'the page reply wasn’t in the expected format, so it was ignored',
+  request_mismatch: 'the page reply was for a different request, so it was ignored',
+  superseded: 'a newer check was started',
+  stale_revision: 'the page changed while it was being read — check it again',
+};
+
+export class PanelCaptureError extends Error {
+  constructor(readonly code: keyof typeof CAPTURE_ERROR_COPY) { super(CAPTURE_ERROR_COPY[code]); this.name = 'PanelCaptureError'; }
+}
+
+/** Resolves the tab to read. Called synchronously from the click handler (user gesture). */
+export type TabTarget = () => Promise<number | null>;
+
+export function capturePort(orchestrator: Pick<CaptureOrchestrator, 'captureActiveTab' | 'onRevisionChanged'>, target: TabTarget): CapturePort {
+  return {
+    async capture(): Promise<CaptureResult> {
+      const tabId = await target();
+      if (tabId === null) throw new PanelCaptureError('no_tab');
+      try { return await orchestrator.captureActiveTab(tabId); } catch (e) {
+        const code = (e as { code?: unknown }).code;
+        throw new PanelCaptureError(typeof code === 'string' && code in CAPTURE_ERROR_COPY ? code as CaptureErrorCode : 'no_response');
+      }
+    },
+    onRevisionChanged: (cb) => orchestrator.onRevisionChanged((n) => cb(n.revision)),
+  };
+}
+
+/** Merchant key = the sanitized origin's host (no path, query or fragment). */
+export function merchantKeyFor(c: CaptureResult): string {
+  try { return new URL(c.sanitizedUrl).host.slice(0, 120) || 'unknown-merchant'; } catch { return 'unknown-merchant'; }
+}
+
+/** Origin only, for display (never a path). */
+export function originOf(url: string | undefined): string | null {
+  if (!url) return null;
+  try { const u = new URL(url); return u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : null; } catch { return null; }
+}
+
+/** Real time, second precision, UTC. */
+export function nowInstant(d: Date = new Date()): Instant {
+  return `${d.toISOString().slice(0, 19)}Z`;
+}

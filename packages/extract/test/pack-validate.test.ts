@@ -50,10 +50,10 @@ describe('validateCloudClauseFacts', () => {
     ] };
     expect(reasonsOf(validateCloudClauseFacts(out, FITNESS))).toEqual(['ok', 'duplicate', 'ok']);
     // A conflict needs two derivable values; synthesise one with a second document sentence.
-    const doc = { id: 'synthetic-conflict', text: 'Requests are processed within 72 hours. Requests may take up to 96 hours to be processed.' };
+    const doc = { id: 'synthetic-conflict', text: 'Cancellation requests are processed within 72 hours. Cancellation requests may take up to 96 hours to be processed.' };
     const c = validateCloudClauseFacts({ ambiguities: [], clauseFacts: [
-      { key: 'cancellation.processingMaxHours', value: 72, quote: 'Requests are processed within 72 hours.' },
-      { key: 'cancellation.processingMaxHours', value: 96, quote: 'Requests may take up to 96 hours to be processed.' },
+      { key: 'cancellation.processingMaxHours', value: 72, quote: 'Cancellation requests are processed within 72 hours.' },
+      { key: 'cancellation.processingMaxHours', value: 96, quote: 'Cancellation requests may take up to 96 hours to be processed.' },
     ] }, doc);
     expect(reasonsOf(c)).toEqual(['conflicting_values', 'conflicting_values']);
   });
@@ -70,7 +70,7 @@ describe('validateCloudClauseFacts', () => {
     expect([...matchedValues('Cancellation takes effect immediately upon request.', EFFECTIVE_ON)]).toEqual(['request']);
     expect(durationsIn('processed within 3 business days').map((d) => d.fixed)).toEqual([false]);
     expect(durationsIn('a 7-day trial').map((d) => d.seconds)).toEqual([604800n]);
-    const v = validateCloudClauseFacts({ ambiguities: [], clauseFacts: [{ key: 'cancellation.processingMaxHours', value: 72, quote: 'processed within 3 business days of receipt' }] }, { id: 'x-doc', text: 'Requests are processed within 3 business days of receipt.' });
+    const v = validateCloudClauseFacts({ ambiguities: [], clauseFacts: [{ key: 'cancellation.processingMaxHours', value: 72, quote: 'Cancellation requests are processed within 3 business days of receipt.' }] }, { id: 'x-doc', text: 'Cancellation requests are processed within 3 business days of receipt.' });
     expect(reasonsOf(v)).toEqual(['unit_not_fixed_length']);
   });
 });
@@ -82,7 +82,7 @@ describe('validateScenarioCandidates', () => {
     const v = validateScenarioCandidates({ scenarioCandidates: [cancelTiming()] }, FITNESS, facts());
     expect(reasonsOf(v)).toEqual(['ok']);
     const c = v.accepted[0]!;
-    expect(c.id).toMatch(/^sc_cancel_timing_[0-9a-f]{8}$/);
+    expect(c.id).toMatch(/^sc_cancel_timing_[0-9a-f]{16}$/);
     expect(c.evidenceRefs.map((r) => r.quote)).toEqual([Q.renew, Q.processing]);
     const again = validateScenarioCandidates({ scenarioCandidates: [{ ...cancelTiming(), variables: { hypothesis: null, processingSec: '259200', requestOffsetSec: '-86400', requestAnchor: 'trial_end' } }] }, FITNESS, facts());
     expect(again.accepted[0]!.id).toBe(c.id);
