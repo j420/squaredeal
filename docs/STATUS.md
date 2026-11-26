@@ -32,7 +32,7 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 | F07 | Exit Before Entry | IN_PROGRESS | Engine side CI: oracle C (latest r = S+96h−1s; equality fails), on_request → NO_SUPPORTED_PLAN, unknown access → UNRESOLVED. UI pending. |
 | F08 | Evidence Hunter | NOT_STARTED | — |
 | F09 | Decision Rescue | IN_PROGRESS | Engine side CI: plans never relax budget; ties reported; mandatory add-ons never dropped. UI pending. |
-| F10 | Reversibility Map | IN_PROGRESS | Engine side CI (E feature, early): $130/$180/$240 under explicit assumptions; unevidenced rounding → range. |
+| F10 | Reversibility Map | PARTIAL | Engine + ReversibilityMap UI: oracle $130/$180/$240 on the engine fixture; rounding range when unevidenced. Panel wiring proven only with a labelled fake compile; real pages lack minimum-term/exit-fee extraction. |
 | F11 | Private Consumer Digital Twin | NOT_STARTED | — |
 | F12 | Intent Matching Engine | IN_PROGRESS | Engine side CI: oracle A (no inspected match; $30 budget → one-time SAT; optionsComplete false → UNRESOLVED). UI pending. |
 | F13 | Offer Configuration Optimizer | IN_PROGRESS | Engine side CI: option search only with optionsComplete; unknown optionality blocks recommendation. UI/F32 pending. |
@@ -51,7 +51,7 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 | F26 | Offline Intelligence | NOT_STARTED | — |
 | F27 | Privacy Firewall | PARTIAL | CI PASS for extension pages + SW: missing API, unavailable, raw-SDK fallthrough blocked by CSP, 9 CSP-governed channels, navigation + WebRTC disabled by runtime hardening, control build leaks all 12 TCP channels + UDP STUN (`tests/security/egress.spec.ts`). Not yet: content-script capture canaries (G2), failed-init/offline/timeout on real Nano (G0b RR). |
 | F28 | Checkout Mutation Lab | PARTIAL | Store mutation lab (presets + free edit) with fact-preserving paraphrase tests; panel STALE on page change proven e2e. Outcome change per mutation awaits evidenced-absence + control scoping fixes. |
-| F29 | Scan | NOT_STARTED | Rules for renewal/add-on patterns not yet surfaced in UI. |
+| F29 | Scan | PARTIAL | H categories (preselected optional add-on; renewal not stated near the price): pure detectors with observed facts + neutral suspected-pattern copy, unknown on incomplete evidence (22 extract + 12 UI + 7 panel tests). Other 4 categories (E) and N2 model classifier NOT STARTED. |
 | F30 | Honest View | IN_PROGRESS | PlainLanguageView (quote-first, conservative). |
 | F31 | True Total | IN_PROGRESS | Engine side CI: 999+2×2999=6997, unknown tax → unknown, currency mismatch rejected, minimum includes exit exposure. UI pending (lane E merge). |
 | F32 | Disarm | NOT_STARTED | — |
