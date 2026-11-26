@@ -86,6 +86,34 @@ const SERVICE_FEE = { label: 'Service fee (charged today)', cents: 199n };
 export const ZONE_SENTENCE = 'All times and dates are in UTC.';
 const zoneClause: Clause = { id: 'zone', label: 'Time zone statement', text: ZONE_SENTENCE };
 
+/**
+ * Explicit statements about charges, minimum term and cancellation fees. Each scenario states only
+ * the ones that are true for it; pages meant to leave something unstated carry none. The wording is
+ * identical in every preset (the extractor matches these sentences exactly). A preset that adds a
+ * fee drops "no other charges"; a preset that removes the price drops all of them.
+ */
+export const STATEMENTS = {
+  charges: 'There are no other charges.',
+  term: 'There is no minimum term.',
+  fee: 'There is no cancellation fee.',
+} as const;
+type StatementKey = keyof typeof STATEMENTS;
+function statementsClause(keys: readonly StatementKey[], m: MutationId): Clause | null {
+  const shown = m === 'remove-price' ? [] : keys.filter((k) => !(k === 'charges' && m === 'change-total'));
+  return shown.length ? { id: 'charges', label: 'Charges and fees statement', text: shown.map((k) => STATEMENTS[k]).join(' ') } : null;
+}
+/** Adds the statement clause (if any) before the time-zone clause, in fine print and terms. */
+function withStatements(page: PageModel, keys: readonly StatementKey[], m: MutationId): PageModel {
+  const c = statementsClause(keys, m);
+  if (!c) return page;
+  const zoneAt = page.finePrint.indexOf('zone');
+  const finePrint = [...page.finePrint.slice(0, zoneAt), c.id, ...page.finePrint.slice(zoneAt)];
+  const termsAt = page.terms.findIndex((t) => t.heading === 'Dates and times');
+  const terms = [...page.terms.slice(0, termsAt), { heading: 'Charges and fees', clauseIds: [c.id], notes: [] }, ...page.terms.slice(termsAt)];
+  return { ...page, clauses: [...page.clauses, c], finePrint, terms };
+}
+const ALL_STATEMENTS: readonly StatementKey[] = ['charges', 'term', 'fee'];
+
 // ---------------------------------------------------------------- Fictional Fitness Plus (trial)
 
 type W2 = 'w1' | 'w2';
@@ -98,10 +126,11 @@ interface TrialVariant {
   addOnDefault: boolean;
   faqBlock: boolean;
   extraNode: boolean;
+  statements: readonly StatementKey[];
 }
 const BASE: TrialVariant = {
   cancelWording: 'w1', processingWording: 'w1', accessWording: 'w1', renewalLine: 'r1',
-  addOnDefault: false, faqBlock: false, extraNode: false,
+  addOnDefault: false, faqBlock: false, extraNode: false, statements: ALL_STATEMENTS,
 };
 
 /** [original, paraphrase] pairs. A paraphrase keeps every fact, bound and inclusivity word. */
@@ -194,7 +223,7 @@ const trial = (version: string, variant: Partial<TrialVariant>): ScenarioDef => 
   label: `Fictional Fitness Plus — annual trial, version ${version}`,
   mutations: TRIAL_MUTATIONS,
   defaultPlanId: 'annual',
-  build: (m, planId) => trialPage({ ...BASE, ...variant }, m, planId),
+  build: (m, planId) => { const v = { ...BASE, ...variant }; return withStatements(trialPage(v, m, planId), v.statements, m); },
 });
 
 // ---------------------------------------------------------------- Fictional Meal Box (intro offer)
@@ -257,7 +286,7 @@ const meal = (version: string, deliveryLine: 'd1' | 'd2'): ScenarioDef => ({
   label: `Fictional Meal Box — intro offer, version ${version}`,
   mutations: MEAL_MUTATIONS,
   defaultPlanId: 'intro',
-  build: (m, planId) => mealPage(deliveryLine, m, planId),
+  build: (m, planId) => withStatements(mealPage(deliveryLine, m, planId), deliveryLine === 'd1' ? ['charges'] : [], m),
 });
 
 // ---------------------------------------------------------------- Fictional Stream Box (monthly)
@@ -313,8 +342,8 @@ export const SCENARIOS: readonly ScenarioDef[] = [
   trial('A', {}),
   trial('B', { cancelWording: 'w2' }),
   trial('C', { cancelWording: 'w3' }),
-  trial('D', { renewalLine: 'r2' }),
-  trial('E', { processingWording: 'w2' }),
+  trial('D', { renewalLine: 'r2', statements: [] }),
+  trial('E', { processingWording: 'w2', statements: [] }),
   trial('F', { accessWording: 'w2' }),
   trial('G', { addOnDefault: true }),
   trial('H', { faqBlock: true }),
@@ -326,7 +355,7 @@ export const SCENARIOS: readonly ScenarioDef[] = [
     label: 'Fictional Stream Box — monthly, version A',
     mutations: ['none', 'paraphrase', 'remove-price', 'change-total'],
     defaultPlanId: 'intro',
-    build: streamPage,
+    build: (m, planId) => withStatements(streamPage(m, planId), ALL_STATEMENTS, m),
   },
 ];
 export const DEFAULT_SCENARIO_ID = 'trial-annual-a';

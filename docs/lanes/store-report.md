@@ -141,3 +141,21 @@ pnpm test:unit                                   → Test Files 27 passed (27), 
 pnpm test:e2e                                    → 150 passed (1.0m)   (104 store tests + other lanes' e2e)
 axe: 0 violations of any impact on all 12 scenarios
 ```
+
+## Revision 3 — explicit charge/term/fee statements (26 Nov, lead request)
+
+Lane B's extractor must not assume that there are no other mandatory charges, no minimum term or no cancellation fee. So each scenario now states, in the visible fine print and in a "Charges and fees" terms section, only the sentences that are true for it. The wording is identical in every preset.
+
+| Scenario | "There are no other charges." | "There is no minimum term." | "There is no cancellation fee." |
+|---|---|---|---|
+| trial-annual-a, b, c, f, g, h, i | yes | yes | yes |
+| trial-annual-d (renewal price not stated), trial-annual-e (processing bound not stated) | — | — | — |
+| mealkit-intro-a | yes (taxes and delivery are included) | — (3-box commitment) | — (the boxes cannot be cancelled, so a "no fee" line would mislead) |
+| mealkit-intro-b (shipping not stated) | — | — | — |
+| stream-monthly-a | yes | yes | yes |
+
+Presets: "change the total" adds a service fee, so it drops "no other charges". "Remove the price" drops all three, which makes the mutated page match version D's content.
+
+Tests: `store-review` (9). It covers every scenario × plan, in both the fine print and the terms, and checks that none of these sentences appear inside the demo controls. Sensitivity: giving version D the statements fails the test.
+
+Checks: tsc 0, eslint 0, depcruise clean, `pnpm test:unit` 446/446, `pnpm test:e2e` all passed (store: 117).
