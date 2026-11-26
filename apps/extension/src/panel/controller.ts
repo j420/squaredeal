@@ -17,6 +17,7 @@
  *    the shown result or the saved record.
  */
 import type { CaptureResult, Evidence, Fact, InferenceFailure, InferenceOutcome, Instant, Intent, Offer, OfferProposal, ResultSource, SelectionResult, SelectionStatus } from '@sd/domain';
+import { epochSec } from '@sd/domain';
 import type { EngineDecision, TrueTotal } from '@sd/engine';
 import { evaluate, fieldDescriptors, planExits, trueTotal } from '@sd/engine';
 import type { ClaimSet } from '@sd/extract';
@@ -218,7 +219,7 @@ export class PanelController {
   setCancelAt(at: Instant | null): void {
     this.#cancelAt = at;
     const s = this.#state;
-    if (s.phase === 'ready') this.#set({ ...s, cancelAt: at, ...this.#compute(s.offer, s.intent) });
+    if (s.phase === 'ready') this.#set({ ...s, ...this.#compute(s.offer, s.intent) });
   }
 
   /**
@@ -366,7 +367,7 @@ export class PanelController {
     };
     this.#currentRevision = after.capture.revision;
     this.#set({
-      phase: 'ready', capture: after.capture, offer, evidence, extraction: RULES_ONLY, intent: s.intent, cancelAt: this.#cancelAt,
+      phase: 'ready', capture: after.capture, offer, evidence, extraction: RULES_ONLY, intent: s.intent,
       hunt: { checkout: base, applied, busy: false, pending: null, last }, ...this.#compute(offer, s.intent),
     });
   }
@@ -409,16 +410,25 @@ export class PanelController {
     return { ok: true, capture, offer, claims, merchantKey: this.#deps.merchantKeyFor(capture), demoStore, checkedAt: this.#deps.now() };
   }
 
-  #compute(offer: Offer, intent: Intent | null): { verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null } {
-    if (!intent) return { verify: null, plan: null, total: null };
+  /**
+   * Every recompute models a purchase made NOW, so the purchase moment moves forward between
+   * recomputes. A FutureLab request time is chosen against the purchase moment shown at the time
+   * (its earliest value is that purchase moment, e.g. unticking "Don't cancel" at hour 0), so a
+   * request that the clock has since overtaken means "at purchase": it is modeled at the new
+   * purchase moment, never passed to the engine as a request before purchase (an EngineInputError
+   * that made the whole check UNAVAILABLE). `cancelAt` returned is the request actually modeled.
+   */
+  #compute(offer: Offer, intent: Intent | null): { verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null; cancelAt: Instant | null } {
+    if (!intent) return { verify: null, plan: null, total: null, cancelAt: this.#cancelAt };
     const now = this.#deps.now();
     const input = { offer, intent, now };
-    const plan = { optionId: offer.selectedOptionId, addOnIds: offer.addOns.filter((a) => a.initiallySelected).map((a) => a.id), purchaseAt: now, cancelRequestAt: this.#cancelAt };
+    const cancelAt = this.#cancelAt !== null && epochSec(this.#cancelAt) < epochSec(now) ? now : this.#cancelAt;
+    const plan = { optionId: offer.selectedOptionId, addOnIds: offer.addOns.filter((a) => a.initiallySelected).map((a) => a.id), purchaseAt: now, cancelRequestAt: cancelAt };
     try {
-      return { verify: evaluate({ ...input, plans: [plan] }), plan: planExits(input), total: trueTotal(input) };
+      return { verify: evaluate({ ...input, plans: [plan] }), plan: planExits(input), total: trueTotal(input), cancelAt };
     } catch {
       // EngineInputError: the compiled offer/intent is outside what the engine accepts. Fail closed.
-      try { return { verify: evaluate({ ...input, unavailable: true }), plan: null, total: null }; } catch { return { verify: null, plan: null, total: null }; }
+      try { return { verify: evaluate({ ...input, unavailable: true }), plan: null, total: null, cancelAt }; } catch { return { verify: null, plan: null, total: null, cancelAt }; }
     }
   }
 }

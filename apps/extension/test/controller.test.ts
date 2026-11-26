@@ -131,6 +131,36 @@ describe('PanelController', () => {
     expect(local!.generate).toHaveBeenCalledTimes(1);
   });
 
+  it('FutureLab: a request at the shown purchase moment stays valid after the clock moves on (no UNAVAILABLE)', async () => {
+    // Regression (evidence-hunter scenario C flake): every recompute models a purchase made NOW.
+    // Unticking "Don't cancel" emits the purchase moment the lab was showing; once the clock has
+    // passed it, that request was handed to the engine as "before purchase" → EngineInputError →
+    // the whole check turned UNAVAILABLE and the lab vanished.
+    let clock = '2026-12-01T00:00:00Z';
+    const { d } = deps({ now: () => clock });
+    const c = new PanelController(d); c.setIntent(confirmed()); await c.check();
+    const s0 = c.state; if (s0.phase !== 'ready') throw new Error(s0.phase);
+    const shownPurchase = s0.verify?.worlds[0]?.plan.purchaseAt;
+    expect(shownPurchase).toBe('2026-12-01T00:00:00Z');
+    clock = '2026-12-01T00:00:01Z';
+    c.setCancelAt(shownPurchase!);
+    const s1 = c.state; if (s1.phase !== 'ready') throw new Error(s1.phase);
+    expect(s1.verify?.state).not.toBe('UNAVAILABLE');
+    expect(s1.verify?.worlds[0]?.plan).toMatchObject({ purchaseAt: '2026-12-01T00:00:01Z', cancelRequestAt: '2026-12-01T00:00:01Z' });
+    expect(s1.cancelAt).toBe('2026-12-01T00:00:01Z'); // the lab shows the request actually modeled
+    // Any later recompute (here a clarification answer) keeps it valid as time moves on.
+    clock = '2026-12-01T00:00:07Z';
+    expect(await c.answer('option:one_time.quantity', 1, '1 box')).toBe(true);
+    const s2 = c.state; if (s2.phase !== 'ready') throw new Error(s2.phase);
+    expect(s2.verify?.state).not.toBe('UNAVAILABLE');
+    expect(s2.verify?.worlds[0]?.plan.cancelRequestAt).toBe('2026-12-01T00:00:07Z');
+    // A request still in the future is modeled exactly as chosen (no rounding to the clock).
+    c.setCancelAt('2026-12-02T00:00:00Z');
+    const s3 = c.state; if (s3.phase !== 'ready') throw new Error(s3.phase);
+    expect(s3.verify?.worlds[0]?.plan.cancelRequestAt).toBe('2026-12-02T00:00:00Z');
+    expect(s3.cancelAt).toBe('2026-12-02T00:00:00Z');
+  });
+
   it('answers are recorded as user_report evidence, never merchant evidence', async () => {
     const { d } = deps();
     const c = new PanelController(d); c.setIntent(confirmed()); await c.check();

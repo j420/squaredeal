@@ -43,6 +43,10 @@ test('every preset edit state: zero serious/critical axe violations', async ({ p
 
 test('keyboard only: reach and operate plan, add-on, buy and the clock; focus is visible', async ({ page }) => {
   await page.goto(`${srv.storeUrl}#s=trial-annual-a`);
+  // goto() resolves on the load event, but React's first commit runs in a later task (measured
+  // 3–30 ms after load). A Tab sent before it lands on an empty page and moves focus out of the
+  // document for good, so wait until the checkout is rendered in the linked state first.
+  await expect(page.locator('#plan-annual')).toBeChecked();
   await page.keyboard.press('Tab'); // first focusable: the selected plan radio
   await expect(page.locator('#plan-annual')).toBeFocused();
   const outline = await page.locator('#plan-annual').evaluate((e) => getComputedStyle(e).outlineStyle);
