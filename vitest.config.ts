@@ -22,6 +22,11 @@ export default defineConfig({
           server: { deps: { inline: [/[\\/]@?firebase[\\/]/] } },
         },
       },
+      {
+        // Hosted studio tests (lane F; review M-6): jsdom, browser export conditions.
+        resolve: { conditions: ['browser', 'import', 'module', 'default'] },
+        test: { name: 'studio', include: ['apps/web/studio/test/**/*.test.ts', 'apps/web/studio/test/**/*.test.tsx'], environment: 'jsdom', testTimeout: 30000 },
+      },
       { test: { name: 'property', include: ['packages/*/test/**/*.prop.ts'], environment: 'node', testTimeout: 60000 } },
     ],
   },
