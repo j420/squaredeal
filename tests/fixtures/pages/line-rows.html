@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Checkout · Line rows (fictional)</title><link rel="stylesheet" href="/line-rows.css"></head>
+<body>
+<!-- SP-1 line grouping: flex/grid row containers whose items compute to display:block. Fictional text only. -->
+<h1>Order summary (fictional)</h1>
+<div class="plan-card"><input type="radio" name="plan" id="p-basic" checked><label for="p-basic">Basic</label>
+  <div class="row"><span>Price</span><span>$4.00/month</span></div></div>
+<div class="plan-card"><input type="radio" name="plan" id="p-plus"><label for="p-plus">Plus</label>
+  <div class="row"><span>Price</span><span>$8.00/month</span></div></div>
+<dl class="rows"><div class="row"><dt>Basic</dt><dd>$4.00 today</dd></div></dl>
+<p class="row" id="due"><span>Due today</span> <strong>$4.00</strong></p>
+<p class="grid-row"><span>Grid label</span><span>$2.50</span></p>
+<p class="row col"><span>Stacked label</span><span>$7.00</span></p>
+<p class="row"><span>Shown fee</span><span class="faint">$1.00 hidden fee</span></p>
+<p class="row"><span>Short label</span><span>This item is deliberately much longer than eighty characters so that it is not a line</span></p>
+<div class="row wrap"><span>Wrapped item one</span><span>Wrapped item two</span></div>
+<p class="row"><span>Read the</span><a href="/legal/terms">Terms</a></p>
+<div class="row"><span>Paragraph-like</span><p>never a line item</p></div>
+<div class="plan-card"><input type="checkbox" id="gift"><label class="row" for="gift"><span>Gift wrap</span><span>$3.00</span></label></div>
+</body>
+</html>

@@ -14,21 +14,29 @@
  *  - deadline 'before_trial_end' / 'before_renewal' → cutoff = that same TimeRef, inclusivity
  *    'before' (the deadline quote literally says "before"); without deadline wording cutoff and
  *    inclusivity are unknown.
+ *  - trialDays n + the page's absolute trial end in the option's scope ("ends on 3 Dec 2026, 17:41
+ *    UTC", SP-4) → that instant (cited) for the first renewal and a trial-end cutoff, if it is not later
+ *    than capture + n days and less than a day earlier; otherwise conflict. Date-only → relative.
  *  - a fixed series ("2 more boxes at $29.99 each, delivered weekly") needs its cadence in the
- *    cited series wording; first charge = one cadence period after purchase (documented
- *    assumption); no cadence → fixedCharges unknown.
+ *    cited series wording, or in a cadence statement with series wording in the same option scope
+ *    (SP-2; all such statements must agree, each is cited); first charge = one cadence period after
+ *    purchase (documented assumption, reported unsupported when the cadence came from another
+ *    sentence or the page gives dates), unless the scope lists the series' dates spaced by the cadence
+ *    and says each is charged on its ship date (then the first listed series date, absolute);
+ *    no cadence → fixedCharges unknown.
  *  - processing "within N hours" → { maxSec: N×3600, maxClosed: true }.
  * optionsComplete is always false: a capture never proves every option was seen.
  * Claims are re-checked here (cite + re-derivation); anything failing is dropped, never trusted.
  */
 import {
-  EvidenceSchema, calendarDays, calendarMonths, money, normalizeText,
-  type CaptureResult, type Cancellation, type ChargeSeries, type Evidence, type EvidenceRef, type Fact,
+  EvidenceSchema, addDuration, calendarDays, calendarMonths, epochSec, money, normalizeText,
+  type CaptureResult, type Cancellation, type ChargeSeries, type Duration, type Evidence, type EvidenceRef, type Fact,
   type Instant, type Offer, type OfferAddOn, type OfferOption, type OfferProposal, type Recurrence, type SourceScope, type TimeRef,
 } from '@sd/domain';
 import { asClaims, distinctValues, valueKey, type ClaimSet, type Claims, type OptionClaims } from './claims.js';
 import {
-  deriveAbsence, deriveAddOnAppliesTo, deriveProcessingMaxHours, deriveZone, hasUnparsedRecurrence, type Absence, type Cadence, deriveSeriesCadence, isOneTimePurchaseQuote, sameValue,
+  deriveAbsence, deriveAddOnAppliesTo, deriveProcessingMaxHours, deriveTrialEndInstant, deriveZone, hasUnparsedRecurrence, type Absence, type Cadence, deriveSeriesCadence, isOneTimePurchaseQuote, sameValue,
+  SERIES_CONTEXT_RE, chargedOnShipDate, instantsIn, stripSeriesCadence,
   type FieldId, type FieldValue, type Period,
 } from './derive.js';
 import { checkCite, groundValue, indexCapture, type CaptureIndex } from './evidence-index.js';
@@ -108,31 +116,133 @@ function periodDuration(p: Exclude<Period, 'one_time'>): Recurrence['period'] {
   return p === 'year' ? { unit: 'calendar_year', n: 1 } : p === 'month' ? calendarMonths(1) : calendarDays(7);
 }
 
-type BuiltOption = { option: OfferOption; trial: Claims<number>; recurringFromTrial: boolean };
+/** Absolute trial end (SP-4): the TimeRef both the first renewal and a "before the trial ends" cutoff use. */
+type TrialEnd = { kind: 'none' } | { kind: 'conflict'; refs: EvidenceRef[]; reason: string } | { kind: 'absolute'; at: Instant; cites: Claims<FieldValue> };
+type BuiltOption = { option: OfferOption; trial: Claims<number>; recurringFromTrial: boolean; trialEnd: TrialEnd };
 
-/** Cadence for a fixed series: from its cited quotes, else from exactly one cadence clause in the same snippets. */
-function seriesCadence(cites: Claims<FieldValue>, idx: CaptureIndex): { cadence: Cadence; extra: Claims<FieldValue> } | 'none' | 'mixed' {
-  const fromQuotes = new Map<string, Cadence>();
-  for (const c of cites) { const d = deriveSeriesCadence(c.cite.quote); if (d.ok) fromQuotes.set(`${d.value.unit}:${d.value.n}`, d.value); }
-  if (fromQuotes.size > 1) return 'mixed';
-  const q0 = [...fromQuotes.values()][0];
-  if (q0) return { cadence: q0, extra: [] };
-  const found = new Map<string, { cadence: Cadence; claim: Claims<FieldValue>[number] }>();
-  for (const ev of new Set(cites.map((c) => c.cite.evidenceId))) {
+/** A quote in an option's scope (whole in-scope snippet, or inside its sentence run): verbatim, unique, visible. */
+type ScopeQuote = { evidenceId: string; quote: string; norm: string };
+function optionQuotes(ids: Iterable<string>, idx: CaptureIndex, inScope: (ev: string, q: string) => boolean): ScopeQuote[] {
+  const out: ScopeQuote[] = [];
+  for (const ev of new Set(ids)) {
     const e = idx.byId.get(ev);
-    if (!e) continue;
-    let best: { q: string; cadence: Cadence } | null = null;
+    if (!e || e.snippet.visibility !== 'visible') continue;
     for (const q of candidateQuotes(e.snippet.text)) {
-      const d = deriveSeriesCadence(q);
-      if (!d.ok || !checkCite({ evidenceId: ev, quote: q }, idx).ok || qualifierReason(e.norm, normalizeText(q), false)) continue;
-      if (best === null || q.length < best.q.length) best = { q: normalizeText(q), cadence: d.value };
+      const quote = normalizeText(q);
+      if (!checkCite({ evidenceId: ev, quote }, idx).ok || !inScope(ev, quote)) continue;
+      out.push({ evidenceId: ev, quote, norm: e.norm });
     }
-    if (best) found.set(`${best.cadence.unit}:${best.cadence.n}`, { cadence: best.cadence, claim: { value: `${best.cadence.n}`, cite: { evidenceId: ev, quote: best.q }, source: 'rules' } });
   }
-  if (found.size === 0) return 'none';
-  if (found.size > 1) return 'mixed';
-  const f = [...found.values()][0];
-  return f ? { cadence: f.cadence, extra: [f.claim] } : 'none';
+  return out;
+}
+
+type SeriesCadence = { cadence: Cadence; extra: Claims<FieldValue>; consumed: { evidenceId: string; quote: string }[] };
+/**
+ * Cadence for a fixed series (SP-2). In order:
+ *  1. stated in the cited series wording itself ("then 2 more boxes …, delivered weekly");
+ *  2. else a cadence clause in the series cites' own snippets, or a cadence STATEMENT elsewhere in the
+ *     SAME option scope that ties it to the series (a unit or ship/deliver wording: "Boxes ship every
+ *     2 weeks", "delivered at two-week intervals"). Every such statement in scope must give the same
+ *     cadence (one value; disagreeing statements → 'mixed' → conflict); each statement is cited.
+ * Only called when the series count and amount are each one evidenced value. The quotes whose cadence
+ * was consumed are returned so their cadence phrase is not also reported as unparsed recurrence.
+ */
+function seriesCadence(cites: Claims<FieldValue>, scope: readonly ScopeQuote[]): SeriesCadence | 'none' | 'mixed' {
+  const fromQuotes = new Map<string, Cadence>();
+  const consumedQ: { evidenceId: string; quote: string }[] = [];
+  for (const c of cites) { const d = deriveSeriesCadence(c.cite.quote); if (d.ok) { fromQuotes.set(`${d.value.unit}:${d.value.n}`, d.value); consumedQ.push(c.cite); } }
+  const seriesEvs = new Set(cites.map((c) => c.cite.evidenceId));
+  // Cadence statements in scope: shortest quote per (snippet, cadence value) — one statement per snippet and value.
+  const best = new Map<string, { ev: string; q: string; cadence: Cadence }>();
+  for (const sq of scope) {
+    const d = deriveSeriesCadence(sq.quote);
+    if (!d.ok || qualifierReason(sq.norm, sq.quote, false)) continue;
+    if (!seriesEvs.has(sq.evidenceId) && !SERIES_CONTEXT_RE.test(lc(sq.quote))) continue;
+    const k = `${sq.evidenceId}\u0000${d.value.unit}:${d.value.n}`;
+    const cur = best.get(k);
+    if (!cur || sq.quote.length < cur.q.length) best.set(k, { ev: sq.evidenceId, q: sq.quote, cadence: d.value });
+  }
+  const values = new Map<string, Cadence>(fromQuotes);
+  for (const b of best.values()) values.set(`${b.cadence.unit}:${b.cadence.n}`, b.cadence);
+  // Every cadence the scope states (in the series wording or elsewhere) must agree.
+  if (values.size === 0) return 'none';
+  if (values.size > 1) return 'mixed';
+  const cadence = [...values.values()][0] as Cadence;
+  const stmts = [...best.values()];
+  const consumed = [...consumedQ, ...stmts.map((b) => ({ evidenceId: b.ev, quote: b.q }))];
+  // Cadence stated in the series wording itself: no extra cite needed (and its timing is what the wording says).
+  if (fromQuotes.size > 0) return { cadence, extra: [], consumed };
+  return { cadence, extra: stmts.map((b) => ({ value: `${b.cadence.n}`, cite: { evidenceId: b.ev, quote: b.q }, source: 'rules' as const })), consumed };
+}
+
+/**
+ * The series' own charge instants (SP-2), when the option's scope states them: a quote with series
+ * wording ("Boxes ship every 2 weeks: 29 Nov …, 13 Dec … and 27 Dec …") listing `count` instants, or
+ * `count + 1` (the first box, then the series), spaced exactly by the cadence, AND a statement that
+ * each is charged on its ship date. The first series charge is then the page's instant (absolute),
+ * not an assumed "one cadence after purchase". Anything else → null (timing stays an assumption).
+ */
+function seriesSchedule(scope: readonly ScopeQuote[], count: number, period: Duration): { first: Instant; cites: Claims<FieldValue> } | null {
+  const charged = scope.filter((sq) => chargedOnShipDate(sq.quote) && !qualifierReason(sq.norm, sq.quote, false));
+  if (charged.length === 0 || count < 1) return null;
+  const best = new Map<string, { ev: string; q: string }>();
+  for (const sq of scope) {
+    if (!SERIES_CONTEXT_RE.test(lc(sq.quote)) || qualifierReason(sq.norm, sq.quote, false)) continue;
+    const ins = instantsIn(sq.quote);
+    if (!ins || (ins.length !== count && ins.length !== count + 1)) continue;
+    let spaced = true;
+    for (let i = 0; i + 1 < ins.length; i++) if (addDuration(ins[i] as Instant, period, 'UTC') !== ins[i + 1]) spaced = false;
+    if (!spaced) continue;
+    const first = ins[ins.length - count] as string;
+    const cur = best.get(first);
+    if (!cur || sq.quote.length < cur.q.length) best.set(first, { ev: sq.evidenceId, q: sq.quote });
+  }
+  if (best.size !== 1) return null;
+  const [first, b] = [...best.entries()][0] as [string, { ev: string; q: string }];
+  const shortestCharged = charged.reduce((a, c) => (c.quote.length < a.quote.length ? c : a));
+  return {
+    first: first as Instant,
+    cites: [{ value: first, cite: { evidenceId: b.ev, quote: b.q }, source: 'rules' }, { value: true, cite: { evidenceId: shortestCharged.evidenceId, quote: shortestCharged.quote }, source: 'rules' }],
+  };
+}
+
+/** The series' cadence when its count and amount are each one evidenced value (else nothing is consumed). */
+function seriesFor(o: OptionClaims, scope: readonly ScopeQuote[]): SeriesCadence | 'none' | 'mixed' | null {
+  const counts = distinctValues(o.fixedChargeCount);
+  const amts = distinctValues(o.fixedChargeAmount);
+  if (counts.length !== 1 || amts.length !== 1 || counts[0] === 0) return null;
+  return seriesCadence([...o.fixedChargeCount, ...o.fixedChargeAmount] as Claims<FieldValue>, scope);
+}
+
+/**
+ * Absolute trial end stated in the option's scope (SP-4), checked against the stated trial length:
+ * it may not be LATER than capture + N calendar days (that would silently move the renewal and the
+ * cutoff later than the stated length allows) nor a day or more earlier (the page then disagrees with
+ * itself). Agreement → the page's instant (it is at most the capture-to-page clock lag earlier, the
+ * conservative side); disagreement or several stated instants → conflict.
+ */
+function trialEndOf(trial: Claims<number>, scope: readonly ScopeQuote[], idx: CaptureIndex, capturedAt: Instant): TrialEnd {
+  const days = distinctValues(trial);
+  if (days.length !== 1) return { kind: 'none' };
+  const best = new Map<string, { ev: string; q: string; at: string }>();
+  for (const sq of scope) {
+    const d = deriveTrialEndInstant(sq.quote);
+    if (!d.ok || qualifierReason(sq.norm, sq.quote, false)) continue;
+    const k = `${sq.evidenceId}\u0000${d.value}`;
+    const cur = best.get(k);
+    if (!cur || sq.quote.length < cur.q.length) best.set(k, { ev: sq.evidenceId, q: sq.quote, at: d.value });
+  }
+  if (best.size === 0) return { kind: 'none' };
+  const cites: Claims<FieldValue> = [...best.values()].map((b) => ({ value: b.at, cite: { evidenceId: b.ev, quote: b.q }, source: 'rules' as const }));
+  const ats = distinctValues(cites);
+  if (ats.length > 1) return { kind: 'conflict', refs: conflictRefs(idx, cites), reason: 'the page states different trial end times' };
+  const at = ats[0] as Instant;
+  const rel = epochSec(addDuration(capturedAt, calendarDays(days[0] as number), 'UTC'));
+  const abs = epochSec(at);
+  if (abs > rel || abs <= rel - 86_400n) {
+    return { kind: 'conflict', refs: refsOfClaims(idx, cites, trial as Claims<FieldValue>), reason: 'the stated trial end does not match the stated trial length' };
+  }
+  return { kind: 'absolute', at, cites };
 }
 
 type AbsenceCites = ReadonlyMap<Absence, Claims<FieldValue>>;
@@ -163,7 +273,10 @@ function absenceCites(snippetIds: Iterable<string>, idx: CaptureIndex): Map<Abse
   return out;
 }
 
-function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string>, recurrenceUnparsed: boolean, absent: AbsenceCites): BuiltOption {
+function buildOption(
+  o: OptionClaims, idx: CaptureIndex, unsupported: Set<string>, recurrenceUnparsed: boolean, absent: AbsenceCites,
+  series: SeriesCadence | 'none' | 'mixed' | null, trialEnd: TrialEnd, scope: readonly ScopeQuote[],
+): BuiltOption {
   const oneTimeCites = o.recurringPeriod.filter((c) => c.value === 'one_time' && isOneTimePurchaseQuote(c.cite.quote));
   const periods = distinctValues(o.recurringPeriod);
   const onlyOneTime = periods.length === 1 && periods[0] === 'one_time';
@@ -185,24 +298,27 @@ function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string
   else if (counts.length === 0) fixedCharges = unknownF('fixedCharges.count');
   else if (amts.length === 0) fixedCharges = unknownF('fixedCharges.amount');
   else {
-    const cad = seriesCadence([...o.fixedChargeCount, ...o.fixedChargeAmount] as Claims<FieldValue>, idx);
+    const cad = series ?? 'none';
     if (cad === 'none') fixedCharges = unknownF('fixedCharges.period', 'series cadence not stated in the cited wording');
     else if (cad === 'mixed') fixedCharges = conflictF(refsOfClaims(idx, o.fixedChargeCount, o.fixedChargeAmount), 'series cadence wording disagrees');
     else {
       const period = cad.cadence.unit === 'day' ? calendarDays(cad.cadence.n) : calendarMonths(cad.cadence.n);
+      const dated = seriesSchedule(scope, counts[0] as number, period);
       // First further charge = one cadence period after purchase. When the cadence is part of the cited
       // series wording ("then 2 more boxes …, delivered weekly") that is what the wording states; when it
       // was taken from another sentence, the timing is an assumption and is reported (blocks SUPPORTED).
       const MONTHS = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*';
-      const dated = new RegExp(`\\b\\d{1,2} ${MONTHS} \\d{4}\\b|\\b${MONTHS} \\d{1,2},? \\d{4}\\b|\\b\\d{4}-\\d{2}-\\d{2}\\b`, 'i');
+      const datedRe = new RegExp(`\\b\\d{1,2} ${MONTHS} \\d{4}\\b|\\b${MONTHS} \\d{1,2},? \\d{4}\\b|\\b\\d{4}-\\d{2}-\\d{2}\\b`, 'i');
       const seriesSnippets = new Set([...o.fixedChargeCount, ...o.fixedChargeAmount].map((c) => c.cite.evidenceId));
-      const explicitDates = [...seriesSnippets].some((ev) => dated.test(idx.byId.get(ev)?.norm ?? ''));
-      // Explicit charge/ship dates on the page may not match the assumed rhythm: report it (blocks SUPPORTED).
-      if (cad.extra.length > 0 || explicitDates) unsupported.add('fixed_series_first_charge_assumed');
+      const explicitDates = [...seriesSnippets].some((ev) => datedRe.test(idx.byId.get(ev)?.norm ?? ''));
+      // Explicit charge/ship dates on the page may not match the assumed rhythm: report it (blocks SUPPORTED),
+      // unless the page's own dated schedule gives the first series charge (SP-2).
+      if (!dated && (cad.extra.length > 0 || explicitDates)) unsupported.add('fixed_series_first_charge_assumed');
+      const first: TimeRef = dated ? { kind: 'absolute', at: dated.first } : { kind: 'after_purchase', offset: period };
       fixedCharges = {
         kind: 'observed',
-        value: { amount: usd(amts[0] as string), count: counts[0] as number, period, first: { kind: 'after_purchase', offset: period } },
-        refs: refsOfClaims(idx, o.fixedChargeCount, o.fixedChargeAmount, cad.extra),
+        value: { amount: usd(amts[0] as string), count: counts[0] as number, period, first },
+        refs: refsOfClaims(idx, o.fixedChargeCount, o.fixedChargeAmount, cad.extra, dated?.cites ?? []),
       };
     }
   }
@@ -224,12 +340,15 @@ function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string
     else if (trials.length > 1) recurring = conflictF(conflictRefs(idx, o.trialDays as Claims<FieldValue>));
     else if (hasSeries) { unsupported.add('recurrence_after_intro_series'); recurring = unknownF('recurring.first', 'recurrence after a fixed series is not modelled'); }
     else if (trials.length === 0) recurring = unknownF('recurring.first', 'first renewal date not evidenced');
+    else if (trialEnd.kind === 'conflict') recurring = conflictF(trialEnd.refs, trialEnd.reason);
     else {
       recurringFromTrial = true;
+      // SP-4: the page's own absolute trial end, when stated and consistent, rather than purchase + N days.
+      const first: TimeRef = trialEnd.kind === 'absolute' ? { kind: 'absolute', at: trialEnd.at } : { kind: 'after_purchase', offset: calendarDays(trials[0] as number) };
       recurring = {
         kind: 'observed',
-        value: { amount: usd(ra[0] as string), period: periodDuration(periods[0] as Exclude<Period, 'one_time'>), first: { kind: 'after_purchase', offset: calendarDays(trials[0] as number) } },
-        refs: refsOfClaims(idx, o.recurringAmount, o.recurringPeriod, o.trialDays),
+        value: { amount: usd(ra[0] as string), period: periodDuration(periods[0] as Exclude<Period, 'one_time'>), first },
+        refs: refsOfClaims(idx, o.recurringAmount, o.recurringPeriod, o.trialDays, trialEnd.kind === 'absolute' ? trialEnd.cites : []),
       };
     }
   } else recurring = o.recurringAmount.length > 0 ? unknownF('recurring.period') : unknownF('recurring');
@@ -255,7 +374,7 @@ function buildOption(o: OptionClaims, idx: CaptureIndex, unsupported: Set<string
     minimumTermPeriods: oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : absent.get('minimumTermPeriods') ? { kind: 'not_applicable', refs: refsOfClaims(idx, absent.get('minimumTermPeriods') ?? []) } : unknownF('minimumTermPeriods'),
     exitFee: oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : absent.get('exitFee') ? { kind: 'not_applicable', refs: refsOfClaims(idx, absent.get('exitFee') ?? []) } : unknownF('exitFee'),
   };
-  return { option, trial: o.trialDays, recurringFromTrial };
+  return { option, trial: o.trialDays, recurringFromTrial, trialEnd };
 }
 
 /**
@@ -337,17 +456,34 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
   };
 
   scanUnsupported(capture, idx, ctx, unsupported);
-  const recurrenceUnparsed = idx.visible.some((s) => hasUnparsedRecurrence(s.text));
   // Absence sentences: an option's own scope (label, controlId group, name-scoped text) plus page-level
   // text, which applies to every option (an unqualified whole sentence has no plan scope).
   const sc = buildScopes(capture, idx);
   const boxIds = new Set(capture.controls.filter((c) => c.kind === 'checkbox').map((c) => c.controlId));
   const addOnText = new Set(idx.visible.filter((x) => capture.controls.some((c) => c.kind === 'checkbox' && c.labelEvidenceId === x.evidenceId) || (x.controlId !== undefined && boxIds.has(x.controlId))).map((x) => x.evidenceId));
   const pageIds = sc.pageLevel.map((x) => x.evidenceId).filter((ev) => !addOnText.has(ev));
-  const built = uniqueOptions.map((o) => {
+  const allIds = idx.visible.map((x) => x.evidenceId).filter((ev) => !addOnText.has(ev));
+  const prepared = uniqueOptions.map((o) => {
+    const labelEv = o.labelCite.evidenceId;
+    // The option's own scope for cadence / trial-end statements (multi-option pages: no un-named page text).
+    const scope = sc.radios.length === 0
+      ? optionQuotes(allIds, idx, () => true)
+      : optionQuotes([...(sc.optionScope(labelEv) ?? []), ...sc.optionRuns(labelEv).keys()].filter((ev) => !addOnText.has(ev)), idx, (ev, q) => sc.quoteInOption(labelEv, ev, q));
+    return { o, scope, series: seriesFor(o, scope), trialEnd: trialEndOf(o.trialDays, scope, idx, capture.capturedAt) };
+  });
+  // Review C1 + SP-2: unparsed recurrence wording blocks evidenced absences, except a cadence phrase
+  // consumed as the cadence of an evidenced finite series (other recurrence wording in that quote still counts).
+  const consumed = new Map<string, string[]>();
+  for (const p of prepared) if (p.series !== null && typeof p.series === 'object') for (const c of p.series.consumed) consumed.set(c.evidenceId, [...(consumed.get(c.evidenceId) ?? []), c.quote]);
+  const recurrenceUnparsed = idx.visible.some((s) => {
+    let t = idx.byId.get(s.evidenceId)?.norm ?? normalizeText(s.text);
+    for (const q of consumed.get(s.evidenceId) ?? []) { const at = t.indexOf(q); if (at >= 0) t = `${t.slice(0, at)}${stripSeriesCadence(q)}${t.slice(at + q.length)}`; }
+    return hasUnparsedRecurrence(t);
+  });
+  const built = prepared.map(({ o, scope, series, trialEnd }) => {
     const own = sc.optionScope(o.labelCite.evidenceId);
-    const ids = sc.radios.length === 0 ? idx.visible.map((x) => x.evidenceId).filter((ev) => !addOnText.has(ev)) : [...(own ?? []), ...pageIds];
-    return buildOption(o, idx, unsupported, recurrenceUnparsed, absenceCites(new Set(ids), idx));
+    const ids = sc.radios.length === 0 ? allIds : [...(own ?? []), ...pageIds];
+    return buildOption(o, idx, unsupported, recurrenceUnparsed, absenceCites(new Set(ids), idx), series, trialEnd, scope);
   });
 
   // selected option: the checked radio whose label is the option's label evidence.
@@ -370,7 +506,11 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
   else if (deadlines.length === 0) cutoff = unknownF('cancellation.cutoff', 'no cancellation deadline wording');
   else if (!selected || selected.trial.length === 0 || trialVals.length !== 1) cutoff = unknownF('cancellation.cutoff', 'deadline refers to a date that is not evidenced');
   else if (deadlines[0] === 'before_renewal' && !selected.recurringFromTrial) cutoff = unknownF('cancellation.cutoff', 'renewal date not evidenced');
-  else cutoff = { kind: 'observed', value: { kind: 'after_purchase', offset: calendarDays(trialVals[0] as number) }, refs: refsOfClaims(idx, cancel.deadline, selected.trial) };
+  else if (selected.trialEnd.kind === 'conflict') cutoff = conflictF(selected.trialEnd.refs, selected.trialEnd.reason);
+  else if (selected.trialEnd.kind === 'absolute') {
+    // SP-4: the deadline refers to the trial end, which the page states as an instant.
+    cutoff = { kind: 'observed', value: { kind: 'absolute', at: selected.trialEnd.at }, refs: refsOfClaims(idx, cancel.deadline, selected.trial, selected.trialEnd.cites) };
+  } else cutoff = { kind: 'observed', value: { kind: 'after_purchase', offset: calendarDays(trialVals[0] as number) }, refs: refsOfClaims(idx, cancel.deadline, selected.trial) };
   const cancellation: Cancellation = {
     effectiveOn: factFrom(idx, cancel.effectiveOn, 'cancellation.effectiveOn', (v) => v),
     processing: factFrom(idx, cancel.processingMaxHours, 'cancellation.processing', (h) => ({ maxSec: (BigInt(h) * 3600n).toString(), maxClosed: true })),

@@ -11,6 +11,8 @@
  *    order). With no radios the page is one option ('main') labelled by its first visible heading.
  *  - With radios, option fields are read from that option's own label snippet; page-level
  *    snippets (not any control's label) also feed option fields when there is exactly one option.
+ *    With several options, page-level text feeds an option when it names only that option, or (for
+ *    a paragraph naming several options) when the quote lies in that option's sentence run (scope.ts).
  *    Page-level fee-inclusion wording ("Taxes and delivery are included") applies to every option.
  *  - Cancellation fields are read from every visible snippet except add-on (checkbox) labels.
  *  - Add-ons come from checkbox controls with visible labels; fields from their own label only.
@@ -30,7 +32,7 @@ function preferred(field: FieldId, q: string): boolean {
 }
 
 /** All claims for `field` from `snippets`: per snippet and value, the best (preferred, shortest, earliest) quote. */
-function claimsFor<T extends FieldValue>(field: FieldId, snippets: readonly Snippet[], idx: CaptureIndex): Claims<T> {
+function claimsFor<T extends FieldValue>(field: FieldId, snippets: readonly Snippet[], idx: CaptureIndex, allow?: (evidenceId: string, quote: string) => boolean): Claims<T> {
   const out: Claims<T> = [];
   for (const s of snippets) {
     const best = new Map<string, { q: string; pref: boolean; pos: number; value: FieldValue }>();
@@ -38,6 +40,7 @@ function claimsFor<T extends FieldValue>(field: FieldId, snippets: readonly Snip
     for (const q of candidateQuotes(s.text)) {
       const g = groundValue(field, { evidenceId: s.evidenceId, quote: q }, idx);
       if (!g.ok) continue;
+      if (allow && !allow(s.evidenceId, g.cite.quote)) continue;
       const key = `${typeof g.value}:${String(g.value)}`;
       const cand = { q: g.cite.quote, pref: preferred(field, q), pos: norm.indexOf(g.cite.quote), value: g.value };
       const cur = best.get(key);
@@ -80,7 +83,8 @@ export function rulesClaims(capture: CaptureResult): ClaimSet | null {
   const byOrder = (xs: Iterable<Snippet>): Snippet[] => [...xs].sort((x, y) => x.order - y.order || (x.evidenceId < y.evidenceId ? -1 : 1));
   const pageLevel = sc.pageLevel.filter((s) => !addOnText.has(s.evidenceId));
 
-  type Anchor = { key: string; label: Snippet; scope: Snippet[] };
+  /** `allow`: quote-level filter for sentence-run snippets (scope.ts); absent = the whole scope is the option's. */
+  type Anchor = { key: string; label: Snippet; scope: Snippet[]; allow?: (evidenceId: string, quote: string) => boolean };
   const anchors: Anchor[] = [];
   const used = new Set<string>();
   const radios = byOrder(sc.radios.map((r) => snip(r.labelEvidenceId)).filter((x): x is Snippet => x !== undefined))
@@ -88,8 +92,12 @@ export function rulesClaims(capture: CaptureResult): ClaimSet | null {
   if (radios.length > 0) {
     for (const { r, s } of radios.slice(0, 6)) {
       if (!r) continue;
-      const ids = sc.optionScope(s.evidenceId) ?? new Set([s.evidenceId]);
-      anchors.push({ key: optionKeyOf(r.controlId, used), label: s, scope: byOrder([...ids].map(snip).filter((x): x is Snippet => x !== undefined && !addOnText.has(x.evidenceId))) });
+      const ids = new Set([...(sc.optionScope(s.evidenceId) ?? [s.evidenceId]), ...sc.optionRuns(s.evidenceId).keys()]);
+      const labelEv = s.evidenceId;
+      anchors.push({
+        key: optionKeyOf(r.controlId, used), label: s, allow: (ev, q) => sc.quoteInOption(labelEv, ev, q),
+        scope: byOrder([...ids].map(snip).filter((x): x is Snippet => x !== undefined && !addOnText.has(x.evidenceId))),
+      });
     }
   } else {
     const all = idx.visible.filter((s) => !addOnText.has(s.evidenceId) && !capture.controls.some((c) => c.labelEvidenceId === s.evidenceId));
@@ -103,7 +111,11 @@ export function rulesClaims(capture: CaptureResult): ClaimSet | null {
     if (!cite) continue;
     const feeScope = byOrder(new Map([...a.scope, ...pageLevel].map((s) => [s.evidenceId, s])).values());
     const o = { optionKey: a.key, label: cite.quote, labelCite: cite } as OptionClaims;
-    for (const f of OPTION_FIELDS) (o[f] as Claims<FieldValue>) = claimsFor(f, f === 'extraFeesIncluded' ? feeScope : a.scope, idx);
+    for (const f of OPTION_FIELDS) {
+      (o[f] as Claims<FieldValue>) = f === 'extraFeesIncluded'
+        ? claimsFor(f, feeScope, idx, a.allow ? (ev, q) => pageLevel.some((p) => p.evidenceId === ev) || (a.allow?.(ev, q) ?? false) : undefined)
+        : claimsFor(f, a.scope, idx, a.allow);
+    }
     options.push(o);
   }
   if (options.length === 0) return null;
