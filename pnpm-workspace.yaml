@@ -1,0 +1,6 @@
+packages:
+  - "packages/*"
+  - "apps/*"
+# Supply-chain hardening (ADR-011): no lifecycle scripts except allowlisted, and a release-age floor.
+onlyBuiltDependencies: []
+minimumReleaseAge: 10080

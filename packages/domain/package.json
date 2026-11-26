@@ -1,0 +1,13 @@
+{
+  "name": "@sd/domain",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "temporal-polyfill": "1.0.8",
+    "zod": "4.6.7"
+  }
+}

@@ -1,0 +1,78 @@
+// @ts-check
+import js from '@eslint/js';
+import tseslint from 'typescript-eslint';
+import globals from 'globals';
+
+const NETWORK_BANS = [
+  { name: 'fetch', message: 'Private code must not perform network I/O (ADR-002/003).' },
+  { name: 'XMLHttpRequest', message: 'Private code must not perform network I/O.' },
+  { name: 'WebSocket', message: 'Private code must not perform network I/O.' },
+  { name: 'EventSource', message: 'Private code must not perform network I/O.' },
+  { name: 'Image', message: 'Image loads are an egress channel.' },
+];
+const NETWORK_PROPS = [
+  { object: 'navigator', property: 'sendBeacon', message: 'Egress channel.' },
+  { object: 'window', property: 'fetch', message: 'Egress channel.' },
+  { object: 'globalThis', property: 'fetch', message: 'Egress channel.' },
+  { object: 'window', property: 'open', message: 'Navigation egress.' },
+  { object: 'window', property: 'postMessage', message: 'Cross-context channel forbidden (ADR-005).' },
+  { property: 'countTokens', message: 'countTokens can reach the cloud (Firebase #10635). Forbidden in private code.' },
+  { property: 'innerHTML', message: 'Unsafe HTML sink (ADR-007).' },
+  { property: 'outerHTML', message: 'Unsafe HTML sink (ADR-007).' },
+  { property: 'insertAdjacentHTML', message: 'Unsafe HTML sink (ADR-007).' },
+];
+
+export default tseslint.config(
+  { ignores: ['**/dist/**', '**/node_modules/**', 'coverage/**', 'test-results/**', 'playwright-report/**', 'evidence/**'] },
+  js.configs.recommended,
+  ...tseslint.configs.strict,
+  {
+    languageOptions: { globals: { ...globals.browser, ...globals.node } },
+    rules: {
+      'no-eval': 'error',
+      'no-implied-eval': 'error',
+      'no-new-func': 'error',
+      '@typescript-eslint/no-explicit-any': 'error',
+    },
+  },
+  {
+    // Pure packages: no IO, no DOM, no clock, no randomness.
+    files: ['packages/domain/src/**/*.ts', 'packages/engine/src/**/*.ts'],
+    rules: {
+      'no-restricted-globals': ['error', ...NETWORK_BANS,
+        { name: 'document', message: 'Engine/domain are pure (no DOM).' },
+        { name: 'localStorage', message: 'Engine/domain are pure (no storage).' },
+        { name: 'indexedDB', message: 'Engine/domain are pure (no storage).' },
+        { name: 'chrome', message: 'Engine/domain are pure (no extension APIs).' }],
+      'no-restricted-properties': ['error', ...NETWORK_PROPS,
+        { object: 'Date', property: 'now', message: 'Engine is pure: clock must be passed in.' },
+        { object: 'Math', property: 'random', message: 'Engine is deterministic.' }],
+      'no-restricted-syntax': ['error',
+        { selector: "NewExpression[callee.name='Date'][arguments.length=0]", message: 'Engine is pure: clock must be passed in.' }],
+    },
+  },
+  {
+    // Private extension + local inference: no network.
+    files: ['apps/extension/src/**/*.ts', 'packages/ai-local/src/**/*.ts'],
+    rules: {
+      'no-restricted-globals': ['error', ...NETWORK_BANS],
+      'no-restricted-properties': ['error', ...NETWORK_PROPS],
+      'no-restricted-imports': ['error', { patterns: [
+        { group: ['@sd/ai-cloud', '@sd/ai-cloud/*'], message: 'Extension must never import the cloud adapter.' },
+        { group: ['firebase/app-check', 'firebase/remote-config', 'firebase/analytics', 'firebase/installations', 'firebase/auth', 'firebase/firestore', 'firebase/functions', 'firebase/performance', 'firebase/messaging', 'firebase/storage', 'firebase/database'], message: 'Private build imports only firebase/app + firebase/ai (ADR-003).' },
+        { group: ['@sd/testkit', '@sd/testkit/*'], message: 'Test kit is never shipped.' },
+      ] }],
+    },
+  },
+  {
+    // Content scripts additionally cannot navigate or open tabs.
+    files: ['apps/extension/src/content/**/*.ts'],
+    rules: {
+      'no-restricted-properties': ['error', ...NETWORK_PROPS,
+        { object: 'location', property: 'assign', message: 'Navigation egress.' },
+        { object: 'location', property: 'replace', message: 'Navigation egress.' },
+        { property: 'src', message: 'Resource loads are egress from the merchant origin.' },
+        { property: 'href', message: 'Resource/navigation egress from merchant origin.' }],
+    },
+  },
+);

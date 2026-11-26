@@ -1,0 +1,24 @@
+/** Confirmed consumer intent (REVIEW §3.6). Unconfirmed intent is rejected at the type level. */
+import { z } from 'zod';
+import { CurrencySchema, MoneySchema } from './money.js';
+import { InstantSchema } from './time.js';
+
+export const RecurrencePolicySchema = z.enum(['recurring_ok', 'no_renewal_charge', 'no_auto_enrolment']);
+export type RecurrencePolicy = z.infer<typeof RecurrencePolicySchema>;
+
+export const IntentSchema = z.strictObject({
+  id: z.string().min(1).max(64),
+  revision: z.string().min(1).max(64),
+  currency: CurrencySchema,
+  /** Half-open horizon [purchaseAt, horizonEnd). maxTotal compares Σcharges+fees−refunds inside it. */
+  horizonEnd: InstantSchema,
+  maxTotal: MoneySchema.optional(),
+  maxExitFee: MoneySchema.optional(),
+  quantity: z.strictObject({ op: z.enum(['eq', 'le', 'ge']), n: z.number().int().min(0).max(10000) }).optional(),
+  recurrencePolicy: RecurrencePolicySchema,
+  /** Consumer needs access at least until this instant (exclusive end not required). */
+  accessUntil: InstantSchema.optional(),
+  explicitlyConfirmed: z.literal(true),
+  confirmedAt: InstantSchema,
+});
+export type Intent = z.infer<typeof IntentSchema>;

@@ -1,0 +1,14 @@
+{
+  "name": "@sd/ai-local",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@sd/domain": "workspace:*",
+    "firebase": "13.4.0",
+    "zod": "4.6.7"
+  }
+}
