@@ -9,7 +9,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { money } from '@sd/domain';
 import { Compare, ComparisonView } from '../src/Compare.js';
 import { DEMO_CASES } from '../src/demo.js';
-import type { ComparisonResult } from '../../../../packages/engine/src/compare.js';
+import type { ComparisonResult } from '@sd/engine';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

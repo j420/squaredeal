@@ -6,11 +6,9 @@
  */
 import { useMemo, useState } from 'react';
 import { formatInstantUTC, formatMoney, type EvidenceRef, type Instant, type Intent } from '@sd/domain';
-// compare.ts is not yet re-exported from @sd/engine's entry point (index.ts belongs to another
-// lane); switch to '@sd/engine' once the export is added.
 import {
   compareOffers, type CompareCriterion, type CompareOfferInput, type ComparisonResult, type NotComparableCode, type RankedOffer,
-} from '../../../../packages/engine/src/compare.js';
+} from '@sd/engine';
 import { DEMO_CASES } from './demo.js';
 import { toInstant } from './logic.js';
 

@@ -15,6 +15,7 @@ export { validateInput } from './validate.js';
 export { trueTotal } from './total.js';
 export { QUESTION_TEMPLATES } from './clarify.js';
 export { fieldDescriptors, optionField, cancelField, addOnField } from './fields.js';
+export * from './compare.js';
 
 export const ASSUMPTIONS: readonly string[] = [
   'Horizon is half-open [purchase, intent.horizonEnd); only cashflows inside it are totalled. The 24-month horizon cap is engine policy computed in UTC.',
