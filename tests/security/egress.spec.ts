@@ -194,7 +194,7 @@ test.describe('TEST build — channels the CSP does not govern (navigation, WebR
       expect(nav.winopen).toMatch(/^threw:SecurityError/);
       expect(nav.tabscreate).toMatch(/^rejected:SecurityError/);
       const rtc = await page.evaluate((port) => globalThis.__sdProbe.webrtcProbe(port), e.sink.port);
-      expect(rtc).toBe('unavailable');
+      expect(rtc).toMatch(/^threw:SecurityError/); // refusing constructor (counted by the F39 meter), no peer connection is created
       await page.waitForTimeout(1500);
       expect(canaryHits(e)).toEqual([]);
       expect(udpCanary(e)).toEqual([]);
@@ -237,6 +237,46 @@ test.describe('owner real-Nano harness page (test build)', () => {
       console.log(`[observation] harness capability in this Chromium: ${cap}`);
       await page.waitForTimeout(500);
       expect(errors).toEqual([]);
+      expect(canaryHits(e)).toEqual([]);
+    } finally { await teardown(e); }
+  });
+});
+
+test.describe('F39 privacy meter records CSP-blocked attempts (test build)', () => {
+  test('egress probes from the panel page are blocked, counted by the meter (≥ 1), and the log holds no URL; zero sink hits', async () => {
+    const e = await launch('test');
+    try {
+      const page = await e.ctx.newPage();
+      await page.goto(`chrome-extension://${e.id}/panel.html`);
+      await expect(page.getByRole('heading', { name: 'Square Deal' })).toBeVisible();
+      await expect(page.getByText('0 blocked network attempts')).toBeVisible();
+      await expect(page.getByText('0 discarded non-local results')).toBeVisible();
+      // Egress probes from the panel document itself (CSP connect-src / img-src 'none' for foreign hosts).
+      const r = await page.evaluate(async (b) => {
+        const out: string[] = [];
+        try { await fetch(`${b}/panel-fetch?c=SDCANARY-CHECKOUT-7f3a91`); out.push('fetch:resolved'); } catch { out.push('fetch:rejected'); }
+        const img = new Image(); img.src = `${b}/panel-img?c=SDCANARY-CHECKOUT-7f3a91`; out.push('img:set');
+        await new Promise((res) => setTimeout(res, 500));
+        return out;
+      }, 'http://exfil.sd-canary.test');
+      expect(r).toContain('fetch:rejected');
+      const meter = page.getByText(/^\d+ blocked network attempts?$/);
+      await expect(meter).not.toHaveText('0 blocked network attempts');
+      const count = async (): Promise<number> => Number(/^(\d+)/.exec((await meter.textContent()) ?? '')?.[1] ?? '0');
+      const n = await count();
+      console.log(`[observation] panel meter after real fetch/img probes: ${n} blocked network attempt(s)`);
+      expect(n).toBeGreaterThanOrEqual(1);
+      // A refusal by boot.ts hardening (not governed by the CSP) is counted too: exactly one more.
+      const w = await page.evaluate((b) => { try { window.open(`${b}/panel-open?c=SDCANARY-CHECKOUT-7f3a91`); return 'opened'; } catch (err) { return `threw:${(err as Error).name}`; } }, 'http://exfil.sd-canary.test');
+      expect(w).toBe('threw:SecurityError');
+      await expect.poll(count).toBe(n + 1);
+      // Kinds are not merged: nothing here is a discarded model result.
+      await expect(page.getByText('0 discarded non-local results')).toBeVisible();
+      // The rendered panel never shows the blocked URL or canary.
+      const body = await page.locator('body').innerText();
+      expect(body).not.toContain('sd-canary');
+      expect(body).not.toContain('SDCANARY');
+      await page.waitForTimeout(1000);
       expect(canaryHits(e)).toEqual([]);
     } finally { await teardown(e); }
   });

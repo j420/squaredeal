@@ -14,7 +14,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CaptureResult, Instant, Intent, LocalCapability } from '@sd/domain';
 import { scanPatterns } from '@sd/extract';
-import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type LocalLaneInput, type PackInput, type PackTestsInput, type PrivacyEvent } from '@sd/ui';
+import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type LocalLaneInput, type PackInput, type PackTestsInput, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
 import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
 import type { PanelController, PanelState, PackTests } from './controller.js';
 import { observeRecords } from './observed-records.js';
@@ -30,12 +30,40 @@ export type LocalAi = {
   arm(onProgress: (fraction: number) => void): Promise<LocalCapability>;
 };
 
-/** Content-free privacy log (GuardedLocalModel onEvent). */
+/**
+ * Content-free privacy log (GuardedLocalModel onEvent + boot.ts blocked attempts). Bounded: it keeps
+ * the last MAX events, and older ones are folded into one leading 'summary' event with the same
+ * counting rules as the meter (foldPrivacyEvent), so the counts stay exact while memory is fixed.
+ * push is O(1) amortized; the immutable snapshot is rebuilt at most once per change, when read.
+ */
 export class PrivacyLog {
+  static readonly MAX = 200;
   #events: PrivacyEvent[] = [];
+  #folded: PrivacyCounts | null = null;
+  #foldedCount = 0;
+  #snapshot: readonly PrivacyEvent[] = [];
+  #dirty = false;
   #listeners = new Set<() => void>();
-  readonly push = (e: PrivacyEvent): void => { this.#events = [...this.#events, e]; for (const l of this.#listeners) l(); };
-  readonly snapshot = (): readonly PrivacyEvent[] => this.#events;
+  readonly push = (e: PrivacyEvent): void => {
+    this.#events.push(e);
+    if (this.#events.length > 2 * PrivacyLog.MAX) {
+      // Fold the oldest half in one splice: amortized O(1) per push instead of a shift per push.
+      for (const old of this.#events.splice(0, this.#events.length - PrivacyLog.MAX)) { this.#folded = foldPrivacyEvent(this.#folded ?? EMPTY_PRIVACY_COUNTS, old); this.#foldedCount++; }
+    }
+    this.#dirty = true;
+    for (const l of this.#listeners) l();
+  };
+  readonly snapshot = (): readonly PrivacyEvent[] => {
+    if (this.#dirty) {
+      const keep = this.#events.length > PrivacyLog.MAX ? this.#events.slice(-PrivacyLog.MAX) : this.#events.slice();
+      const extra = this.#events.slice(0, this.#events.length - keep.length);
+      const counts = extra.reduce(foldPrivacyEvent, this.#folded ?? EMPTY_PRIVACY_COUNTS);
+      const folded = this.#foldedCount + extra.length;
+      this.#snapshot = Object.freeze(folded > 0 ? [{ type: 'summary' as const, counts, folded, at: keep[0]?.at ?? 0 }, ...keep] : keep);
+      this.#dirty = false;
+    }
+    return this.#snapshot;
+  };
   readonly subscribe = (fn: () => void): (() => void) => { this.#listeners.add(fn); return () => { this.#listeners.delete(fn); }; };
 }
 
@@ -85,7 +113,7 @@ function captureStatus(s: PanelState): CaptureStatus {
 
 /** Provenance from the ACTUAL extraction: the device label only for an accepted on-device result. */
 export function localLane(s: PanelState): LocalLaneInput {
-  if (s.phase !== 'ready' && s.phase !== 'stale') return { kind: 'not_run' };
+  if (s.phase !== 'ready' && s.phase !== 'stale') return s.phase === 'extracting' ? { kind: 'running' } : { kind: 'not_run' };
   const x = s.extraction;
   if (x.source === 'on_device' && x.modelOutcome === 'accepted' && x.local?.ok && x.local.source === 'on_device') {
     return { kind: 'inference', outcome: { ok: true, source: 'on_device', ...(x.local.durationMs !== undefined ? { durationMs: x.local.durationMs } : {}) } };
