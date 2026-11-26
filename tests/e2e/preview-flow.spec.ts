@@ -268,3 +268,40 @@ for (const width of [1280, 390]) {
     expect(preAxeViolations).toEqual([]);
   });
 }
+
+// ── F03 Promise Tests (WP2; appended) ───────────────────────────────────────────────────────
+test('F03 promise tests: exact "cancel at any time" wording is quoted and tested at three times; the paraphrase is not', async ({ page }) => {
+  const w = await watch(page);
+  const promises = () => panel(page).locator('.sd-promises');
+  await page.goto(`${previewUrl}#s=stream-monthly-a&t=${T}&m=none`);
+  await check(page);
+  await confirmIntent(page);
+  await expect(crash(page)).toBeVisible();
+  await expect(promises().getByRole('heading', { name: 'Promise tests: “cancel anytime”' })).toBeVisible();
+  await expect(promises().locator('.sd-promise > figure blockquote').first()).toHaveText('“You can cancel at any time.”');
+  const items = promises().getByRole('list', { name: 'Cancellation times tested' }).first().locator(':scope > li');
+  await expect(items).toHaveCount(3);
+  const statuses = await items.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset['status'] ?? ''));
+  for (const s of statuses) expect(['hold', 'fail', 'unknown']).toContain(s);
+  const words = await items.locator('.sd-pill__word').allTextContents();
+  expect(words.every((x) => ['Holds', 'Fails', 'Can’t tell'].includes(x))).toBe(true);
+  await expect(promises()).toContainText('model-based check');
+  await expect(promises()).toContainText('not legal advice');
+  await expect(promises()).not.toContainText(/guarantee/i);
+  console.log(`[observation] stream-monthly-a promise cases: ${JSON.stringify(statuses)} — ${JSON.stringify(await items.locator(':scope > p:not(.sd-muted)').allTextContents())}`);
+  await panel(page).evaluate((root) => { for (const d of root.querySelectorAll('details')) d.open = true; });
+  const ax = await new AxeBuilder({ page }).include('#sd-preview-panel').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  expect(severe(ax.violations as AxeViolation[])).toEqual([]);
+
+  // Same page with paraphrased terms ("Cancel whenever you like"): no exact phrase → nothing to test.
+  await page.goto(`${previewUrl}#s=stream-monthly-a&t=${T}&m=paraphrase`);
+  await page.reload();
+  await check(page);
+  await confirmIntent(page);
+  await expect(crash(page)).toBeVisible();
+  await expect(promises()).toContainText('nothing to test');
+  await expect(promises().locator('.sd-promise-case')).toHaveCount(0);
+  expect(w.external).toEqual([]);
+  expect(await w.violations()).toEqual([]);
+  expect(w.errors).toEqual([]);
+});

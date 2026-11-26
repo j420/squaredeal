@@ -6,6 +6,8 @@
  */
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Instant, Intent } from '@sd/domain';
+import { EngineInputError, testPromise, type PromiseTest } from '@sd/engine';
+import { extractPromises } from '@sd/extract';
 import { DecisionFlow, clarificationView, type CaptureStatus, type LocalLaneInput } from '@sd/ui';
 import type { PanelController, PanelState } from '../../../extension/src/panel/controller.js';
 import { EXCLUDED_ATTR } from './capture.js';
@@ -38,11 +40,37 @@ function useController(c: PanelController): PanelState {
   return s;
 }
 
+/** Most promise sentences tested per page (each runs three engine plans). */
+const MAX_PROMISES = 3;
+
+/**
+ * F03: exact "cancel anytime" sentences from the captured evidence (rules, no model), each tested by
+ * the pure engine against the compiled offer and the confirmed intent. null until both exist; on an
+ * engine input error the section is omitted rather than shown with a guessed result.
+ */
+function usePromiseTests(result: Extract<PanelState, { phase: 'ready' | 'stale' }> | null, clock: () => Instant): PromiseTest[] | null {
+  const offer = result?.offer ?? null;
+  const intent = result?.intent ?? null;
+  const evidence = result?.evidence ?? null;
+  return useMemo(() => {
+    if (!offer || !intent || !evidence) return null;
+    const now = clock();
+    try {
+      return extractPromises(evidence).promises.slice(0, MAX_PROMISES)
+        .map((p) => testPromise({ offer, intent, now, zone: 'UTC', promise: { kind: p.kind, ref: p.ref } }));
+    } catch (e) {
+      if (e instanceof EngineInputError) return null;
+      throw e;
+    }
+  }, [offer, intent, evidence, clock]);
+}
+
 export function PreviewPanel({ controller, clock }: { controller: PanelController; clock: () => Instant }): ReactNode {
   const s = useController(controller);
   const [intent, setIntent] = useState<Intent | null>(null);
   const result = s.phase === 'ready' || s.phase === 'stale' ? s : null;
   const registry = useMemo(() => new Map((result?.evidence ?? []).map((e) => [e.id, e])), [result?.evidence]);
+  const promiseTests = usePromiseTests(result, clock);
 
   return (
     <aside id={PANEL_ID} className="sd-root pv-panel" aria-labelledby="pv-panel-h" tabIndex={-1} {...excluded}>
@@ -80,6 +108,7 @@ export function PreviewPanel({ controller, clock }: { controller: PanelControlle
           void controller.answer(field, value, label);
         }}
         onIntentConfirmed={(i) => { setIntent(i); controller.setIntent(i); }}
+        promiseTests={promiseTests}
       />
       <p className="sd-muted pv-foot">Results model the page under stated assumptions. They are not legal advice and not a merchant guarantee.</p>
     </aside>
