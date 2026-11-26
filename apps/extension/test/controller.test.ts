@@ -120,4 +120,28 @@ describe('PanelController', () => {
     expect(s.capture.revision).toBe(REV2);
     expect(s.extraction.source).toBe('on_device');
   });
+
+  it('FutureLab setCancelAt re-runs the engine with the plan cancellation (no model)', async () => {
+    const { d, local } = deps({}, async () => ({ ok: true, value: emptyProposal, source: 'on_device', durationMs: 1, promptId: 'N1', promptVersion: 'v' }));
+    const c = new PanelController(d); c.setIntent(confirmed()); await c.check();
+    c.setCancelAt('2026-12-02T00:00:00Z');
+    const s = c.state; if (s.phase !== 'ready') throw new Error(s.phase);
+    expect(s.cancelAt).toBe('2026-12-02T00:00:00Z');
+    expect(s.verify?.worlds[0]?.plan.cancelRequestAt).toBe('2026-12-02T00:00:00Z');
+    expect(local!.generate).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers are recorded as user_report evidence, never merchant evidence', async () => {
+    const { d } = deps();
+    const c = new PanelController(d); c.setIntent(confirmed()); await c.check();
+    const ok = await c.answer('option:one_time.quantity', 1, '1 box');
+    expect(ok).toBe(true);
+    const s = c.state; if (s.phase !== 'ready') throw new Error(s.phase);
+    const ev = s.evidence.at(-1)!;
+    expect(ev.sourceKind).toBe('user_report');
+    expect(ev.captureMethod).toBe('user_report');
+    expect(ev.normalizedText).toBe('You said: 1 box');
+    expect(await c.answer('no.such.field', 1, 'x')).toBe(false);
+  });
 });
+

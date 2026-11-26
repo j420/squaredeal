@@ -13,7 +13,7 @@
  */
 import type { CaptureResult, Evidence, InferenceOutcome, Instant, Intent, Offer, OfferProposal, ResultSource } from '@sd/domain';
 import type { EngineDecision, TrueTotal } from '@sd/engine';
-import { evaluate, planExits, trueTotal } from '@sd/engine';
+import { evaluate, fieldDescriptors, planExits, trueTotal } from '@sd/engine';
 
 export type ExtractPort = {
   rules(capture: CaptureResult): OfferProposal;
@@ -41,7 +41,8 @@ export type PanelState =
   | {
       phase: 'ready' | 'stale';
       capture: CaptureResult; offer: Offer; evidence: Evidence[]; extraction: ExtractionSummary;
-      intent: Intent | null; verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null;
+      intent: Intent | null; cancelAt: Instant | null;
+      verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null;
     };
 
 export type ControllerDeps = {
@@ -57,6 +58,8 @@ export class PanelController {
   #currentRevision: string | null = null;
   #unsub: (() => void) | null = null;
   #intent: Intent | null = null;
+  #cancelAt: Instant | null = null;
+  #answerSeq = 0;
 
   constructor(deps: ControllerDeps) {
     this.#deps = deps;
@@ -113,7 +116,8 @@ export class PanelController {
     }
     const compiled = await ex.compile(proposal, capture, { now: this.#deps.now(), merchantKey: this.#deps.merchantKeyFor(capture), zone: 'UTC' });
     if (!alive() || this.#currentRevision !== capture.revision) return;
-    const base = { capture, offer: compiled.offer, evidence: compiled.evidence, extraction, intent: this.#intent };
+    this.#cancelAt = null;
+    const base = { capture, offer: compiled.offer, evidence: compiled.evidence, extraction, intent: this.#intent, cancelAt: null };
     this.#set({ phase: 'ready', ...base, ...this.#compute(compiled.offer, this.#intent) });
   }
 
@@ -126,15 +130,55 @@ export class PanelController {
     if (s.phase === 'stale') this.#set({ ...s, intent });
   }
 
+  /** FutureLab (F02): try a cancellation request time; engine only. */
+  setCancelAt(at: Instant | null): void {
+    this.#cancelAt = at;
+    const s = this.#state;
+    if (s.phase === 'ready') this.#set({ ...s, cancelAt: at, ...this.#compute(s.offer, s.intent) });
+  }
+
+  /**
+   * Clarification answer (F06/F08 user-guided). Recorded as a USER REPORT — its own Evidence record
+   * with sourceKind 'user_report' — never as merchant evidence. Engine only, no model.
+   */
+  async answer(fieldId: string, value: unknown, displayText: string): Promise<boolean> {
+    const s = this.#state;
+    if (s.phase !== 'ready') return false;
+    const d = fieldDescriptors(s.offer).find((x) => x.id === fieldId);
+    if (!d) return false;
+    const text = `You said: ${displayText}`.slice(0, 300);
+    const id = `ev_user_${++this.#answerSeq}`;
+    const digest = await sha256(text);
+    const ev: Evidence = {
+      id, sourceKind: 'user_report', scope: s.offer.scope, revision: s.capture.revision, normalizedText: text,
+      sanitizedOrigin: 'user', captureMethod: 'user_report', contentDigest: `sha256:${digest}`, capturedAt: this.#deps.now(),
+      visibility: 'visible', redaction: 'none',
+    };
+    const offer = d.replace(s.offer, { kind: 'observed', value, refs: [{ evidenceId: id, quote: text }] });
+    this.#set({ ...s, offer, evidence: [...s.evidence, ev], ...this.#compute(offer, s.intent) });
+    return true;
+  }
+
   #compute(offer: Offer, intent: Intent | null): { verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null } {
     if (!intent) return { verify: null, plan: null, total: null };
     const now = this.#deps.now();
-    const input = { offer, intent, now, zone: 'UTC' as const };
-    return { verify: evaluate(input), plan: planExits(input), total: trueTotal(input) };
+    const input = { offer, intent, now };
+    const plan = { optionId: offer.selectedOptionId, addOnIds: offer.addOns.filter((a) => a.initiallySelected).map((a) => a.id), purchaseAt: now, cancelRequestAt: this.#cancelAt };
+    try {
+      return { verify: evaluate({ ...input, plans: [plan] }), plan: planExits(input), total: trueTotal(input) };
+    } catch {
+      // EngineInputError: the compiled offer/intent is outside what the engine accepts. Fail closed.
+      try { return { verify: evaluate({ ...input, unavailable: true }), plan: null, total: null }; } catch { return { verify: null, plan: null, total: null }; }
+    }
   }
 }
 
 function evaluateStale(s: Extract<PanelState, { phase: 'ready' | 'stale' }>, now: Instant): EngineDecision | null {
   if (!s.intent) return null;
   return evaluate({ offer: s.offer, intent: s.intent, now, zone: 'UTC', stale: true });
+}
+
+async function sha256(text: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
