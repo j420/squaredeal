@@ -32,6 +32,32 @@ const NETWORK_PROPS = [
   { property: 'insertAdjacentHTML', message: 'Unsafe HTML sink (ADR-007).' },
 ];
 
+const EXTENSION_SYNTAX = [
+  // Navigation/egress-capable chrome APIs. chrome.tabs.sendMessage/query stay allowed (ADR-0005 messaging).
+  { selector: "MemberExpression[object.object.name='chrome'][object.property.name='tabs'][property.name=/^(create|update|duplicate|reload|goBack|goForward|captureVisibleTab)$/]", message: 'chrome.tabs navigation/capture API is egress outside CSP (ADR-0004).' },
+  { selector: "MemberExpression[object.object.name='chrome'][object.property.name=/^(windows|downloads|identity|webRequest|declarativeNetRequest|tabCapture|desktopCapture)$/]", message: 'chrome.* API that can cause egress outside CSP (ADR-0004).' },
+  { selector: "AssignmentExpression > MemberExpression.left[property.name=/^(href|src|action|formAction|srcdoc)$/]", message: 'URL-bearing DOM property assignment is an egress/navigation channel.' },
+  { selector: "CallExpression[callee.property.name='setAttribute'][arguments.0.value=/^(href|src|action|formaction|srcdoc|ping)$/]", message: 'URL-bearing attribute is an egress/navigation channel.' },
+];
+/** Page-acting constructs: in src/content/** only content/action.ts (F32's single audited write) may use them. */
+const PAGE_ACTING_PROPS = [
+  { object: 'Reflect', property: 'apply', message: 'Only content/action.ts may apply extracted methods (F32 single write path).' },
+  { object: 'Reflect', property: 'construct', message: 'Only content/action.ts may construct via Reflect (F32).' },
+  ...['dispatchEvent', 'click', 'submit', 'requestSubmit', 'focus', 'blur', 'reset', 'showPicker', 'setRangeText', 'execCommand',
+    'appendChild', 'insertBefore', 'removeChild', 'replaceChild', 'replaceWith', 'prepend', 'append', 'setAttribute', 'removeAttribute', 'toggleAttribute']
+    .map((property) => ({ property, message: `Page-acting DOM method "${property}" (or its prototype extraction) is banned in content scripts except content/action.ts (F32).` })),
+];
+const PAGE_ACTING_SYNTAX = [
+  { selector: "MemberExpression[property.name='set'][object.type='CallExpression'][object.callee.property.name='getOwnPropertyDescriptor']", message: 'Extracting a DOM property setter is banned in content scripts except content/action.ts (F32).' },
+  { selector: "AssignmentExpression > MemberExpression.left[property.name=/^(checked|value|selected|selectedIndex|indeterminate|textContent|innerText|outerText|nodeValue|data|disabled|hidden)$/]", message: 'DOM state writes are banned in content scripts except content/action.ts (F32).' },
+];
+
+const CONTENT_PROPS = [...NETWORK_PROPS,
+  { object: 'location', property: 'assign', message: 'Navigation egress.' },
+  { object: 'location', property: 'replace', message: 'Navigation egress.' },
+  { property: 'src', message: 'Resource loads are egress from the merchant origin.' },
+  { property: 'href', message: 'Resource/navigation egress from merchant origin.' }];
+
 export default tseslint.config(
   { ignores: ['.claude/**', '**/dist/**', '**/node_modules/**', 'coverage/**', 'test-results/**', 'playwright-report/**', 'evidence/**'] },
   js.configs.recommended,
@@ -72,13 +98,7 @@ export default tseslint.config(
         { group: ['firebase/app-check', 'firebase/remote-config', 'firebase/analytics', 'firebase/installations', 'firebase/auth', 'firebase/firestore', 'firebase/functions', 'firebase/performance', 'firebase/messaging', 'firebase/storage', 'firebase/database'], message: 'Private build imports only firebase/app + firebase/ai (ADR-003).' },
         { group: ['@sd/testkit', '@sd/testkit/*'], message: 'Test kit is never shipped.' },
       ] }],
-      'no-restricted-syntax': ['error',
-        // Navigation/egress-capable chrome APIs. chrome.tabs.sendMessage/query stay allowed (ADR-0005 messaging).
-        { selector: "MemberExpression[object.object.name='chrome'][object.property.name='tabs'][property.name=/^(create|update|duplicate|reload|goBack|goForward|captureVisibleTab)$/]", message: 'chrome.tabs navigation/capture API is egress outside CSP (ADR-0004).' },
-        { selector: "MemberExpression[object.object.name='chrome'][object.property.name=/^(windows|downloads|identity|webRequest|declarativeNetRequest|tabCapture|desktopCapture)$/]", message: 'chrome.* API that can cause egress outside CSP (ADR-0004).' },
-        { selector: "AssignmentExpression > MemberExpression.left[property.name=/^(href|src|action|formAction|srcdoc)$/]", message: 'URL-bearing DOM property assignment is an egress/navigation channel.' },
-        { selector: "CallExpression[callee.property.name='setAttribute'][arguments.0.value=/^(href|src|action|formaction|srcdoc|ping)$/]", message: 'URL-bearing attribute is an egress/navigation channel.' },
-      ],
+      'no-restricted-syntax': ['error', ...EXTENSION_SYNTAX],
     },
   },
   {
@@ -98,14 +118,12 @@ export default tseslint.config(
     },
   },
   {
-    // Content scripts additionally cannot navigate or open tabs.
+    // Content scripts additionally cannot navigate or open tabs, and cannot act on the page. The only
+    // exception is F32's single write site in content/action.ts, via inline, justified eslint-disable lines.
     files: ['apps/extension/src/content/**/*.ts'],
     rules: {
-      'no-restricted-properties': ['error', ...NETWORK_PROPS,
-        { object: 'location', property: 'assign', message: 'Navigation egress.' },
-        { object: 'location', property: 'replace', message: 'Navigation egress.' },
-        { property: 'src', message: 'Resource loads are egress from the merchant origin.' },
-        { property: 'href', message: 'Resource/navigation egress from merchant origin.' }],
+      'no-restricted-properties': ['error', ...CONTENT_PROPS, ...PAGE_ACTING_PROPS],
+      'no-restricted-syntax': ['error', ...EXTENSION_SYNTAX, ...PAGE_ACTING_SYNTAX],
     },
   },
   {

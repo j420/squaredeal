@@ -7,6 +7,8 @@
  *   panel → content : `sd.capture` (CaptureRequestSchema, strict)        → reply CaptureResult
  *   content → panel : `sd.revisionChanged` (RevisionChangedSchema) after a debounced mutation
  *                     changes the semantic revision.
+ *   panel → content : `sd.disarm` (DisarmRequestSchema, strict; packages/domain/src/action.ts)
+ *                     → reply `sd.actionObserved` (F32; handled entirely by ./action.ts).
  * Nothing else is accepted or sent. Messages are accepted only from this extension's own pages
  * (sender.id === runtime id AND sender.url on the extension origin). Deviation from the brief's
  * "no sender.tab" rule: ADR-004's fallback hosts the panel in a full extension TAB, which has a
@@ -14,12 +16,15 @@
  * is a web page) while still admitting that fallback.
  *
  * Privacy (T6): this world is NOT covered by the extension CSP. It performs no network I/O, no
- * navigation, no DOM writes, no window.postMessage and no page-world injection (lint-banned in
- * src/content/**, bundle-scanned and canary-tested in tests/security/content-egress.spec.ts).
+ * navigation, no window.postMessage and no page-world injection (lint-banned in src/content/**,
+ * bundle-scanned and canary-tested in tests/security/content-egress.spec.ts). Capture is
+ * read-only. The single DOM write in this script is F32's token-gated untick/retick of one
+ * checkbox on a demo-store origin, in ./action.ts (tests/security/disarm-*.spec.ts).
  */
 import './jitless.js'; // first: before @sd/domain constructs any schema
 import { CaptureRequestSchema, CaptureResultSchema, RevisionChangedSchema, type CaptureResult } from '@sd/domain';
 import { isExcludedDemoNode, snapshot } from './collect.js';
+import { createActionModule } from './action.js';
 import { docElement } from './dom.js';
 
 /** Build-time constant (content.build.mjs `demoStoreOrigins`); [] unless the build names the store origin. */
@@ -104,10 +109,18 @@ function install(): void {
   };
   globalThis.addEventListener('pagehide', stopObserving);
 
+  const action = createActionModule(document, SNAPSHOT_OPTS, () => Date.now(), instantNow);
+
   chrome.runtime.onMessage.addListener((message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (r: unknown) => void) => {
     if (sender.id !== chrome.runtime.id || typeof sender.url !== 'string' || !sender.url.startsWith(ownOrigin)) return false;
     const req = CaptureRequestSchema.safeParse(message);
-    if (!req.success) return false;
+    if (!req.success) {
+      // F32: only a strictly valid sd.disarm reaches the action module's single DOM write.
+      const pending = action.handle(message);
+      if (!pending) return false;
+      pending.then((r) => sendResponse(r), () => sendResponse(null));
+      return true; // async reply
+    }
     const snap = snapshot(document, SNAPSHOT_OPTS);
     const result: CaptureResult = {
       type: 'sd.captureResult', requestId: req.data.requestId, sanitizedUrl: snap.sanitizedUrl, revision: snap.revision,
@@ -117,7 +130,7 @@ function install(): void {
     const checked = CaptureResultSchema.safeParse(result);
     // An invalid self-produced result is a bug: answer null so the panel fails closed (invalid_response).
     sendResponse(checked.success ? checked.data : null);
-    if (checked.success) { lastRevision = snap.revision; startObserving(); }
+    if (checked.success) { lastRevision = snap.revision; action.remember(snap); startObserving(); }
     return false;
   });
 }

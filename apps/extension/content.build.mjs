@@ -30,6 +30,10 @@ export const CONTENT_FORBIDDEN = [
   // Review L4: dynamic code loading, workers, and anything that could act on the page.
   /\bimport\s*\(/, /\bnew\s+(Shared)?Worker\b/, /\.submit\s*\(/, /\brequestSubmit\b/, /\.click\s*\(/,
   /\.dispatchEvent\s*\(/, /\.focus\s*\(/, /\bscrollTo\b/, /\bscrollIntoView\b/,
+  // F32 (action.ts may dispatch only plain `input`/`change` Events on one checkbox): no synthetic
+  // pointer/keyboard/submit events, no form/selection APIs, no unload hooks.
+  /\b(Mouse|Pointer|Keyboard|Submit|Touch|Wheel|Drag|Focus|Composition)Event\b/, /\.reset\s*\(/, /\.showPicker\s*\(/,
+  /\.setRangeText\s*\(/, /\.execCommand\s*\(/, /\bbeforeunload\b/, /\.forms\b/,
 ];
 
 function checkOrigins(list) {

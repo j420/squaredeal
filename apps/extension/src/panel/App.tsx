@@ -14,6 +14,7 @@ import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExi
 import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
 import type { PanelController, PanelState } from './controller.js';
 import { ReceiptPanel } from './ReceiptPanel.js';
+import { DisarmCard, type DisarmApi } from './DisarmCard.js';
 
 export type LocalAi = {
   readonly capability: LocalCapability;
@@ -51,6 +52,8 @@ export type AppProps = {
   target: TabTargetApi;
   records: RecordStore;
   clock: () => Instant;
+  /** F32 "Untick add-on (preview)"; omitted → the card is not shown. */
+  disarm?: DisarmApi | null;
 };
 
 const CAP_TEXT: Record<LocalCapability['state'], string> = {
@@ -136,7 +139,7 @@ function TabPicker({ target, onPick }: { target: TabTargetApi; onPick: () => voi
 
 type SaveState = { kind: 'idle' } | { kind: 'saved'; count: number } | { kind: 'failed'; reason: string };
 
-export function App({ controller, local, privacy, target, records, clock }: AppProps): ReactNode {
+export function App({ controller, local, privacy, target, records, clock, disarm = null }: AppProps): ReactNode {
   const s = useController(controller);
   const events = useSyncExternalStore(privacy.subscribe, privacy.snapshot);
   const [intent, setIntent] = useState<Intent | null>(null);
@@ -227,6 +230,7 @@ export function App({ controller, local, privacy, target, records, clock }: AppP
       {result && hasExitTerms(result.offer) ? (
         <ReversibilityMap offer={result.offer} intent={result.intent} now={result.verify?.computedAt ?? clock()} stale={s.phase === 'stale'} />
       ) : null}
+      {disarm && result ? <DisarmCard capture={result.capture} currentRevision={controller.currentRevision} api={disarm} /> : null}
       <section className="sd-card sd-panel__records" aria-label="Saved records">
         {records.persistence === 'ephemeral' ? (
           <p className="sd-muted">Records are kept in this panel&rsquo;s memory only and are gone when it closes. Encrypted on-device storage stays off until it has been verified on your Chrome. Nothing is written to disk.</p>

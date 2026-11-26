@@ -47,7 +47,11 @@ async function buildVariant(variant) {
   await build({
     root: here, logLevel: 'warn', configFile: false,
     resolve: { conditions: ['browser', 'import', 'module', 'default'] },
-    define: { __SD_FIREBASE_CONFIG__: JSON.stringify(config), __SD_DISABLE_HARDENING__: JSON.stringify(variant === 'control') },
+    define: {
+      __SD_FIREBASE_CONFIG__: JSON.stringify(config), __SD_DISABLE_HARDENING__: JSON.stringify(variant === 'control'),
+      // F32: the panel offers "Untick add-on (preview)" only on these origins (same list as content.js).
+      __SD_DEMO_STORE_ORIGINS__: JSON.stringify([...new Set(demoStoreOrigins(variant))].sort()),
+    },
     build: {
       outDir: out, emptyOutDir: true, target: 'chrome138', modulePreload: false, minify: true, sourcemap: false,
       rollupOptions: { input, output: { entryFileNames: (c) => (c.name === 'sw' ? 'sw.js' : 'assets/[name]-[hash].js'), chunkFileNames: 'assets/[name]-[hash].js', assetFileNames: 'assets/[name]-[hash][extname]' } },

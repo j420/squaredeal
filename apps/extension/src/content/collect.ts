@@ -88,6 +88,11 @@ export type Snapshot = {
   coverage: { crossOriginFrames: number; truncated: boolean; excludedSensitiveFields: number; redactions: number; shadowRootsSkipped: number };
   /** Per-type breakdown (diagnostics; the contract carries the total in coverage.redactions). */
   redactionsByType: RedactionCounts;
+  /**
+   * In-memory only, never serialized: the element behind each reported controlId. Used by the
+   * F32 action module (content/action.ts) to resolve the one control it may change.
+   */
+  controlElements: ReadonlyMap<string, Element>;
 };
 
 /**
@@ -442,11 +447,13 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   }
   const controls: ControlObs[] = [];
   const controlIdOf = new Map<Element, string>();
+  const controlElements = new Map<string, Element>();
   drafts.forEach((d, i) => {
     const labelEvidenceId = idOf.get(d.label);
     if (!labelEvidenceId) { truncated = true; return; }
     const controlId = `ctl_${sha256Hex(`${d.kind}\u0000${i}\u0000${labelEvidenceId}\u0000${d.group ?? ''}`).slice(0, 24)}`;
     controlIdOf.set(d.el, controlId);
+    controlElements.set(controlId, d.el);
     controls.push({ controlId, kind: d.kind, labelEvidenceId, state: d.state, disabled: d.disabled, group: d.group });
   });
 
@@ -507,5 +514,6 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   return {
     snippets, controls, revision, title, language, sanitizedUrl: sanitizedUrl.slice(0, 300),
     coverage: { crossOriginFrames, truncated, excludedSensitiveFields, redactions: total, shadowRootsSkipped }, redactionsByType: redactions,
+    controlElements,
   };
 }
