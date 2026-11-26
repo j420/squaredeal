@@ -134,3 +134,85 @@ export const SOURCE_KIND_COPY: Readonly<Record<SourceKind, string>> = {
 };
 
 export const DISCLAIMER = 'Modeled from the page text we captured. Not a promise by the merchant, a prediction of actual charges, or legal advice.';
+
+// ── F29 Scan (H: two categories). Category ids are internal; every on-screen word is neutral and
+// evidence-first: what the page shows, then what it may mean, never a claim about intent. ──────────
+export type ScanCategoryId = 'preselected_optional_addon' | 'renewal_not_near_price';
+export type ScanUnknownId =
+  | 'initial_state_not_observed' | 'control_not_in_first_read' | 'optional_wording_unclear' | 'selected_plan_not_observed'
+  | 'price_not_found' | 'capture_incomplete' | 'renewal_not_determined' | 'price_wording_conflicts' | 'hidden_text_near_price';
+export type ScanQuoteAbout = 'add_on_label' | 'optional_wording' | 'renewal_terms' | 'price_near';
+
+export const SCAN_COPY = {
+  title: 'How this page presents its terms',
+  intro: 'Square Deal looks for two things: an optional add-on that was already ticked, and a renewal that is stated in the fine print but not next to the price.',
+  none: 'Nothing to note for these two checks on this page.',
+  stale: 'The page changed since it was read. Check it again to refresh these notes.',
+  observedWord: 'Noted',
+  unknownWord: 'Can’t tell',
+  shows: 'What the page shows',
+  mayMean: 'What this may mean: ',
+  whyShown: 'Why this is shown',
+  footer: 'These notes describe how the page presents its terms. They are not a statement about the merchant’s intentions, and not legal advice.',
+  categories: {
+    preselected_optional_addon: {
+      title: 'Optional add-on already ticked',
+      unknownTitle: 'Ticked optional add-on',
+      why: 'The add-on’s own text says it is optional, and its box was already ticked the first time Square Deal read this page. Square Deal can only see the page from the moment you asked it to check: if you ticked the box yourself before that, this note does not apply.',
+    },
+    renewal_not_near_price: {
+      title: 'Renewal stated away from the price',
+      unknownTitle: 'Renewal wording in the fine print',
+      why: 'The fine print says the plan renews, but the price and total lines for the plan shown as selected do not mention renewal or how often you are charged. Both quotes are shown so you can compare them yourself.',
+    },
+  } satisfies Record<ScanCategoryId, { title: string; unknownTitle: string; why: string }>,
+  unknown: {
+    initial_state_not_observed: 'Square Deal did not see this page before the box was ticked, so it can’t tell whether it was preselected.',
+    control_not_in_first_read: 'The first read of this page did not include this box with the same label, so it can’t tell whether it was preselected.',
+    optional_wording_unclear: 'The page’s wording about whether this add-on is optional is unclear or conflicting.',
+    selected_plan_not_observed: 'It isn’t clear which plan is selected, so there is no price line to compare with.',
+    price_not_found: 'No visible price or total line was captured for this plan.',
+    capture_incomplete: 'Part of the page was not captured, so the renewal may be stated somewhere Square Deal could not read.',
+    renewal_not_determined: 'The renewal terms for this plan could not be pinned down from the page.',
+    price_wording_conflicts: 'A price line says something different from the renewal wording in the fine print.',
+    hidden_text_near_price: 'Text near the price that may be hidden on the page mentions renewal. Possibly hidden text is never relied on.',
+  } satisfies Record<ScanUnknownId, string>,
+  about: {
+    add_on_label: 'the add-on',
+    optional_wording: 'whether the add-on is optional',
+    renewal_terms: 'renewal, in the terms',
+    price_near: 'the price shown for this plan',
+  } satisfies Record<ScanQuoteAbout, string>,
+  ticked: 'ticked',
+  unticked: 'unticked',
+  firstRead: 'When Square Deal first read this page: ',
+  notInFirstRead: 'Not seen when Square Deal first read this page.',
+  now: 'Now: ',
+} as const;
+
+// ── F10 Reversibility Map ───────────────────────────────────────────────────────────────────────
+export const REVERSIBILITY_COPY = {
+  title: 'Cost of leaving early',
+  intro: 'If you cancel just after each payment, this is what you would have paid in total, including any early-exit fee. Computed by the same fixed rules as the crash test.',
+  caption: 'Total paid if you cancel just after each payment',
+  colWhen: 'If you leave',
+  colFee: 'Early-exit fee',
+  colTotal: 'Total paid',
+  cancelAt: 'cancel requested ',
+  none: 'none',
+  rangeRounding: 'The page doesn’t say how the early-exit fee is rounded, so it is shown as a range.',
+  rangeReadings: 'Some amounts differ depending on how the terms are read; the range covers every reading we modeled.',
+  dependsOn: 'Unknown because the page doesn’t settle: ',
+  truncated: (n: number): string => `Showing the first ${n} payments only.`,
+  noCharges: 'No renewal payments fall inside the period you asked us to check, so there is nothing to map.',
+  needsIntent: 'Confirm what you want first to see the cost of leaving early.',
+  unavailable: 'The cost of leaving early can’t be computed for this page.',
+  stale: 'The page changed since it was read. Check it again to see the cost of leaving early.',
+  assumptionsTitle: 'Assumptions',
+  assumptions: [
+    'Each row assumes you ask to cancel one second after that payment is taken, and that cancelling works the way the page describes.',
+    'Only payments before the end of the period you asked us to check are counted.',
+    'Totals include every payment up to that point, today’s charge and any early-exit fee. Refunds the page doesn’t state are not assumed.',
+    'An unknown amount is shown as unknown, never as $0.',
+  ],
+} as const;
