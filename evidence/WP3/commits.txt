@@ -12,3 +12,6 @@ c7cf595 test(extract): F03 property — any non-neutral token in the promise sen
 fba565e feat(extract): F13 finite option-list completeness signal; discount wording → unknown dependency
 8731cd5 feat(engine): F04 budget and quantity breakpoints (exact ±1 ticks, monotone only)
 f834100 feat(engine,domain): F13 typed option-to-discount dependency (additive, optional)
+d557e3e Merge remote-tracking branch 'origin/claude/sharp-mendel-4xqboq' into claude/sharp-mendel-4xqboq-wp3
+cf586c0 WP3 round 4: disable definite extracted min-term/exit-fee path (fail closed)
+55123db docs(audits): PARTIAL/IN_PROGRESS acceptance triage at 36bb432 (10 triagers + critic)

@@ -1,5 +1,3 @@
-      Tests  2 failed | 1764 passed (1766)
- FAIL  |unit| apps/extension/test/controller-promise.test.ts > PanelController: F03 promise tests > F19: an out-of-order (older) check result is discarded; the shown tests are from the newer capture
- FAIL  |unit| apps/extension/test/controller-promise.test.ts > PanelController: F03 promise tests > a paraphrase gives [] (nothing to test), not null
- Test Files  1 failed | 108 passed (109)
-⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+ Test Files  159 passed (159)
+      Tests  2254 passed | 2 skipped (2256)
+vitest exit 0

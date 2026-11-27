@@ -1,20 +1,10 @@
-== pnpm typecheck
-> square-deal@0.1.0 typecheck /home/user/squaredeal
-> tsc -p tsconfig.json --noEmit
-
-== pnpm lint
-> square-deal@0.1.0 lint /home/user/squaredeal
-> eslint .
-
-== pnpm check:boundaries
-
-✔ no dependency violations found (209 modules, 716 dependencies cruised)
-
-== pnpm check:secrets
-> square-deal@0.1.0 check:secrets /home/user/squaredeal
-> secretlint "**/*"
-
-== pnpm build
-dist/assets/pack-BnGsvpqO.js                    275.73 kB │ gzip: 86.82 kB
-
-✓ built in 202ms
+== typecheck
+exit 0
+== lint
+exit 0
+== check:boundaries
+exit 0
+== check:secrets
+exit 0
+== build
+exit 0
