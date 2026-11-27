@@ -379,15 +379,31 @@ export function buildLedger(loaded: readonly LoadedReceipt[], opts: LedgerOption
   return { horizon: opts.horizon, now: opts.now, rows, unreadable: [...unreadable].sort() };
 }
 
-/** (Re)load every receipt from a store and build the ledger. A receipt that fails to load is listed as unreadable. */
-export async function loadLedger(store: RecordStore, opts: Omit<LedgerOptions, 'mode' | 'unreadable'>): Promise<Ledger> {
+/** Load every receipt from a store; a receipt that fails to load (decrypt/verify/schema) is listed as unreadable. */
+export async function loadAllReceipts(store: RecordStore): Promise<{ loaded: LoadedReceipt[]; unreadable: string[]; mode: 'real' | 'demo' }> {
   const ids = await store.listReceiptIds();
   const loaded: LoadedReceipt[] = [];
   const unreadable: string[] = [];
   for (const id of ids) {
     try { loaded.push(await store.loadReceipt(id)); } catch { unreadable.push(id); }
   }
-  return buildLedger(loaded, { ...opts, mode: store.mode, unreadable });
+  return { loaded, unreadable, mode: store.mode };
+}
+
+/** (Re)load every receipt from a store and build the ledger. A receipt that fails to load is listed as unreadable. */
+export async function loadLedger(store: RecordStore, opts: Omit<LedgerOptions, 'mode' | 'unreadable'>): Promise<Ledger> {
+  const { loaded, unreadable, mode } = await loadAllReceipts(store);
+  return buildLedger(loaded, { ...opts, mode, unreadable });
+}
+
+/**
+ * The consecutive sub-horizons that partition `h` (F46 horizon partition): the 12 calendar months of
+ * a year, in the same zone, or the month itself. Half-open and contiguous: each starts where the
+ * previous ends, the first starts at h.start and the last ends at h.end.
+ */
+export function subHorizons(h: Horizon): Horizon[] {
+  if (h.kind === 'month') return [h];
+  return Array.from({ length: 12 }, (_, i) => horizonOf('month', h.year, i + 1, h.zone));
 }
 
 /** Rows that involve `currency` (saved currency, or any observed/modeled figure in it). */

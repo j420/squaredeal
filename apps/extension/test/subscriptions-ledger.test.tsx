@@ -110,6 +110,36 @@ describe('SubscriptionsLedger (F38/F46)', () => {
     expect(text(record(section(el, 'USD'), A))).toMatch(/By the saved terms, in 2027 \(UTC\)unknown \(this period goes past/);
   });
 
+  it('F46 horizon partition: the yearly view splits recorded charges by month per currency; unknown stays unknown', async () => {
+    const store = new EphemeralRecordStore('real');
+    await store.saveReceipt(variant({ id: A, label: 'Fictional Streams' }));
+    await store.saveReceipt(variant({ id: B, label: 'Fictional Gym' }));
+    await store.saveReceipt(variant({ id: E, label: 'Fictional Radio', currency: 'EUR' }));
+    await store.appendEvent(charge(A, '2026-11-03T10:00:00Z', 999));
+    await store.appendEvent(charge(B, '2026-11-30T23:59:59Z', 1499));
+    await store.appendEvent(charge(A, '2026-12-01T00:00:00Z', 999));
+    await store.appendEvent(charge(E, '2026-12-02T00:00:00Z', 500, 'EUR'));
+    await store.appendEvent(evt(B, { eventType: 'REFUND_OBSERVED', occurredAt: '2026-12-05T00:00:00Z', amount: { currency: 'USD', minor: '1499' } }));
+    const el = await render(store);
+    expect(el.querySelector('.sd-ledger__months')).toBeNull(); // monthly view: no split
+    await click(button(el, 'Yearly'));
+    const row = (c: string, m: string) => [...(section(el, c)?.querySelectorAll(`tr[data-month="${m}"] td`) ?? [])].map((td) => td.textContent);
+    expect(section(el, 'USD')?.querySelectorAll('tr[data-month]')).toHaveLength(12);
+    expect(row('USD', '2026-11')).toEqual(['$24.98', 'none recorded']);
+    expect(row('USD', '2026-12')).toEqual(['$9.99', '$14.99']);
+    expect(row('USD', '2026-01')).toEqual(['none recorded', 'none recorded']);
+    expect(row('EUR', '2026-12')).toEqual(['EUR 5.00', 'none recorded']);
+    expect(row('EUR', '2026-11')).toEqual(['none recorded', 'none recorded']);
+    expect(text(section(el, 'USD'))).toContain('Charges you recorded in 2026 (UTC), all records: $34.97');
+    // An amount-unknown report in October: October is unknown (in every currency), November stays known.
+    await act(async () => { await store.appendEvent(charge(A, '2026-10-09T00:00:00Z', null)); });
+    await click(button(el, 'Refresh'));
+    expect(row('USD', '2026-10')).toEqual(['unknown', 'none recorded']);
+    expect(row('EUR', '2026-10')).toEqual(['unknown', 'none recorded']);
+    expect(row('USD', '2026-11')).toEqual(['$24.98', 'none recorded']);
+    expect(text(section(el, 'USD'))).toMatch(/all records: unknown/);
+  });
+
   it('delete asks first, calls the store, and re-renders with recalculated figures', async () => {
     const store = await seeded();
     const del = vi.spyOn(store, 'deleteReceipt');

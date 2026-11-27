@@ -15,8 +15,8 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { formatMoney, type Currency, type Instant } from '@sd/domain';
 import {
-  DEFAULT_OVERLAP_WINDOW_SEC, buildPortfolio, filterLedgerRows, horizonAt, loadLedger, shiftHorizon,
-  type ContingentTotal, type Cutoff, type Horizon, type HorizonKind, type Ledger, type LedgerRow, type ModeledTotal, type NextCharge, type ObservedTotal,
+  DEFAULT_OVERLAP_WINDOW_SEC, buildLedger, buildPortfolio, filterLedgerRows, horizonAt, loadAllReceipts, partitionByHorizon, shiftHorizon,
+  type ContingentTotal, type Cutoff, type Horizon, type HorizonCell, type HorizonKind, type HorizonPartition, type Ledger, type LedgerRow, type ModeledTotal, type NextCharge, type ObservedTotal,
   type ObservedUnknown, type Portfolio, type RecordStore,
 } from '@sd/records';
 import { TimeText } from '@sd/ui';
@@ -84,6 +84,34 @@ export function contingentWords(k: ContingentTotal | null): string {
   if (k.count === 0) return k.complete ? 'none in the saved terms' : `none named in the saved terms (${unclear})`;
   const n = k.count === 1 ? 'one possible charge' : `up to ${k.count} possible charges`;
   return `between ${formatMoney(k.lo)} and ${formatMoney(k.hi)} (${n}, each depending on something the page left open${k.complete ? '' : `; ${unclear}`})`;
+}
+
+/** One month of the F46 horizon partition: unknown → "unknown", zero reports → "none recorded". */
+export function cellWords(c: HorizonCell | undefined, k: 'charged' | 'refunded'): string {
+  if (!c) return NONE_RECORDED;
+  const v = c[k];
+  if (v === null) return UNKNOWN;
+  return (k === 'charged' ? c.chargeCount : c.refundCount) === 0 ? NONE_RECORDED : formatMoney(v);
+}
+
+/** F46: a year's recorded charges/refunds split into its calendar months (all records, one currency). */
+function MonthByMonth({ partition, currency }: { partition: HorizonPartition; currency: Currency }): ReactNode {
+  return (
+    <details className="sd-details sd-ledger__months" data-months-currency={currency}>
+      <summary>Charges and refunds you recorded, month by month</summary>
+      <p className="sd-muted">Each month is a separate period ({partition.span.zone}); the months add up to the year only when none of them is {UNKNOWN}.</p>
+      <table className="sd-ledger__months-table">
+        <thead><tr><th scope="col">Month</th><th scope="col">Charges</th><th scope="col">Refunds</th></tr></thead>
+        <tbody>
+          {partition.buckets.map((b) => {
+            const c = b.cells.find((x) => x.currency === currency);
+            const key = `${b.horizon.year}-${String(b.horizon.month ?? 0).padStart(2, '0')}`;
+            return <tr key={key} data-month={key}><th scope="row">{MONTHS[(b.horizon.month ?? 1) - 1]}</th><td>{cellWords(c, 'charged')}</td><td>{cellWords(c, 'refunded')}</td></tr>;
+          })}
+        </tbody>
+      </table>
+    </details>
+  );
 }
 
 // ── Pieces ────────────────────────────────────────────────────────────────────────────────────
@@ -179,7 +207,7 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
   const [kind, setKind] = useState<HorizonKind>('month');
   const [offset, setOffset] = useState(0);
   const [currency, setCurrency] = useState<Currency | ''>('');
-  const [data, setData] = useState<{ ledger: Ledger; portfolio: Portfolio } | null>(null);
+  const [data, setData] = useState<{ ledger: Ledger; portfolio: Portfolio; months: HorizonPartition | null } | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -197,10 +225,13 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
     setNow(clock());
   }, [version, clock]);
 
-  const compute = useCallback(async (): Promise<{ ledger: Ledger; portfolio: Portfolio }> => {
+  const compute = useCallback(async (): Promise<{ ledger: Ledger; portfolio: Portfolio; months: HorizonPartition | null }> => {
     const h = shiftHorizon(horizonAt(kind, now, zone), offset);
-    const ledger = await loadLedger(records, { now, horizon: h });
-    return { ledger, portfolio: buildPortfolio(ledger, { overlapWindowSec }) };
+    // One read of the store feeds the ledger and (yearly) the F46 month-by-month partition.
+    const { loaded, unreadable, mode } = await loadAllReceipts(records);
+    const ledger = buildLedger(loaded, { now, horizon: h, mode, unreadable });
+    const months = kind === 'year' ? partitionByHorizon(loaded, { now, span: h, mode, unreadable }) : null;
+    return { ledger, portfolio: buildPortfolio(ledger, { overlapWindowSec }), months };
   }, [records, now, zone, kind, offset, overlapWindowSec, version, tick]);
 
   useEffect(() => {
@@ -223,7 +254,7 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
   if (loadFailed) return <section className="sd-card sd-ledger" aria-labelledby={`${id}-h`}>{title}<p role="status">Your saved records could not be read.</p></section>;
   if (!data) return <section className="sd-card sd-ledger" aria-labelledby={`${id}-h`}>{title}<p className="sd-muted">Loading your saved records…</p></section>;
 
-  const { ledger, portfolio } = data;
+  const { ledger, portfolio, months } = data;
   const period = horizonWords(horizon);
   const periodWords = `in ${period}`;
   const rows = filterLedgerRows(ledger.rows, { currency: currency === '' ? null : currency });
@@ -309,6 +340,7 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
           <p className="sd-ledger__total">
             Refunds you recorded {periodWords}, all records: {p.refunded === null ? UNKNOWN : reportCount(p, 'refundCount') === 0 ? NONE_RECORDED : formatMoney(p.refunded)}
           </p>
+          {months && months.currencies.includes(p.currency) ? <MonthByMonth partition={months} currency={p.currency} /> : null}
           <p className="sd-muted">Amounts by the saved terms and possible charges are shown per record and are not added up: each depends on how its own terms are read.</p>
           <ul className="sd-list">
             {rows.filter((r) => p.receipts.some((x) => x.receiptId === r.receiptId)).map((r) => {
