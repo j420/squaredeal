@@ -36,6 +36,9 @@ export function localLaneView(input: LocalLaneInput | null | undefined): LocalLa
   if (input.kind === 'rules') return { label: 'Rules only', detail: 'Read on this device by fixed rules — no AI was used.', tone: 'rules', source: 'rules' };
   const o = input.outcome;
   if (!o.ok) {
+    // F40: a result discarded for its source is named as such, never folded into "unavailable".
+    if (o.source === 'in_cloud') return { label: 'Cloud — not expected here', detail: 'A result reported a cloud source. Private page text must stay on this device, so it was discarded; what you see comes from fixed rules only.', tone: 'warning', source: 'in_cloud' };
+    if (o.reason === 'source_mismatch') return { label: 'Unknown source', detail: 'A result didn’t say it was produced on this device, so it was discarded; what you see comes from fixed rules only.', tone: 'warning', source: o.source === 'on_device' ? 'unknown' : o.source };
     const why = o.reason ? FAILURE_COPY[o.reason] : 'the on-device model didn’t return a usable result';
     return { label: 'On-device AI unavailable', detail: `Not used: ${why}. Results come from fixed rules only, or aren’t available.`, tone: 'warning', source: o.source };
   }
