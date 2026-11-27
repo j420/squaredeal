@@ -30,8 +30,27 @@ describe('F21 irrelevant public document (fake adapter, not real inference)', ()
     const p = await assemblePack(FAQ, c1, c2, NOW);
     expect(p).toEqual({ ok: false, issues: ['no_relevant_terms'] });
     expect(packExportFile(p)).toEqual({ ok: false, reason: 'not_built' });
-    // Without C2 as well.
-    expect(await assemblePack(FAQ, c1, null, NOW)).toEqual({ ok: false, issues: ['no_relevant_terms'] });
+    // Before C2 has run, relevance is not decided: neutral 'no_validated_terms', still no pack.
+    const early = await assemblePack(FAQ, c1, null, NOW);
+    expect(early).toEqual({ ok: false, issues: ['no_validated_terms'] });
+    expect(packExportFile(early)).toEqual({ ok: false, reason: 'not_built' });
+  });
+
+  it('review: a RELEVANT document whose C1 quotes are made up is "no_validated_terms", never "not relevant"; no export', async () => {
+    const gen = fakeGenerator({
+      C1_interpretPublicPolicy: { clauseFacts: [
+        { key: 'renewal.automatic', value: true, quote: 'The membership renews automatically every single month forever.' },
+        { key: 'cancellation.processingMaxHours', value: 72, quote: 'Cancellations are processed within 72 hours of receipt by our team.' },
+      ], ambiguities: [] },
+      C2_generateTestCandidates: { scenarioCandidates: [] },
+    });
+    const c1 = await runC1(gen, 'gemini-3.5-flash-lite', FIT, clock);
+    expect(c1.validation!.accepted).toEqual([]);
+    expect(c1.validation!.facts.flatMap((f) => f.reasons)).toContain('quote_not_found');
+    const c2 = await runC2(gen, 'gemini-3.5-flash-lite', FIT, [], clock);
+    const p = await assemblePack(FIT, c1, c2, NOW);
+    expect(p).toEqual({ ok: false, issues: ['no_validated_terms'] });
+    expect(packExportFile(p)).toEqual({ ok: false, reason: 'not_built' });
   });
 
   it('control: a relevant document with zero C1 facts but accepted C2 candidates is not refused as irrelevant', async () => {

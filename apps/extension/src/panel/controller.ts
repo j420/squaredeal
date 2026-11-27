@@ -29,7 +29,7 @@ import type { EngineDecision, PromiseTest, TrueTotal } from '@sd/engine';
 import { evaluate, fieldDescriptors, planExits, testPromise, trueTotal } from '@sd/engine';
 import type { ClaimSet } from '@sd/extract';
 import { extractPromises } from '@sd/extract';
-import { importCandidatePack, packToEngineHints, type EngineHints } from '../../../../packages/extract/src/pack/index.js';
+import { importCandidatePack, packToEngineHints, type EngineHints, type HintEngineInput } from '../../../../packages/extract/src/pack/index.js';
 import type { ExpiredPack, LoadedPack } from './bundled-pack.js';
 import { combineCapture, findingText, huntTarget, judgeSelection, relabelEvidence, type AppliedSelection } from './evidence-hunter.js';
 import { exitPlanFor } from './exit-plan.js';
@@ -206,6 +206,11 @@ export class PanelController {
   #currentRevision: string | null = null;
   #unsub: (() => void) | null = null;
   #intent: Intent | null = null;
+  /**
+   * F21: the region the user chose in the confirmed intent. Kept HERE only, for the pack scope
+   * check; #intent (and so panel state, receipts, every engine input) never carries it (review #5).
+   */
+  #region: string | undefined = undefined;
   #cancelAt: Instant | null = null;
   #answerSeq = 0;
   #answers: Answer[] = [];
@@ -345,6 +350,8 @@ export class PanelController {
   /** Confirmed intent changed or what-if (F02): engine only, no model call. */
   setIntent(intent: Intent | null): void {
     if (intent && intent.explicitlyConfirmed !== true) throw new Error('intent must be explicitly confirmed');
+    this.#region = intent?.region;
+    intent = intent ? withoutRegion(intent) : null;
     this.#intent = intent;
     const s = this.#state;
     if (s.phase === 'ready') this.#set({ ...s, intent, ...this.#compute(s.offer, intent, s.capture, s.evidence) });
@@ -575,9 +582,9 @@ export class PanelController {
       return { verify, plan: null, total: null, packTests: null, packNotUsed: null, cancelAt, promiseTests: null, unavailable };
     }
     // F21: the pack's scope is judged against the offer plus the region the user confirmed (local only).
-    const scoped = packScopeOffer(offer, intent);
+    const scoped = packScopeOffer(offer, this.#region);
     const notUsed = scoped ? this.#packNotUsed(scoped, now) : null;
-    return { ...base, packTests: notUsed || !scoped ? null : this.#packTests(scoped, intent, now), packNotUsed: notUsed, promiseTests: promiseTestsFor(offer, intent, now, capture, evidence), unavailable: null };
+    return { ...base, packTests: notUsed || !scoped ? null : this.#packTests(scoped, intent, now, offer.scope.region), packNotUsed: notUsed, promiseTests: promiseTestsFor(offer, intent, now, capture, evidence), unavailable: null };
   }
 
   /**
@@ -610,14 +617,21 @@ export class PanelController {
    * Only for an offer the pack's scope applies to (merchant, plan, region, validity); otherwise
    * nothing is applied. Any failure → no pack tests (never a changed decision).
    */
-  #packTests(offer: Offer, intent: Intent, now: Instant): PackTests | null {
+  #packTests(offer: Offer, intent: Intent, now: Instant, ownRegion: string | undefined): PackTests | null {
     const p = this.#pack;
     if (!p || scopeCheck(p.pack.scope, offer.scope).applicability === 'does_not_apply') return null;
     // F26 expiry needs no check here: #compute calls this only when #packNotUsed returned null,
     // which (scope agreeing) means validTo has not been reached by `now`; packToEngineHints also
     // refuses an expired pack by `now` (tested in packages/extract/test/pack-hints.test.ts).
     try {
-      const hints = packToEngineHints({ pack: p.pack, trust: p.trust, offer, intent, now, zone: 'UTC', engine: { evaluate, planExits } });
+      // The scope check above and inside packToEngineHints sees the user's region; the engine runs it
+      // makes get the offer's OWN region (normally none) and an intent without one (review #5).
+      const own = ownRegion;
+      const strip = (i: HintEngineInput): HintEngineInput => ({ ...i, intent: withoutRegion(i.intent), offer: withRegion(i.offer, own) });
+      const hints = packToEngineHints({
+        pack: p.pack, trust: p.trust, offer, intent: withoutRegion(intent), now, zone: 'UTC',
+        engine: { evaluate: (i) => evaluate(strip(i)), planExits: (i) => planExits(strip(i)) },
+      });
       if (hints.applicability === 'does_not_apply') return null;
       const cw = p.pack.createdWith;
       const sc = p.pack.scope;
@@ -637,11 +651,26 @@ export class PanelController {
  * itself states that disagrees with the user's → null: the pack is not applied at all (never guessed).
  * Only the pack check uses this; the decision, total and exit plan use the compiled offer unchanged.
  */
-export function packScopeOffer(offer: Offer, intent: Intent): Offer | null {
-  const r = intent.region;
+export function packScopeOffer(offer: Offer, region: string | undefined): Offer | null {
+  const r = region;
   if (r === undefined) return offer;
   if (offer.scope.region !== undefined) return offer.scope.region === r ? offer : null;
   return { ...offer, scope: { ...offer.scope, region: r } };
+}
+
+/** The intent without the user's region (it is used only for the local pack scope check). */
+export function withoutRegion(i: Intent): Intent {
+  if (i.region === undefined) return i;
+  const rest: Intent = { ...i };
+  delete rest.region;
+  return rest;
+}
+/** The offer with scope.region set to `region` (or removed when undefined). */
+function withRegion(o: Offer, region: string | undefined): Offer {
+  if (o.scope.region === region) return o;
+  const scope = { ...o.scope };
+  if (region === undefined) delete scope.region; else scope.region = region;
+  return { ...o, scope };
 }
 
 /**

@@ -776,7 +776,7 @@ describe('reverify ND-5 minimumCommitted for ordinary weekly subscriptions', () 
       expect(t.minimumCommitted).toEqual(usd(2999));
       expect(t.unknowns).toEqual([]);
     }
-  });
+  }, 30_000); // review: explicit timeout (two long horizons); the global timeout is unchanged
 });
 
 describe('final hunt F1..F5 money summaries never rest on an unevidenced reading', () => {

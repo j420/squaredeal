@@ -6,8 +6,20 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
+
+/** Review #5: every call into the pure engine is recorded (the real functions still run). */
+const engineCalls = vi.hoisted(() => [] as { fn: string; args: unknown[] }[]);
+vi.mock('@sd/engine', async (importOriginal) => {
+  const real = await importOriginal<Record<string, unknown>>();
+  const out: Record<string, unknown> = { ...real };
+  for (const [k, v] of Object.entries(real)) {
+    if (typeof v === 'function' && /^[a-z]/.test(k)) out[k] = (...args: unknown[]) => { engineCalls.push({ fn: k, args }); return (v as (...a: unknown[]) => unknown)(...args); };
+  }
+  return out;
+});
 import { calendarDays, IntentSchema, type CaptureResult, type Fact, type Intent, type Offer, type PolicyPack } from '@sd/domain';
-import { PanelController, packScopeOffer, type ControllerDeps } from '../src/panel/controller.js';
+import { PanelController, packScopeOffer, withoutRegion, type ControllerDeps } from '../src/panel/controller.js';
+import { createReceiptRecord, ReceiptRecordSchema } from '@sd/records';
 import { loadPack, type LoadedPack } from '../src/panel/bundled-pack.js';
 import { importPack, packDigest } from '../../../packages/extract/src/pack/index.js';
 import { intent as mkIntent, obs, offer, option, scope, usd } from '../../../packages/engine/test/fixtures.js';
@@ -122,10 +134,10 @@ describe('F21 region-scoped pack applies by the user-confirmed region (local onl
   it('a page-stated region that disagrees with the user’s → the pack is not applied (never guessed)', async () => {
     const o = trialOffer(atPeriodEnd);
     const gbPage: Offer = { ...o, scope: { ...o.scope, region: 'GB' } };
-    expect(packScopeOffer(gbPage, withRegion(STRICT, 'US'))).toBeNull();
+    expect(packScopeOffer(gbPage, 'US')).toBeNull();
     expect((await ready(gbPage, await usPack(), withRegion(STRICT, 'US'))).packTests).toBeNull();
-    expect(packScopeOffer(o, STRICT)).toBe(o);
-    expect(packScopeOffer(o, withRegion(STRICT, 'US'))?.scope.region).toBe('US');
+    expect(packScopeOffer(o, undefined)).toBe(o);
+    expect(packScopeOffer(o, 'US')?.scope.region).toBe('US');
   });
 
   it('the region never reaches the local model: the N1 payload is built from the capture alone', async () => {
@@ -146,5 +158,28 @@ describe('F21 region-scoped pack applies by the user-confirmed region (local onl
     expect(IntentSchema.safeParse({ ...STRICT, region: 'United States' }).success).toBe(false);
     expect(IntentSchema.safeParse({ ...STRICT, region: 'US' }).success).toBe(true);
     expect(IntentSchema.safeParse(STRICT).success).toBe(true);
+  });
+});
+
+describe('review #5: the region is used ONLY for the pack scope check', () => {
+  it('no engine input (evaluate / planExits / trueTotal / testPromise / … incl. the pack\'s own engine runs) contains the region; panel state has none', async () => {
+    engineCalls.length = 0;
+    const s = await ready(trialOffer(accessUnknown), await usPack(), withRegion(ACCESS, 'US'));
+    expect(s.packTests?.hints.applicability).toBe('applies'); // the region WAS used for the scope check
+    const fns = new Set(engineCalls.map((c) => c.fn));
+    for (const f of ['evaluate', 'planExits', 'trueTotal']) expect(fns.has(f), f).toBe(true);
+    expect(engineCalls.length).toBeGreaterThan(3);
+    for (const c of engineCalls) expect(JSON.stringify(c.args), c.fn).not.toMatch(/"region"/);
+    expect(s.intent).not.toHaveProperty('region');
+    expect(JSON.stringify(s)).not.toMatch(/"region"/);
+  });
+
+  it('a saved receipt carries no region; a receipt intent without region still parses (backward compatible)', async () => {
+    const s = await ready(trialOffer(atPeriodEnd), await usPack(), withRegion(STRICT, 'US'));
+    if (!s.verify || !s.intent) throw new Error('no decision');
+    const r = createReceiptRecord({ receiptId: 'rcpt_regiontest01', createdAt: NOW, merchantLabel: SHOP, planLabel: 'Annual', offer: s.offer, intent: s.intent, decision: s.verify });
+    expect(JSON.stringify(r)).not.toMatch(/"region"/);
+    expect(ReceiptRecordSchema.safeParse(r).success).toBe(true);
+    expect(withoutRegion(withRegion(STRICT, 'US'))).toEqual(STRICT);
   });
 });

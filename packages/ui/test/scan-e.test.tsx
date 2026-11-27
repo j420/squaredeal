@@ -69,14 +69,14 @@ describe('F29 ScanFindings: not checked', () => {
 
 describe('F29 ScanFindings: E categories', () => {
   it('resetting countdown: the exact quote, both readings with their times, neutral copy', async () => {
-    const first = capture(base([{ id: 'timer', role: 'notice', text: 'Your discount is reserved — offer ends in 04:12' }]));
+    const first = capture(base([{ id: 'timer', role: 'notice', text: 'Your discount is reserved — offer ends in 07:12' }]));
     const now = later(capture(base([{ id: 'timer', role: 'notice', text: 'Your discount is reserved — offer ends in 09:58' }])));
     const r = await run(now, first);
     const { container } = render(<ScanFindings findings={r.result} registry={r.registry} currentRevision={r.revision} />);
     const t = container.textContent ?? '';
     expect(t).toMatch(/Countdown showed more time on a later read: Your discount is reserved/);
     expect(t).toMatch(/“Your discount is reserved — offer ends in 09:58”/);
-    expect(t).toMatch(/When Square Deal first read this page: 04:12 left/);
+    expect(t).toMatch(/When Square Deal first read this page: 07:12 left/);
     expect(t).toMatch(/When it read the page again: 09:58 left/);
     expect(t).toContain(SCAN_COPY.categories.resetting_countdown.why);
     clean(t);
@@ -107,19 +107,30 @@ describe('F29 ScanFindings: N2 model notes (fake: not real inference)', () => {
       value: { items: [{ findingIndex: 0, category: 'renewal_not_near_price', explanation: 'The yearly renewal appears only in the terms.', evidenceRefs: [{ evidenceId: 'ev_renew', quote: 'Your membership renews automatically every year at $119.88 until you cancel' }] }] } };
     const applied = applyN2(r.result.findings, fake, c, payload);
     expect(applied.applied).toBe(1);
-    const { container } = render(<ScanFindings findings={applied.findings} registry={r.registry} currentRevision={r.revision} />);
+    const { container } = render(<ScanFindings findings={{ status: 'checked', findings: applied.findings }} registry={r.registry} currentRevision={r.revision} />);
     const note = container.querySelector('[data-model-note]');
     expect(note?.textContent).toBe(`${SCAN_COPY.modelExplanation}The yearly renewal appears only in the terms.`);
     expect(container.textContent).toContain('What this may mean: Renews automatically');
   });
 
   it('a model note on an unknown finding is worded as a suggestion only', () => {
-    const { container } = render(<ScanFindings findings={[{
+    const { container } = render(<ScanFindings findings={{ status: 'checked', findings: [{
       category: 'preselected_optional_addon', status: 'unknown', subject: { kind: 'add_on', id: 'addon_x', label: 'Gift wrap' }, observedFacts: [],
       suspectedPattern: null, unknownBecause: 'initial_state_not_observed', confidence: 'none',
       modelNote: { kind: 'suspected_model', text: 'The box looks ticked by default.', source: 'on_device', promptVersion: 'n2-1' },
-    }]} />);
+    }] }} />);
     expect(container.querySelector('[data-model-note]')?.textContent).toBe(`${SCAN_COPY.modelSuspected}The box looks ticked by default.`);
     expect(container.textContent).not.toContain('What this may mean');
+  });
+});
+
+describe('review: the typed scan result is the only way to render scan findings (compile-time guards)', () => {
+  it('a bare findings array is a type error, and @sd/extract does not export scanPatterns', async () => {
+    const extract = await import('../../extract/src/index.js');
+    // @ts-expect-error scanPatterns is test-internal: a UI must call scanPage (keeps the not-checked state)
+    expect(extract.scanPatterns).toBeUndefined();
+    // @ts-expect-error a bare array would drop the language/revision gate
+    const { container } = render(<ScanFindings findings={[]} />);
+    expect(container).toBeTruthy();
   });
 });

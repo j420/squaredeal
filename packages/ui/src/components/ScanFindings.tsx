@@ -35,8 +35,11 @@ export type ScanResultView =
   | { status: 'not_checked'; reason: ScanNotCheckedId; findings: readonly [] };
 
 export type ScanFindingsProps = {
-  /** null = no page checked yet. A bare array means the detectors ran on this page. */
-  findings: readonly ScanFinding[] | ScanResultView | null;
+  /**
+   * null = no page checked yet. Only the typed scan result is accepted (never a bare findings array),
+   * so a caller cannot drop the 'not_checked' state and show "nothing to note" for an unchecked page.
+   */
+  findings: ScanResultView | null;
   stale?: boolean | undefined;
   registry?: ReadonlyMap<string, Evidence> | undefined;
   currentRevision?: string | null | undefined;
@@ -108,8 +111,8 @@ function FindingItem({ f, shared }: { f: ScanFinding; shared: Omit<ScanFindingsP
 export function ScanFindings({ findings: input, stale, ...shared }: ScanFindingsProps): ReactNode {
   const id = useId();
   if (input === null) return null;
-  const notChecked = !Array.isArray(input) && (input as ScanResultView).status === 'not_checked' ? (input as Extract<ScanResultView, { status: 'not_checked' }>).reason : null;
-  const findings: readonly ScanFinding[] = Array.isArray(input) ? input : notChecked ? [] : (input as ScanResultView).findings;
+  const notChecked = input.status === 'not_checked' ? input.reason : null;
+  const findings: readonly ScanFinding[] = input.status === 'checked' ? input.findings : [];
   return (
     <section className="sd-card sd-scan" aria-labelledby={`${id}-t`}>
       <h3 className="sd-card__title" id={`${id}-t`}>{SCAN_COPY.title}</h3>

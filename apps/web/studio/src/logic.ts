@@ -52,9 +52,17 @@ export type PackBuild = { ok: true; pack: PolicyPack; json: string; trust: PackT
 export async function assemblePack(doc: PublicDoc, c1: CloudRun<ClauseFactValidation>, c2: CloudRun<ScenarioValidation> | null, now: Instant): Promise<PackBuild> {
   if (c1.docId !== doc.id || (c2 !== null && c2.docId !== doc.id)) return { ok: false, issues: ['run_document_mismatch'] };
   if (!c1.validation) return { ok: false, issues: ['no_valid_c1_output'] };
-  // F21: an irrelevant document (e.g. a shipping FAQ) yields no validated fact and no validated
-  // test candidate. No pack is built from it, so nothing can be exported or applied anywhere.
-  if (c1.validation.accepted.length === 0 && (c2?.validation?.accepted.length ?? 0) === 0) return { ok: false, issues: ['no_relevant_terms'] };
+  // Nothing validated → no pack, nothing to export or apply. Two distinct reasons (review):
+  //  - 'no_relevant_terms' (F21: an irrelevant document such as a shipping FAQ) ONLY when C2 has
+  //    also run and C1 proposed nothing, or every C1 proposal was rejected solely as off-topic for
+  //    its key — the validator then found no subscription term in the document;
+  //  - 'no_validated_terms' otherwise (e.g. made-up quotes, wrong values, or C2 not run yet): the
+  //    proposals failed validation, which says nothing about whether the document is relevant.
+  if (c1.validation.accepted.length === 0 && (c2?.validation?.accepted.length ?? 0) === 0) {
+    const offTopicOnly = c1.validation.facts.every((f) => !f.ok && f.reasons.length > 0 && f.reasons.every((r) => r === 'quote_off_topic'));
+    const c2Ran = c2 !== null && c2.validation !== null;
+    return { ok: false, issues: [c2Ran && offTopicOnly ? 'no_relevant_terms' : 'no_validated_terms'] };
+  }
   const region = c1.validation.accepted.find((f) => f.key === 'scope.region')?.value;
   const scope = scopeFor(doc.id, now, typeof region === 'string' ? region : undefined);
   if (!scope) return { ok: false, issues: ['no_scope_for_document'] };

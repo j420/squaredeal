@@ -53,6 +53,23 @@ describe('studio page: F21 irrelevant FAQ, F22 run log', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('review: made-up quotes on the relevant FIT document show the neutral validator message, never "Not relevant"; no export', async () => {
+    const gen = fakeGenerator({
+      C1_interpretPublicPolicy: { clauseFacts: [{ key: 'renewal.automatic', value: true, quote: 'The membership renews automatically every single month forever.' }], ambiguities: [] },
+      C2_generateTestCandidates: { scenarioCandidates: [] },
+    });
+    await act(async () => root.render(<App cloud={ready(gen)} clock={() => Date.parse('2026-11-26T10:00:00Z')} />));
+    await click(/interpret policy/);
+    await until(() => host.querySelectorAll('.card.rejected').length >= 1);
+    await click(/generate tests/);
+    await click(/Build pack/);
+    await until(() => /no_validated_terms/.test(host.textContent ?? ''));
+    expect(host.textContent).toContain('No proposed term passed the validator; no pack built, nothing exported');
+    expect(host.textContent).not.toContain('Not relevant');
+    expect(host.querySelector('a[download$=".candidate.json"]')).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it('run log: offered after a run, labelled fake for a non-PublicCloudModel adapter, content is the fake-adapter log', async () => {
     const gen = fakeGenerator({ C1_interpretPublicPolicy: FAKE_C1, C2_generateTestCandidates: FAKE_C2 });
     await act(async () => root.render(<App cloud={ready(gen)} clock={() => Date.parse('2026-11-26T10:00:00Z')} />));

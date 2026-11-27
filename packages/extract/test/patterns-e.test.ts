@@ -6,7 +6,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { checkRef, type CaptureResult, type Evidence } from '@sd/domain';
-import { compileOffer, rulesExtract, scanPage, scanPatterns, validateProposal, NEUTRAL_DECLINE, type PatternFinding } from '../src/index.js';
+import { compileOffer, rulesExtract, scanPage, validateProposal, NEUTRAL_DECLINE, type PatternFinding } from '../src/index.js';
+import { scanPatterns } from '../src/patterns/scan.js';
 import { CTX, capture, type S } from './fixtures.js';
 
 // Synthetic, fictional fixtures (test-only; same shapes as patterns.test.ts, which is not imported so its tests do not run twice).
@@ -96,7 +97,7 @@ const CD = 'resetting_countdown' as const;
 
 describe('F29 (E) resetting countdown — only an observed reset across two reads', () => {
   it('positive: the same countdown shows MORE time on the later read → observed, with both readings and an exact quote', async () => {
-    const first = countdownPage('04:12');
+    const first = countdownPage('07:12');
     const now = countdownPage('09:58', { rev: 'cd' });
     const { result, evidence } = await scan(now, first);
     const f = of(result.findings, CD);
@@ -104,7 +105,7 @@ describe('F29 (E) resetting countdown — only an observed reset across two read
     expect(f[0]).toMatchObject({ status: 'observed', confidence: 'none', unknownBecause: null, subject: { kind: 'page_text', id: 'ev_timer' } });
     expect(f[0]!.observedFacts).toEqual([
       expect.objectContaining({ kind: 'quote', evidenceId: 'ev_timer', quote: 'Your discount is reserved — offer ends in 09:58', about: 'countdown' }),
-      { kind: 'countdown_reading', firstTime: '04:12', firstObservedAt: first.capturedAt, currentTime: '09:58', currentObservedAt: now.capturedAt },
+      { kind: 'countdown_reading', firstTime: '07:12', firstObservedAt: first.capturedAt, currentTime: '09:58', currentObservedAt: now.capturedAt },
     ]);
     const reg = new Map<string, Evidence>(evidence.map((e) => [e.id, e]));
     const q = f[0]!.observedFacts[0]!;
@@ -113,7 +114,7 @@ describe('F29 (E) resetting countdown — only an observed reset across two read
   });
 
   it('"N min M sec" wording is compared the same way', async () => {
-    const first = countdownPage('', { text: 'Cart held for 2 min 10 sec' });
+    const first = countdownPage('', { text: 'Cart held for 6 min 10 sec' });
     const now = countdownPage('', { rev: 'cd', text: 'Cart held for 9 min 50 sec' });
     expect(of((await scan(now, first)).result.findings, CD).map((f) => f.status)).toEqual(['observed']);
   });
@@ -164,6 +165,38 @@ describe('F29 (E) resetting countdown — only an observed reset across two read
   });
 });
 
+describe('F29 (E) resetting countdown — review fixes: adjacent cue only; a possible elapsed countdown is unknown', () => {
+  const page = (text: string, o: { rev?: string; at?: string } = {}) => countdownPage('', { text, ...o });
+  it('a clock time with "left"/"remaining" elsewhere in the sentence is not a countdown (single read and paired reads)', async () => {
+    for (const [a, b] of [
+      ['Next delivery slot 14:00 — only 3 slots left', 'Next delivery slot 16:00 — only 3 slots left'],
+      ['Order by 14:00 for same-day dispatch, 5 remaining in stock', 'Order by 16:00 for same-day dispatch, 5 remaining in stock'],
+    ] as const) {
+      expect(of((await scan(page(a))).result.findings, CD), a).toEqual([]);
+      expect(of((await scan(page(b, { rev: 'cd' }), page(a))).result.findings, CD), b).toEqual([]);
+    }
+  });
+
+  it('control: an adjacent cue before or after the time is a countdown', async () => {
+    for (const [a, b] of [['Time left: 07:12', 'Time left: 09:58'], ['07:12 left to claim this price', '09:58 left to claim this price'], ['Offer expires in 07:12', 'Offer expires in 09:58']] as const) {
+      expect(of((await scan(page(b, { rev: 'cd' }), page(a))).result.findings, CD).map((f) => f.status), b).toEqual(['observed']);
+    }
+  });
+
+  it('a higher later reading after enough time for the first countdown to end → unknown countdown_may_have_elapsed, never observed', async () => {
+    const first = page('Cart reserved for 0 h 5 min');
+    const now = page('Cart reserved for 23 h 50 min', { rev: 'cd', at: '2026-11-26T00:20:00Z' });
+    const f = of((await scan(now, first)).result.findings, CD);
+    expect(f.map((x) => [x.status, x.unknownBecause, x.suspectedPattern])).toEqual([['unknown', 'countdown_may_have_elapsed', null]]);
+    // Exactly at the first remaining time: still unknown (the first countdown may just have ended).
+    const edge = of((await scan(page('Cart reserved for 0 h 6 min', { rev: 'cd', at: '2026-11-26T00:05:00Z' }), page('Cart reserved for 0 h 5 min'))).result.findings, CD);
+    expect(edge.map((x) => x.unknownBecause)).toEqual(['countdown_may_have_elapsed']);
+    // Control: less time passed than the first reading had left → observed.
+    const ok = of((await scan(page('Cart reserved for 23 h 50 min', { rev: 'cd', at: '2026-11-26T00:04:00Z' }), first)).result.findings, CD);
+    expect(ok.map((x) => x.status)).toEqual(['observed']);
+  });
+});
+
 // ── guilt-worded decline ────────────────────────────────────────────────────────────────────
 const declinePage = (label: string, o: { role?: Sc['role']; vis?: 'visible' | 'suspicious' } = {}): CaptureResult => build([
   { id: 'head', role: 'heading', text: 'Fictional Tea Sampler' },
@@ -190,6 +223,15 @@ describe('F29 (E) guilt-worded decline — exact label plus a neutral alternativ
       expect(checkRef({ evidenceId: q.evidenceId, quote: q.quote, start: q.start, end: q.end }, new Map(evidence.map((e) => [e.id, e]))).ok).toBe(true);
     }
     expect(NEUTRAL_DECLINE).toBe('No thanks');
+  });
+
+  it('review: an open-ended "don’t want/like/need" phrase must end the label (no false positives on longer labels)', async () => {
+    for (const label of ['I don’t need a discount code', 'I don’t like deals emails', 'I don’t need a discount code? Enter it here', 'No thanks, I don’t want discounts on shipping today']) {
+      expect(of((await scan(declinePage(label))).result.findings, GW), label).toEqual([]);
+    }
+    for (const label of ['No thanks, I don’t want a discount!', 'I don’t want to save money.']) {
+      expect(of((await scan(declinePage(label))).result.findings, GW).map((f) => f.status), label).toEqual(['observed']);
+    }
   });
 
   it('honest: plain declines are never noted', async () => {

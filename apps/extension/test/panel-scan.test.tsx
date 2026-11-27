@@ -146,14 +146,14 @@ describe('panel: F29 ScanFindings wiring (real extract + detectors)', () => {
 
   it('F29 (E) resetting countdown: noted only after a second user-initiated read shows more time left', async () => {
     const cd = (t: string): S => ({ id: 'timer', role: 'notice', text: `Offer reserved for you — ends in ${t}` });
-    const { el, controller, changePage } = setup(page({ checked: false, rev: 'd', extra: [cd('04:12')] }), { now: '2026-11-26T00:10:00Z' });
+    const { el, controller, changePage } = setup(page({ checked: false, rev: 'd', extra: [cd('07:12')] }), { now: '2026-11-26T00:10:00Z' });
     await checkPage(el, controller);
     expect(scanRegion(el)?.textContent).toMatch(/Can’t tell: Square Deal has read this countdown only once/);
     changePage(page({ checked: false, rev: 'e', at: '2026-11-26T00:06:00Z', extra: [cd('09:58')] }));
     await checkPage(el, controller);
     const t = scanRegion(el)?.textContent ?? '';
     expect(t).toMatch(/Countdown showed more time on a later read/);
-    expect(t).toMatch(/When Square Deal first read this page: 04:12 left/);
+    expect(t).toMatch(/When Square Deal first read this page: 07:12 left/);
     expect(t).toMatch(/When it read the page again: 09:58 left/);
   });
 

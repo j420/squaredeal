@@ -72,6 +72,8 @@ export const UNKNOWN_REASONS = [
   'countdown_single_read',
   /** The first read of this page did not show the same countdown (same wording) exactly once. */
   'countdown_not_in_first_read',
+  /** The later reading is higher, but the first countdown could have run out between the two reads (a new one may have started). */
+  'countdown_may_have_elapsed',
   /** Guilt-worded decline text that may be hidden on the page; possibly hidden text is never relied on. */
   'decline_text_hidden',
   /** Guilt-worded decline text that is not the label of a button, so it is not known to be a way to decline. */
