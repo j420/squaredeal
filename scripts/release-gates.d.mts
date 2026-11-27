@@ -18,4 +18,7 @@ export const SECURITY_DIST_VARIANTS: readonly string[];
 export function currentDistState(): DistState;
 export function checkSecurityReport(): SecurityGateResult;
 export function isFirebaseAiSdkChunk(text: string): boolean;
-export function cloudBundleViolations(files: { rel: string; text: string }[]): string[];
+export const SDK_TOKEN_BASELINE: { aiVersion: string; counts: Record<string, number> };
+export function cloudTokenCounts(text: string): Record<string, number>;
+export function installedAiVersion(): string | null;
+export function cloudBundleViolations(files: { rel: string; text: string }[], sdk?: { aiVersion: string | null; baseline: { aiVersion: string; counts: Record<string, number> } }): string[];

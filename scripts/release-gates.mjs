@@ -17,6 +17,7 @@
  *     and the CSP blocks the endpoint). Everything else is a violation.
  */
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
@@ -206,7 +207,6 @@ const SDK_ENDPOINT = 'firebasevertexai.googleapis.com';
 const CLOUD_MODE_SELECT = /\bmode\s*:\s*(?:[\w$]+\.)?(?:ONLY_IN_CLOUD|PREFER_IN_CLOUD|PREFER_ON_DEVICE)\b|\bmode\s*:\s*[`'"](?:only_in_cloud|prefer_in_cloud|prefer_on_device)[`'"]/;
 /** Passing cloud model params (the SDK only reads this key; it never writes it as an object key). */
 const CLOUD_PARAMS_KEY = /\binCloudParams\s*:/;
-const MODEL_ID = /gemini-\d[\w.-]*/g;
 
 /** The pinned @firebase/ai SDK chunk: it names the SDK component and its endpoint constant. */
 export function isFirebaseAiSdkChunk(text) {
@@ -214,10 +214,44 @@ export function isFirebaseAiSdkChunk(text) {
 }
 
 /**
+ * Review fix (non-blocking #3): cloud/hybrid inference tokens are COUNTED across the whole private
+ * bundle, in any form (enum member, minified property access, conditional, string value, key), and
+ * compared with an exact baseline measured from a clean build of the pinned SDK. The SDK's own enum
+ * definition, its mode checks and its inCloudParams read site account for every allowed occurrence;
+ * any extra one (e.g. `mode:x?L.PREFER_ON_DEVICE:L.ONLY_ON_DEVICE`) fails. No file is exempt: our
+ * ai-local code is bundled into the same chunk as the SDK.
+ */
+export const CLOUD_TOKENS = [
+  ['ONLY_IN_CLOUD', /ONLY_IN_CLOUD/g], ['PREFER_IN_CLOUD', /PREFER_IN_CLOUD/g], ['PREFER_ON_DEVICE', /PREFER_ON_DEVICE/g],
+  ['only_in_cloud', /only_in_cloud/g], ['prefer_in_cloud', /prefer_in_cloud/g], ['prefer_on_device', /prefer_on_device/g],
+  ['inCloudParams', /inCloudParams/g], [SDK_ENDPOINT, /firebasevertexai\.googleapis\.com/g], ['model id', /gemini-\d[\w.-]*/g],
+];
+/**
+ * Measured from clean test and control builds (identical counts) of firebase 13.4.0 / @firebase/ai
+ * 3.1.0 on 27 Nov 2026. A different pinned version fails closed until re-measured and reviewed.
+ */
+export const SDK_TOKEN_BASELINE = {
+  aiVersion: '3.1.0',
+  counts: { ONLY_IN_CLOUD: 4, PREFER_IN_CLOUD: 3, PREFER_ON_DEVICE: 3, only_in_cloud: 2, prefer_in_cloud: 1, prefer_on_device: 1, inCloudParams: 4, [SDK_ENDPOINT]: 2, 'model id': 1 },
+};
+export function cloudTokenCounts(text) {
+  return Object.fromEntries(CLOUD_TOKENS.map(([name, re]) => [name, (text.match(re) ?? []).length]));
+}
+/** The @firebase/ai version actually installed for the private build (resolved from @sd/ai-local). */
+export function installedAiVersion() {
+  try {
+    const req = createRequire(join(repo, 'packages/ai-local/package.json'));
+    const fb = req.resolve('firebase/package.json');
+    return JSON.parse(readFileSync(createRequire(fb).resolve('@firebase/ai/package.json'), 'utf8')).version;
+  } catch { return null; }
+}
+
+/**
  * @param {{ rel: string, text: string }[]} files the variant's .js/.html/.json/.css files
+ * @param {{ aiVersion: string|null, baseline: { aiVersion: string, counts: Record<string, number> } }} [sdk]
  * @returns {string[]} problems (empty = clean)
  */
-export function cloudBundleViolations(files) {
+export function cloudBundleViolations(files, sdk = { aiVersion: installedAiVersion(), baseline: SDK_TOKEN_BASELINE }) {
   const problems = [];
   for (const { rel, text } of files) {
     for (const m of CLOUD_ADAPTER_MARKERS) if (text.includes(m)) problems.push(`${rel}: public cloud adapter code in a private bundle (${m})`);
@@ -225,11 +259,18 @@ export function cloudBundleViolations(files) {
     const sel = CLOUD_MODE_SELECT.exec(text);
     if (sel) problems.push(`${rel}: cloud/hybrid inference mode selected (${sel[0].replace(/\s+/g, '')})`);
     if (CLOUD_PARAMS_KEY.test(text)) problems.push(`${rel}: cloud model params passed (inCloudParams)`);
-    const sdk = isFirebaseAiSdkChunk(text);
-    if (!sdk && text.includes(SDK_ENDPOINT)) problems.push(`${rel}: cloud AI endpoint named outside the pinned SDK chunk (${SDK_ENDPOINT})`);
-    const ids = text.match(MODEL_ID) ?? [];
-    // The SDK chunk carries exactly one default model id of its own; any other is ours (a cloud model choice).
-    if (ids.length > (sdk ? 1 : 0)) problems.push(`${rel}: cloud model id(s) in a private bundle (${[...new Set(ids)].join(', ')})`);
+  }
+  if (sdk.aiVersion !== sdk.baseline.aiVersion) {
+    problems.push(`pinned @firebase/ai is ${String(sdk.aiVersion)}, but the cloud-token baseline is for ${sdk.baseline.aiVersion}: re-measure SDK_TOKEN_BASELINE from a clean build and review it (fail closed)`);
+    return problems;
+  }
+  const total = cloudTokenCounts(files.map((f) => f.text).join('\n'));
+  for (const [name, n] of Object.entries(total)) {
+    const allowed = sdk.baseline.counts[name] ?? 0;
+    if (n > allowed) {
+      const where = files.filter((f) => cloudTokenCounts(f.text)[name] > 0).map((f) => f.rel).join(', ');
+      problems.push(`cloud/hybrid token "${name}" occurs ${n}× in this private bundle; the pinned SDK accounts for ${allowed} (extra in ${where})`);
+    }
   }
   return problems;
 }

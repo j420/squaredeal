@@ -10,7 +10,7 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { cloudBundleViolations, disallowedRunArgs, evaluateSecurityReport, isFirebaseAiSdkChunk, listSecurityTests, securitySourceHash, securitySpecFiles, sha256, testKeys } from '../../../scripts/release-gates.mjs';
+import { SDK_TOKEN_BASELINE, cloudBundleViolations, cloudTokenCounts, disallowedRunArgs, evaluateSecurityReport, isFirebaseAiSdkChunk, listSecurityTests, securitySourceHash, securitySpecFiles, sha256, testKeys } from '../../../scripts/release-gates.mjs';
 
 const HASH = 'a'.repeat(64);
 const SRC = 'b'.repeat(64);
@@ -154,11 +154,14 @@ describe('F27 security-report release gate', () => {
 /** A minimal stand-in for the pinned SDK chunk: its endpoint constant, component name and default model. */
 const SDK_CHUNK = 'var Wt=`@firebase/ai`,Kt=`firebasevertexai.googleapis.com`,Zt=`gemini-3.5-flash-lite`,L={PREFER_ON_DEVICE:`prefer_on_device`,ONLY_ON_DEVICE:`only_on_device`,ONLY_IN_CLOUD:`only_in_cloud`};if(this.mode===L.ONLY_IN_CLOUD){}var lr=[`mode`,`onDeviceParams`,`inCloudParams`];getGenerativeModel(e,{mode:L.ONLY_ON_DEVICE});';
 const PANEL = 'function f(o){switch(o.source){case`in_cloud`:return{label:`Cloud — not expected here`}}}';
+/** The stand-in's own token counts play the role of the measured SDK baseline. */
+const SDK = { aiVersion: '3.1.0', baseline: { aiVersion: '3.1.0', counts: cloudTokenCounts(SDK_CHUNK) } };
+const scan = (files: { rel: string; text: string }[]) => cloudBundleViolations(files, SDK);
 
 describe('F21 private-bundle cloud separation scan', () => {
   it('a clean private bundle (SDK chunk + panel code) passes', () => {
     expect(isFirebaseAiSdkChunk(SDK_CHUNK)).toBe(true);
-    expect(cloudBundleViolations([{ rel: 'assets/src.js', text: SDK_CHUNK }, { rel: 'assets/panel.js', text: PANEL }])).toEqual([]);
+    expect(scan([{ rel: 'assets/src.js', text: SDK_CHUNK }, { rel: 'assets/panel.js', text: PANEL }])).toEqual([]);
   });
 
   it.each([
@@ -170,15 +173,30 @@ describe('F21 private-bundle cloud separation scan', () => {
     ['cloud mode by string', 'getGenerativeModel(a,{mode:"prefer_in_cloud"})', /cloud\/hybrid inference mode selected/],
     ['cloud params', 'getGenerativeModel(a,{inCloudParams:{model:m}})', /inCloudParams/],
     ['cloud endpoint', 'fetch(`https://generativelanguage.googleapis.com/v1beta`)', /cloud AI endpoint named/],
-    ['SDK endpoint outside the SDK chunk', 'const u=`firebasevertexai.googleapis.com`', /outside the pinned SDK chunk/],
-    ['our own cloud model id', 'const m=`gemini-2.5-flash`', /cloud model id/],
+    ['SDK endpoint outside the SDK chunk', 'const u=`firebasevertexai.googleapis.com`', /token "firebasevertexai\.googleapis\.com" occurs 2× .* accounts for 1 \(extra in assets\/src\.js, assets\/panel\.js\)/],
+    ['our own cloud model id', 'const m=`gemini-2.5-flash`', /token "model id" occurs 2×/],
+    // Review #3: a conditional or otherwise indirect mode choice in a real minified build.
+    ['minified conditional hybrid mode', 'getGenerativeModel(a,{mode:globalThis.sdHybrid?L.PREFER_ON_DEVICE:L.ONLY_ON_DEVICE})', /token "PREFER_ON_DEVICE" occurs 2×/],
+    ['mode via a variable', 'const q=L.PREFER_IN_CLOUD;getGenerativeModel(a,{mode:q})', /token "PREFER_IN_CLOUD" occurs 1×/],
+    ['mode via bracket access', 'getGenerativeModel(a,{mode:L["ONLY_IN_CLOUD"]})', /token "ONLY_IN_CLOUD" occurs 3×/],
+    ['mode via its string value in a ternary', 'getGenerativeModel(a,{mode:z?`prefer_on_device`:`only_on_device`})', /token "prefer_on_device" occurs 2×/],
+    ['cloud params as a quoted key', 'getGenerativeModel(a,{"inCloudParams":{}})', /token "inCloudParams" occurs 2×/],
   ])('planted %s → flagged', (_name, planted, why) => {
-    const v = cloudBundleViolations([{ rel: 'assets/src.js', text: SDK_CHUNK }, { rel: 'assets/panel.js', text: `${PANEL};${planted}` }]);
+    const v = scan([{ rel: 'assets/src.js', text: SDK_CHUNK }, { rel: 'assets/panel.js', text: `${PANEL};${planted}` }]);
     expect(v.join('\n')).toMatch(why);
   });
 
   it('a second model id inside the SDK chunk (a cloud model choice compiled next to it) → flagged', () => {
-    expect(cloudBundleViolations([{ rel: 'assets/src.js', text: `${SDK_CHUNK};x=\`gemini-2.5-pro\`` }]).join('\n')).toMatch(/cloud model id/);
+    expect(scan([{ rel: 'assets/src.js', text: `${SDK_CHUNK};x=\`gemini-2.5-pro\`` }]).join('\n')).toMatch(/token "model id" occurs 2×/);
+  });
+
+  it('the SDK file is not exempt: an extra token planted INSIDE the SDK chunk is flagged', () => {
+    expect(scan([{ rel: 'assets/src.js', text: `${SDK_CHUNK};if(h)m=L.ONLY_IN_CLOUD` }]).join('\n')).toMatch(/token "ONLY_IN_CLOUD" occurs 3×/);
+  });
+
+  it('a different pinned SDK version fails closed until the baseline is re-measured', () => {
+    expect(cloudBundleViolations([{ rel: 'a.js', text: SDK_CHUNK }], { aiVersion: '3.2.0', baseline: SDK.baseline }).join('\n')).toMatch(/re-measure SDK_TOKEN_BASELINE/);
+    expect(cloudBundleViolations([{ rel: 'a.js', text: SDK_CHUNK }], { aiVersion: null, baseline: SDK.baseline }).join('\n')).toMatch(/fail closed/);
   });
 
   const walk = (d: string): string[] => readdirSync(d).flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : [p]; });
@@ -191,6 +209,8 @@ describe('F21 private-bundle cloud separation scan', () => {
         const files = read(root);
         expect(cloudBundleViolations(files)).toEqual([]);
         expect(files.filter((f) => isFirebaseAiSdkChunk(f.text))).toHaveLength(1);
+        // The baseline is exact, not loose: a clean build has exactly the measured counts.
+        expect(cloudTokenCounts(files.map((f) => f.text).join('\n'))).toEqual(SDK_TOKEN_BASELINE.counts);
       });
     });
   }
