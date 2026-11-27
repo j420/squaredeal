@@ -22,6 +22,7 @@ import * as mainClaims from './oracle-main-55123db/claims.js';
 import { CTX, NOW } from './fixtures.js';
 import { storeMemberMonthly, storeMinTerm } from './wp3-fixtures.js';
 import { storeTrial } from './store-fixtures.js';
+import { BENIGN_SENTENCES } from '../src/absence-allowlist.js';
 
 const intent = { id: 'i', revision: 'r', currency: 'USD' as const, horizonEnd: '2028-01-01T00:00:00Z', recurrencePolicy: 'recurring_ok' as const, explicitlyConfirmed: true as const, confirmedAt: NOW };
 type Outcome = { state: string; totals: (string | null)[] };
@@ -62,7 +63,22 @@ const intro = fc.constantFrom(
   'Renews at the standard price after the promotional period.',
 );
 const noise = fc.array(fc.oneof(fc.constantFrom('fee', 'plus', 'months', '12', '٥٠', '$9', 'year', 'balance', 'early', 'exit'), fc.stringMatching(/^[a-z]{1,7}$/)), { minLength: 1, maxLength: 4 }).map((xs) => `${xs.join(' ')}.`);
-const insertion = fc.oneof({ weight: 3, arbitrary: exitCharge }, { weight: 2, arbitrary: commitment }, { weight: 2, arbitrary: billing }, { weight: 2, arbitrary: intro }, { weight: 1, arbitrary: noise });
+/**
+ * Round 6: arbitrary UNSEEN sentences from a large word bag (listed and unlisted words, invented words,
+ * numbers, currencies, other languages), so the property cannot be beaten by vocabulary.
+ */
+export const WORD_BAG = [
+  'the', 'a', 'your', 'our', 'of', 'to', 'in', 'on', 'for', 'and', 'or', 'with', 'you', 'we', 'it', 'is', 'are', 'be', 'will', 'may',
+  'leave', 'leaving', 'go', 'going', 'walk', 'away', 'stop', 'end', 'ending', 'close', 'quit', 'switch', 'downgrade', 'sooner', 'early', 'before', 'after', 'ahead', 'time',
+  'take', 'keep', 'owe', 'settle', 'outstanding', 'unpaid', 'invoiced', 'collected', 'billed', 'charged', 'paid', 'pay', 'cost', 'fee', 'fees', 'charge', 'balance', 'rest', 'remainder', 'remaining',
+  'tie-in', 'tied', 'locked', 'bound', 'minimum', 'contract', 'commitment', 'term', 'termination', 'penalty', 'deposit', 'forfeit', 'not', 'free', 'full', 'extra', 'another', 'again', 'also',
+  'month', 'months', 'year', 'years', 'anniversary', 'December', 'week', 'day', 'period', '12', '24', 'six', 'twelve', 'once', 'twice',
+  '$20.00', '$15', '$5.00', '€15', '£10', 'Rs', '499', 'USD', '50%', 'half', 'whole',
+  'frais', 'résiliation', 'Kündigung', 'Gebühren', 'comisión', 'cancelación', 'blorp', 'zindle', 'quaffet', 'membership', 'plan', 'account', 'member',
+];
+const unseenSentence = fc.array(fc.constantFrom(...WORD_BAG), { minLength: 2, maxLength: 12 })
+  .map((ws) => { const t = ws.join(' '); return `${t.charAt(0).toUpperCase()}${t.slice(1)}${['.', '?', '!', ''][ws.length % 4] ?? '.'}`; });
+const insertion = fc.oneof({ weight: 3, arbitrary: exitCharge }, { weight: 2, arbitrary: commitment }, { weight: 2, arbitrary: billing }, { weight: 2, arbitrary: intro }, { weight: 1, arbitrary: noise }, { weight: 4, arbitrary: unseenSentence });
 
 function insert(base: CaptureResult, ins: string, mode: number, si: number, pos: number): CaptureResult {
   if (mode === 0) return { ...base, snippets: [...base.snippets, { evidenceId: 'ev_r5_prop', role: si % 2 ? 'terms' : 'other', text: ins, visibility: 'visible', order: 98 }] };
@@ -90,6 +106,19 @@ describe('round 5 differential property: candidate is never more definite than m
     expect(compared).toBe(2000);
     // Not vacuous: report how often the candidate was definite at all.
     process.stdout.write(`[observation] round5 differential: 2000 cases, candidate definite in ${candDefinite}\n`);
+  }, 1_200_000);
+
+  it('round 6 closed-rule invariant (numRuns 2000): an arbitrary unseen sentence on an absence page never leaves both absences standing unless it is an exact benign entry or a bound restatement', async () => {
+    let kept = 0;
+    await fc.assert(fc.asyncProperty(fc.nat(BASES.length - 1), unseenSentence, async (bi, sentence) => {
+      const [, mk] = BASES[bi] as [string, () => CaptureResult];
+      const c = insert(mk(), sentence, 0, 0, 0);
+      const offer = (await compileOffer(mergeRulesAndModel(validateProposal(rulesExtract(c), c).proposal, null), c, CTX)).offer;
+      const standing = offer.options.some((o) => o.minimumTermPeriods.kind === 'not_applicable' && o.exitFee.kind === 'not_applicable');
+      if (standing) kept++;
+      if (standing) expect(BENIGN_SENTENCES.has(sentence.trim()), sentence).toBe(true);
+    }), { seed: 20261128, numRuns: 2000 });
+    process.stdout.write(`[observation] round6 unseen-sentence invariant: 2000 cases, absences kept in ${kept}\n`);
   }, 1_200_000);
 
   it('every reviewer sentence, at every base: never more definite than main, and never SUPPORTED', async () => {

@@ -10,6 +10,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { calendarMonths, seconds, type Intent } from '@sd/domain';
 import { evaluate } from '@sd/engine';
 import { ReversibilityMap, hasExitTerms, reversibilityView } from '../src/index.js';
+import { refundOf } from '../src/components/ReversibilityMap.js';
 import { F10_NOW, f10Intent, f10Offer, na, obs, unk, usd } from '../../engine/test/fixtures.js';
 import { bannedIn } from './cases.js';
 
@@ -93,9 +94,9 @@ describe('F10 ReversibilityMap component', () => {
     expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['If you leave', 'Early-exit fee', 'Refund', 'Access until', 'Total paid — cannot be undone']);
     const rows = within(table).getAllByRole('row').slice(1);
     expect(rows).toHaveLength(12);
-    expect(rows[0]!.textContent).toMatch(/After 1 paid month.*\$110\.00.*none stated.*\$130\.00/);
-    expect(rows[5]!.textContent).toMatch(/After 6 paid months.*\$60\.00.*none stated.*\$180\.00/);
-    expect(rows[11]!.textContent).toMatch(/After 12 paid months.*none.*none stated.*\$240\.00/);
+    expect(rows[0]!.textContent).toMatch(/After 1 paid month.*\$110\.00.*not modelled yet.*\$130\.00/);
+    expect(rows[5]!.textContent).toMatch(/After 6 paid months.*\$60\.00.*not modelled yet.*\$180\.00/);
+    expect(rows[11]!.textContent).toMatch(/After 12 paid months.*none.*not modelled yet.*\$240\.00/);
     expect(container.querySelector('[aria-live="polite"]')?.contains(table)).toBe(true);
     expect(screen.getByRole('region', { name: 'Cost of leaving early' })).toBeTruthy();
     expect(container.textContent).toMatch(/Showing the first 12 payments only/);
@@ -138,7 +139,7 @@ describe('F10 WP3 columns: refund, retained access, cost that cannot be undone (
   it('access lasts to the end of the paid month (page: "until the end of the paid month"); no refund stated; total = cannot be undone', () => {
     const v = reversibilityView({ offer: f10Offer(), intent: f10Intent(), now: F10_NOW });
     if (v.kind !== 'rows') throw new Error(v.kind);
-    expect(v.rows[0]).toMatchObject({ access: { kind: 'at', at: '2027-02-01T00:00:00Z' }, refund: { kind: 'none', text: 'none stated' } });
+    expect(v.rows[0]).toMatchObject({ access: { kind: 'at', at: '2027-02-01T00:00:00Z' }, refund: { kind: 'none', text: 'not modelled yet' } });
     expect(v.rows[5]).toMatchObject({ access: { kind: 'at', at: '2027-07-01T00:00:00Z' } });
     // Each access cell equals the engine's own accessUntil for that plan.
     for (const row of v.rows) {
@@ -181,5 +182,21 @@ describe('F10 WP3 columns: refund, retained access, cost that cannot be undone (
     for (const r of v.rows) { expect(r.total.kind).toBe('unknown'); expect(r.total.text).toBe('unknown'); }
     expect(v.rows[0]?.fee.kind).toBe('unknown');
     expect(v.dependsOn.some((f) => /minimumTermPeriods|exitFee/.test(f))).toBe(true);
+  });
+});
+
+describe('round 6: refund column (the engine does not model refunds yet)', () => {
+  const dec = (worlds: { refunds: { currency: string; minor: string }[] }[]) =>
+    ({ worlds: worlds.map((w) => ({ cashflows: w.refunds.map((r) => ({ kind: 'refund', amount: r })), total: null, lowerBound: null })) }) as unknown as Parameters<typeof refundOf>[0];
+  it('no refund cashflow in any reading → "not modelled yet" (never "none", never an assumed refund)', () => {
+    expect(refundOf(dec([{ refunds: [] }, { refunds: [] }]))).toEqual({ kind: 'none', text: 'not modelled yet' });
+  });
+  it('refunds in two currencies across readings → unknown (currency mix), never merged', () => {
+    expect(refundOf(dec([{ refunds: [{ currency: 'USD', minor: '500' }] }, { refunds: [{ currency: 'EUR', minor: '500' }] }]))).toMatchObject({ kind: 'unknown', dependsOn: ['currency_mix'] });
+  });
+  it('one currency → a band in that currency (a reading without a refund counts as 0 in it)', () => {
+    const c = refundOf(dec([{ refunds: [{ currency: 'EUR', minor: '500' }] }, { refunds: [] }]));
+    expect(c.kind).toBe('amount');
+    expect(JSON.stringify(c)).not.toContain('USD');
   });
 });

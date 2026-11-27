@@ -11,8 +11,9 @@
  *  - anything else unknown → "unknown" with the fields it depends on (never $0);
  *  - several modeled readings → min..max across worlds.
  * WP3 columns (no legal inference, no arithmetic outside the engine):
- *  - Refund: the engine's refund cashflows of that plan (kind 'refund'); none modelled → "none stated"
- *    (refunds the page doesn't state are never assumed).
+ *  - Refund: the engine's refund cashflows of that plan (kind 'refund'). The engine does not model
+ *    refunds yet, so this is "not modelled yet" (never "none", never an assumed refund); refunds in
+ *    more than one currency → unknown (currency mix).
  *  - Access until: the engine's own access end for that plan (`accessUntil`), from a probe run that
  *    asks for access up to the horizon end only so the engine evaluates the access end; unknown or
  *    differing readings are shown as such.
@@ -37,16 +38,16 @@ export type ReversibilityCell =
 export type AccessCell = { kind: 'at'; at: Instant } | { kind: 'between'; from: Instant; to: Instant } | { kind: 'unknown' };
 export type ReversibilityRow = {
   key: string; paid: number; label: string; cancelRequestAt: Instant; fee: ReversibilityCell; total: ReversibilityCell;
-  /** Refund the engine models for this exit (none stated → kind 'none'). */
+  /** Refund the engine models for this exit (none modelled → kind 'none', shown as "not modelled yet"). */
   refund: ReversibilityCell;
   /** Access end the engine computes for this exit. */
   access: AccessCell;
 };
 
 export const REVERSIBILITY_COLUMNS = { refund: 'Refund', access: 'Access until', total: 'Total paid — cannot be undone' } as const;
-const REFUND_NONE = 'none stated';
+const REFUND_NONE = 'not modelled yet';
 const ACCESS_UNKNOWN = 'not stated';
-const COLUMNS_NOTE = 'Refunds and access are shown only as the page states them; no refund or legal right is assumed. “Cannot be undone” is what you would have paid by leaving at that point.';
+const COLUMNS_NOTE = 'Refunds are not modelled yet, so no refund is shown or assumed; access is shown only as the page states it, and no legal right is assumed. “Cannot be undone” is what you would have paid by leaving at that point.';
 
 export type ReversibilityView =
   | { kind: 'not_applicable' }
@@ -114,22 +115,23 @@ function rowFrom(d: EngineDecision, optionId: string, currency: Money['currency'
   return { fee, total, rounding, readings: (spread(fee) || spread(total)) && !rounding };
 }
 
-/** Refund cashflows of the plan's worlds (engine kind 'refund'); none in any world → "none stated". */
-function refundOf(d: EngineDecision): ReversibilityCell {
+/**
+ * Refund cashflows of the plan's worlds (engine kind 'refund'). None in any world → "not modelled yet".
+ * Refunds in more than one currency (across all readings) → unknown; no currency is ever assumed.
+ */
+export function refundOf(d: EngineDecision): ReversibilityCell {
   if (d.worlds.length === 0) return { kind: 'unknown', text: UNKNOWN_WORD, dependsOn: [] };
+  const refunds = d.worlds.map((w) => w.cashflows.filter((c) => c.kind === 'refund'));
+  const currencies = new Set(refunds.flat().map((r) => r.amount.currency));
+  if (currencies.size === 0) return { kind: 'none', text: REFUND_NONE };
+  if (currencies.size > 1) return { kind: 'unknown', text: UNKNOWN_WORD, dependsOn: ['currency_mix'] };
+  const c = [...currencies][0] as Money['currency'];
   let band: Band | null = null;
-  let any = false;
-  for (const w of d.worlds) {
-    const rs = w.cashflows.filter((c) => c.kind === 'refund');
-    if (rs.length > 0) any = true;
-    const cur = new Set(rs.map((r) => r.amount.currency));
-    if (cur.size > 1) return { kind: 'unknown', text: UNKNOWN_WORD, dependsOn: ['currency_mix'] };
-    const c = rs[0]?.amount.currency ?? w.total?.currency ?? w.lowerBound?.currency ?? 'USD';
+  for (const rs of refunds) {
     const sum = money(c, rs.reduce((a, r) => a + minorOf(r.amount), 0n));
     band = merge(band, { lo: sum, hi: sum, rounding: false });
   }
-  if (!any || !band) return { kind: 'none', text: REFUND_NONE };
-  return { kind: 'amount', band, text: fmtBand(band) };
+  return band ? { kind: 'amount', band, text: fmtBand(band) } : { kind: 'none', text: REFUND_NONE };
 }
 
 function accessOf(d: EngineDecision | null): AccessCell {

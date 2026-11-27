@@ -99,7 +99,8 @@ export function rankClarifications(offer: Offer, worlds: readonly EngineWorld[],
       question: QUESTION_TEMPLATES[fieldKind(field)] ?? 'Please provide evidence for this term.',
       keys: { gating: gatingSet.has(field), decisiveAnswers: decisive, spreadMinor: spread === null ? null : spread.toString(), worldsResolved: consulted.get(field) ?? 0 },
       spread,
-      blocks: blocked.get(field)?.size ?? 0,
+      // Only among the option's own price fields (renewal vs fees …); cancellation fields keep the F06 / F08 order.
+      blocks: field.startsWith('option:') ? blocked.get(field)?.size ?? 0 : 0,
     });
   }
   out.sort((a, b) =>
