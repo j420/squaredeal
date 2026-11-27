@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CaptureResult, EvidenceRef, Instant, Intent } from '@sd/domain';
 import { EngineInputError, testPromise, type PromiseTest } from '@sd/engine';
-import { extractPromises, scanPatterns } from '@sd/extract';
+import { extractPromises, scanPage } from '@sd/extract';
 import { DecisionFlow, ScanFindings, clarificationView, type CaptureStatus, type LocalLaneInput } from '@sd/ui';
 import type { PanelController, PanelState } from '../../../extension/src/panel/controller.js';
 import { packInput, packTestsInput } from '../../../extension/src/panel/pack-view.js';
@@ -131,7 +131,7 @@ export function PreviewPanel({ controller, clock, demoPack = { pack: null, check
     if (!result) return null;
     const url = result.capture.sanitizedUrl;
     if (!firstSeen.current.has(url)) firstSeen.current.set(url, result.capture);
-    return scanPatterns({ capture: result.capture, offer: result.offer, firstCapture: firstSeen.current.get(url) ?? null });
+    return scanPage({ capture: result.capture, offer: result.offer, firstCapture: firstSeen.current.get(url) ?? null });
   }, [result?.capture, result?.offer]);
   // Re-render when the imported pack changes (the controller publishes state only for a shown result).
   const [, setPackTick] = useState(0);

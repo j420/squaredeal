@@ -14,7 +14,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CaptureResult, EvidenceRef, Instant, Intent, LocalCapability } from '@sd/domain';
-import { scanPatterns } from '@sd/extract';
+import { scanPage } from '@sd/extract';
 import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
 import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
 import type { PanelController, PanelState } from './controller.js';
@@ -225,7 +225,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
     if (!result) return null;
     const url = result.capture.sanitizedUrl;
     if (!firstSeen.current.has(url)) firstSeen.current.set(url, result.capture);
-    return scanPatterns({ capture: result.capture, offer: result.offer, firstCapture: firstSeen.current.get(url) ?? null });
+    return scanPage({ capture: result.capture, offer: result.offer, firstCapture: firstSeen.current.get(url) ?? null });
   }, [result?.capture, result?.offer]);
 
   useEffect(() => { setSave({ kind: 'idle' }); }, [result?.capture.revision]);

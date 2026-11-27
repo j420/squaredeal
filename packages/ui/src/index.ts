@@ -22,7 +22,7 @@ export { IntentForm, intentSummary, utcFromLocalInput, type IntentDraft, type In
 export { BeforeYouPay, type BeforeYouPayProps } from './components/BeforeYouPay.js';
 export { PlainLanguageView, type PlainLanguageViewProps } from './components/PlainLanguageView.js';
 export { DecisionFlow, type CaptureStatus, type DecisionFlowProps } from './components/DecisionFlow.js';
-export { ScanFindings, type ScanFinding, type ScanFindingsProps } from './components/ScanFindings.js';
+export { ScanFindings, type ScanFinding, type ScanFindingsProps, type ScanResultView } from './components/ScanFindings.js';
 export { ReversibilityMap, reversibilityView, hasExitTerms, MAX_REVERSIBILITY_ROWS, type ReversibilityCell, type ReversibilityMapProps, type ReversibilityRow, type ReversibilityView } from './components/ReversibilityMap.js';
 export { PromiseTests, type PromiseTestsProps } from './components/PromiseTests.js';
 export { PROMISE_COPY, PROMISE_STATUS_COPY, PROMISE_CASE_TITLES, promiseTestView, promiseCaseView, type PromiseCaseView, type PromiseTestView } from './promise-view.js';
