@@ -14,7 +14,7 @@ fake local adapter (`apps/extension/test-pages/fake-local-port.ts`, TEST build o
 | `adversarial.txt` | planted leaks and report tampering, each caught by `verify:release` |
 
 Commands and counts (27 Nov 2026, this container, after rebasing onto origin 4c875f7 with the A9 THIRD_PARTY_NOTICES check):
-- `pnpm typecheck`, `pnpm lint`, `pnpm check:boundaries` (212 modules, 0 violations), `pnpm check:secrets`, `pnpm build` (release BLOCKED as expected): all exit 0.
+- `pnpm typecheck`, `pnpm lint`, `pnpm check:boundaries` (214 modules, 732 dependencies, 0 violations), `pnpm check:secrets`, `pnpm build` (release BLOCKED as expected): all exit 0.
 - `vitest --project unit --project unit-browser-sdk --project studio --maxWorkers=2`: 90 files, 1668 passed, 1 skipped (the built-release-bundle scan: no release build exists).
 - `vitest --project property --maxWorkers=2`: 9 files, 41 passed.
 - `node scripts/run-security.mjs --workers=2`: 21 passed.
