@@ -117,6 +117,13 @@ It does not mean it failed.
 - If the capture was truncated, uniqueness is only checked over the text that was read.
 - Not exercised in Chrome's side panel (Playwright opens the panel as a tab).
 
+- **Content-script robustness to future browser changes.** The Show on page, own-selection and selection
+  code looks up browser property getters only when used and fails safe (refuses that one action) if one is
+  missing. The capture core's DOM helpers (`apps/extension/src/content/dom.ts`) still resolve standard,
+  long-stable getters such as `tagName` when the content script loads; a future browser that removed one
+  would stop the content script from loading, so capture would fail closed (the panel reports that it
+  couldn't read the page) rather than misread it.
+
 ## Records and reminders
 
 - **Records are kept in memory only** (`EphemeralRecordStore` in the panel). The panel keeps receipts in
