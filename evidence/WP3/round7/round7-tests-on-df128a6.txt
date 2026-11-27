@@ -1,0 +1,18 @@
+ × |unit| packages/extract/test/wp3-round7.test.ts > round 7: riders inside cited sentences never confirm the absence (trial base) > price cite: "Early exit $20.00/month until month 12" →
+ × |unit| packages/extract/test/wp3-round7.test.ts > round 7: riders inside cited sentences never confirm the absence (trial base) > price cite: "Leave early and you still pay $20.00/month 
+ × |unit| packages/extract/test/wp3-round7.test.ts > round 7: riders inside cited sentences never confirm the absence (trial base) > price cite: "Cancel early: $20.00/month for each remaini
+ × |unit| packages/extract/test/wp3-round7.test.ts > round 7: riders inside cited sentences never confirm the absence (trial base) > price cite: "Bei Kündigung $20.00/month" → absence no
+ × |unit| packages/extract/test/wp3-round7.test.ts > round 7: riders inside cited sentences never confirm the absence (trial base) > price line edited: "7-day free trial then early exit bil
+ × |unit| packages/extract/test/wp3-round7.test.ts > round 7: riders inside cited sentences never confirm the absence (trial base) > access cite: "Access remains until you pay $25 and the t
+ × |unit| packages/extract/test/wp3-round7.test.ts > round 7: riders inside cited sentences never confirm the absence (trial base) > access cite: "… billing period plus pay the remaining 
+ × |unit| packages/extract/test/wp3-round7.test.ts > round 7: riders inside cited sentences never confirm the absence (trial base) > effective cite: "… receive your request plus the rest 
+ × |unit| packages/extract/test/wp3-round7.test.ts > round 7: riders inside cited sentences never confirm the absence (trial base) > access cite: "Bei Kündigung access continues until the 
+ ✓ |unit| packages/extract/test/wp3-round7.test.ts > round 7: riders inside cited sentences never confirm the absence (trial base) > control: the unmodified trial base keeps both absences 
+ × |unit| packages/extract/test/wp3-round7.test.ts > round 7: a price restatement under a cancellation / fees heading never counts > "$20.00 per month" under "Cancellation" → absence not 
+ × |unit| packages/extract/test/wp3-round7.test.ts > round 7: a price restatement under a cancellation / fees heading never counts > "$20.00 per month" under "Charges and fees" → absence 
+ ✓ |unit| packages/extract/test/wp3-round7.test.ts > round 7: a price restatement under a cancellation / fees heading never counts > control: the same line under "Order summary" → the ab
+ × |unit| packages/extract/test/wp3-round7.test.ts > round 7: a price restatement under a cancellation / fees heading never counts > isRestatement: money templates are refused when allowMon
+ ✓ |unit| packages/extract/test/wp3-round7.test.ts > round 7: template bindings (each test fails if its binding is removed) > price list: every item must be an accepted price (wrong plan a
+ ✓ |unit| packages/extract/test/wp3-round7.test.ts > round 7: template bindings (each test fails if its binding is removed) > renewal sentence: both dates must be accepted instants (wrong 
+ × |unit| packages/extract/test/wp3-round7.test.ts > round 7: template bindings (each test fails if its binding is removed) > processing wording: the number must be the accepted bound
+ × |unit| packages/extract/test/wp3-round7.test.ts > round 7: clarification order restored to main except the option-price tie > storeMinTerm without the due line and the renewal clause, bu
