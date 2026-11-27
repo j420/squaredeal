@@ -5,7 +5,7 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import type { DecisionState, Instant } from '@sd/domain';
 import { STATE_COPY } from '../copy.js';
-import { fmtInstantLocal, fmtInstantUTC, type FormatOptions } from '../format.js';
+import { fmtInstantLocal, fmtInstantUTC, localSameAsUTC, type FormatOptions } from '../format.js';
 
 export const FormatContext = createContext<FormatOptions>({});
 export const useFormat = (): FormatOptions => useContext(FormatContext);
@@ -24,7 +24,8 @@ export function StatePill({ state }: { state: DecisionState }): ReactNode {
 /** An instant in UTC (labelled) plus the viewer's local time via Intl. */
 export function TimeText({ at }: { at: Instant }): ReactNode {
   const fmt = useFormat();
-  const local = fmtInstantLocal(at, fmt);
+  // Omitted when the viewer's zone shows the same clock time as UTC (it would only repeat it).
+  const local = localSameAsUTC(at, fmt) ? null : fmtInstantLocal(at, fmt);
   return (
     <time className="sd-time" dateTime={at}>
       {fmtInstantUTC(at)}

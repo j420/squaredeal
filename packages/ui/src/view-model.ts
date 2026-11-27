@@ -80,6 +80,23 @@ function causeText(cause: Readonly<Record<string, string>>, offer?: Offer): stri
 function optionOf(offer: Offer | undefined, optionId: string): OfferOption | undefined {
   return offer?.options.find((o) => o.id === optionId);
 }
+/**
+ * Plain topic for a quote cited by a modeled cashflow (judge walkthrough: never "recurring charge 1"
+ * or another engine label/index). Keyed by the cashflow id's last segment; unknown kinds get a
+ * generic phrase rather than a raw label.
+ */
+export function cashflowTopic(cashflowId: string, offer?: Offer): string {
+  const tail = cashflowId.slice(cashflowId.lastIndexOf('/') + 1);
+  if (tail === 'due_now') return 'today’s charge';
+  if (tail.startsWith('recurring')) return 'the renewal charge';
+  if (tail.startsWith('fixed#')) return 'the mandatory follow-on charges';
+  if (tail === 'extra_fees') return 'shipping, tax and other fees';
+  if (tail === 'exit_fee') return 'the early-exit fee';
+  const add = /^addon:([^@]+)@/.exec(tail);
+  if (add) { const a = offer?.addOns.find((x) => x.id === add[1]); return a ? `the add-on price (${a.label})` : 'the add-on price'; }
+  return 'a charge on the page';
+}
+
 const optionLabel = (offer: Offer | undefined, optionId: string): string => optionOf(offer, optionId)?.label ?? 'the selected option';
 
 const hasRenewal = (w: EngineWorld): boolean => w.cashflows.some((c) => c.id.includes('/recurring#'));
@@ -351,7 +368,17 @@ const nextSecond = (i: Instant): Instant => instantFromEpochSec(epochSec(i) + 1n
  * is said only when Y is exactly one second after `at`; otherwise the next checked failing time is
  * named without claiming the untested interval. A limited search is reported as a lower bound.
  */
-function latestRequestOf(plan: EngineDecision | null | undefined, ref: Plan | undefined): LatestRequest | null {
+/**
+ * Minute precision for summaries (judge walkthrough): a window's start is rounded UP and its end DOWN
+ * to the minute, so the shown window lies inside the computed one. When that leaves no whole minute,
+ * or for the instant where the result changes, seconds are kept and the reason is said.
+ */
+const ceilMinute = (i: Instant): Instant => { const t = epochSec(i); const r = t % 60n; return r === 0n ? i : instantFromEpochSec(t - r + 60n); };
+const floorMinute = (i: Instant): Instant => { const t = epochSec(i); return instantFromEpochSec(t - (t % 60n)); };
+const hasSeconds = (i: Instant): boolean => epochSec(i) % 60n !== 0n;
+const SECONDS_WHY = ' (to the second, because the result changes at that second)';
+
+function latestRequestOf(plan: EngineDecision | null | undefined, ref: Plan | undefined, opts: { minutes?: boolean } = {}): LatestRequest | null {
   const ps = plan?.planSearch;
   if (!ps || plan.state === 'STALE' || plan.state === 'UNAVAILABLE') return null;
   const optionId = ref?.optionId ?? ps.baseline.optionId;
@@ -381,13 +408,21 @@ function latestRequestOf(plan: EngineDecision | null | undefined, ref: Plan | un
     return cmpMinor(acc, c.worstTotal) <= 0 ? acc : c.worstTotal;
   }, 'none');
   const worstTotal = worst === 'none' ? null : worst;
-  const window = from === lr.at ? `at ${fmtInstantUTC(lr.at)}`
-    : earlierFails ? `between ${fmtInstantUTC(from)} and ${fmtInstantUTC(lr.at)}`
-      : `any time from ${fmtInstantUTC(from)} up to ${fmtInstantUTC(lr.at)}`;
+  // Minute mode: shown window ⊆ computed window; if no whole minute fits, keep seconds and say why.
+  let shownFrom = from, shownAt = lr.at, windowWhy = '';
+  if (opts.minutes) {
+    const f = ceilMinute(from), a = floorMinute(lr.at);
+    if (epochSec(f) <= epochSec(a)) { shownFrom = f; shownAt = a; }
+    else if (hasSeconds(from) || hasSeconds(lr.at)) windowWhy = ' (to the second, because the window is shorter than a minute)';
+  }
+  if (opts.minutes && from === lr.at && hasSeconds(lr.at)) windowWhy = ' (to the second, because only that moment was shown to work)';
+  const window = (from === lr.at ? `at ${fmtInstantUTC(lr.at)}`
+    : earlierFails ? `between ${fmtInstantUTC(shownFrom)} and ${fmtInstantUTC(shownAt)}`
+      : `any time from ${fmtInstantUTC(shownFrom)} up to ${fmtInstantUTC(shownAt)}`) + windowWhy;
   const totalTxt = worstTotal ? `the modeled total is at most ${fmtMoney(worstTotal)} in every modeled case` : 'your requirements hold in every modeled case';
   let after = '';
-  if (limited) after = ` This works at least until ${fmtInstantUTC(lr.at)}; later times weren’t all checked.${capNote}`;
-  else if (lr.firstFailingAfter && lr.firstFailingAfter === nextSecond(lr.at)) after = ` From ${fmtInstantUTC(lr.firstFailingAfter)} it no longer works in every modeled case.`;
+  if (limited) after = ` This works at least until ${fmtInstantUTC(opts.minutes && epochSec(floorMinute(lr.at)) >= epochSec(from) ? floorMinute(lr.at) : lr.at)}; later times weren’t all checked.${capNote}`;
+  else if (lr.firstFailingAfter && lr.firstFailingAfter === nextSecond(lr.at)) after = ` From ${fmtInstantUTC(lr.firstFailingAfter)}${opts.minutes && hasSeconds(lr.firstFailingAfter) ? SECONDS_WHY : ''} it no longer works in every modeled case.`;
   else if (lr.firstFailingAfter) after = ` The next time we checked, ${fmtInstantUTC(lr.firstFailingAfter)}, doesn’t work in every modeled case; times in between weren’t checked.`;
   const before = earlierFails ? ` Earlier requests don’t work in every modeled case (for example ${fmtInstantUTC(timed[iFrom - 1]?.plan.cancelRequestAt ?? from)}).` : '';
   return {
@@ -538,7 +573,7 @@ export function decisionView({ decision: d, offer, intent, exitPlan, registry }:
     ...d.coverage.gaps.flatMap((g) => ('field' in g ? [g.field] : [])),
   ]);
   if (d.breakpoints.length > 0) { relevantFields.add('cancellation.processing'); relevantFields.add('cancellation.cutoff'); }
-  const witnessRefs: QuoteRef[] = d.witnesses.flatMap((x) => worldById.get(x.worldId)?.cashflows.flatMap((c) => c.refs.map((r) => ({ ...r, field: null, fieldLabel: c.label.toLowerCase() }))) ?? []);
+  const witnessRefs: QuoteRef[] = d.witnesses.flatMap((x) => worldById.get(x.worldId)?.cashflows.flatMap((c) => c.refs.map((r) => ({ ...r, field: null, fieldLabel: cashflowTopic(c.id, offer) }))) ?? []);
   const quotes = dedupeQuotes([...(offer ? quotesForFields(offer, relevantFields) : []), ...witnessRefs]);
 
   const inactive = inactiveState;
@@ -710,7 +745,13 @@ export function exitPlanView(d: EngineDecision, offer?: Offer, registry?: Readon
   const reasons: string[] = [];
   if (uncompared && ps) {
     const others = (offer?.options ?? []).filter((o) => o.id !== ps.baseline.optionId).map((o) => o.label);
-    reasons.push(`We didn’t compare the other options on this page (too many combinations)${others.length > 0 ? `: ${joinAnd(others)}` : ''}. ${ps.recommended ? 'This plan is for the option shown.' : 'This result is for the option shown.'}`);
+    // Judge walkthrough: name the actual reason. "Too many combinations" only when the engine's own
+    // candidate-plan cap is on the decision (the panel's fallback carries it); then say what was too
+    // many (every cancellation time for every option), which holds even with two options.
+    const capped = d.coverage.gaps.find((g) => g.kind === 'cap' && g.factor === 'candidate_plans');
+    const which = others.length === 1 ? `the other option on this page (${others[0] ?? ''})` : others.length > 1 ? `the other options on this page (${joinAnd(others)})` : 'the other options on this page';
+    const why = capped && capped.kind === 'cap' ? `: checking every cancellation time for ${others.length === 1 ? 'both options' : 'every option'} would go over our limit of ${capped.limit} plans` : '';
+    reasons.push(`We didn’t compare ${which}${why}. ${ps.recommended ? 'This plan is for the option shown.' : 'This result is for the option shown.'}`);
   }
   // Never a union across plans: each plan fails for its own reasons (see the table).
   if (ps && d.state === 'NO_SUPPORTED_PLAN') reasons.push('Each plan we checked conflicts with at least one of your requirements in some modeled case. The table shows which.');
@@ -1360,7 +1401,7 @@ export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decisio
   else if (fx && isDeterminate(fx)) s2 = `You also commit to ${fx.value.count} more charge${fx.value.count === 1 ? '' : 's'} of ${fmtMoney(fx.value.amount)}, ${fmtPeriod(fx.value.period)}.`;
   else if (rec?.kind === 'not_applicable') s2 = 'It doesn’t renew.';
   else s2 = 'Whether it renews isn’t stated clearly on the page.';
-  const latest = latestRequestOf(exitPlan, undefined);
+  const latest = latestRequestOf(exitPlan, undefined, { minutes: true });
   let s3: string;
   if (latest) s3 = latest.text;
   else {

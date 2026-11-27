@@ -24,7 +24,7 @@ export function ExitPlan({ decision, offer, registry }: { decision: EngineDecisi
       {v.latest ? (
         <p className="sd-latest">
           <span className="sd-latest__label">{v.latest.searchComplete ? 'Latest request that works in every modeled case: ' : 'Latest request we found that works in every modeled case: '}</span>
-          {v.latest.at ? <TimeText at={v.latest.at} /> : <span>none found</span>}
+          {v.latest.at ? <><TimeText at={v.latest.at} />.</> : <span>none found.</span>}
           <span className="sd-latest__text"> {v.latest.text}</span>
         </p>
       ) : null}

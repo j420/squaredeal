@@ -29,6 +29,19 @@ export type FormatOptions = {
   locale?: string | undefined;
 };
 
+/**
+ * True when the viewer's zone shows this instant exactly as UTC does (offset 0 at that instant), so a
+ * "(your time: …)" note would only repeat it. Unknown zone → false (the note is kept).
+ */
+export function localSameAsUTC(i: Instant, o: FormatOptions = {}): boolean {
+  try {
+    const zone = o.localZone ?? new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return Temporal.Instant.from(i).toZonedDateTimeISO(zone).offsetNanoseconds === 0;
+  } catch {
+    return false;
+  }
+}
+
 /** The same instant in the viewer's zone, labelled with the zone name. Null if Intl rejects the zone. */
 export function fmtInstantLocal(i: Instant, o: FormatOptions = {}): string | null {
   try {

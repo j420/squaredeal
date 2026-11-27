@@ -72,7 +72,7 @@ export function CrashTestCard(p: CrashTestCardProps): ReactNode {
       {v.latestRequest ? (
         <p className="sd-latest">
           <span className="sd-latest__label">{v.latestRequest.searchComplete ? 'Latest request that works in every modeled case: ' : 'Latest request we found that works in every modeled case: '}</span>
-          {v.latestRequest.at ? <TimeText at={v.latestRequest.at} /> : <span>none found</span>}
+          {v.latestRequest.at ? <><TimeText at={v.latestRequest.at} />.</> : <span>none found.</span>}
           <span className="sd-latest__text"> {v.latestRequest.text}</span>
         </p>
       ) : null}
