@@ -31,6 +31,17 @@ describe('pseudoContentText', () => {
   });
 });
 
+describe('pseudoContentText: open-quote / close-quote resolve through the computed quotes (v3.2)', () => {
+  it('quote strings render; typographic quotes carry no word; auto/none add nothing', () => {
+    expect(pseudoContentText('open-quote', () => null, '"for the first year only." ""')).toBe('for the first year only.');
+    expect(countsAsHiddenText(pseudoContentText('close-quote', () => null, '"«" "for the first year only."'))).toBe(true);
+    expect(countsAsHiddenText(pseudoContentText('open-quote', () => null, '"\u201C" "\u201D"'))).toBe(false);
+    expect(pseudoContentText('open-quote', () => null, 'auto')).toBe('');
+    expect(pseudoContentText('no-open-quote', () => null, '"for the first year only." ""')).toBe('');
+    expect(pseudoContentText('"x"', () => null, '"for the first year only." ""')).toBe('x'); // no quote keyword → quotes unused
+  });
+});
+
 describe('clipRectOf (legacy clip on absolutely positioned boxes)', () => {
   const box = { left: 10, top: 20, width: 300, height: 30 };
   it('px offsets from the border box; auto is the box edge', () => {

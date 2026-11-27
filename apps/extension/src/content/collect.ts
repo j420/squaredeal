@@ -43,7 +43,7 @@ import {
   hasChildren, iframeContentDocument, inputChecked, inputDisabled, inputLabels, inputType, isContentEditable, isDisplayed,
   isRendered, labelControl, nodeType, optionText, parentElement, qsaDoc, rectOf, scrollHeight, scrollOffsets, scrollWidth,
   qsaEl, selectDisabled, selectLabels, selectSelectedOptions, style, tagName, textAssignedSlot, textContentOf, textData, textRect, treeWalker, viewport,
-  imgComplete, imgNaturalWidth, inputReadOnly, inputValue, pseudoStyle, textareaDisabled, textareaReadOnly, textareaValue,
+  imgComplete, imgNaturalWidth, inputDefaultValue, inputReadOnly, inputValue, pseudoStyle, textareaDefaultValue, textareaDisabled, textareaReadOnly, textareaValue,
 } from './dom.js';
 import { VisibilityOracle, type Rgba, type Verdict } from './visibility.js';
 import { addCounts, redact, zeroCounts, type RedactionCounts } from './redact.js';
@@ -357,25 +357,46 @@ function unreadContentOf(el: Element, tag: string): number {
   if (el instanceof HTMLElement && isContentEditable(el)) {
     const p = parentElement(el);
     if (p instanceof HTMLElement && isContentEditable(p)) return 0; // only the editable root counts
-    return isDisplayed(el) && HAS_WORD.test(textContentOf(el) ?? '') ? 1 : 0;
+    if (!isDisplayed(el)) return 0;
+    // v3.2: an editable root's own ::before/::after counts too (an empty host can still show text).
+    return (HAS_WORD.test(textContentOf(el) ?? '') ? 1 : 0) + pseudoContentCount(el);
   }
   if (tag === 'SVG') {
     if (!isDisplayed(el)) return 0;
     let n = 0;
     for (const t of qsaEl(el, 'text')) if (!closest(parentElement(t) ?? el, 'text') && countsAsHiddenText(textContentOf(t) ?? '')) n += 1;
     if (attr(el, 'aria-hidden') !== 'true') for (const t of qsaEl(el, 'title')) if (countsAsHiddenText(textContentOf(t) ?? '')) n += 1;
+    // v3.2: HTML inside <foreignObject> is rendered but never walked.
+    for (const f of qsaEl(el, 'foreignObject')) if (countsAsHiddenText(textContentOf(f) ?? '')) n += 1;
     return n;
   }
   if (tag === 'MATH') return isDisplayed(el) && countsAsHiddenText(textContentOf(el) ?? '') ? 1 : 0;
+  // v3.2: <object> fallback content is rendered when the object fails, and is never walked.
+  if (tag === 'OBJECT') return isDisplayed(el) && countsAsHiddenText(textContentOf(el) ?? '') ? 1 : 0;
   if (tag === 'INPUT') {
     const i = el as HTMLInputElement;
-    if (!TEXT_INPUT_TYPES.has(inputType(i).toLowerCase()) || !(inputReadOnly(i) || inputDisabled(i)) || !isRendered(i)) return 0;
-    return HAS_WORD.test(inputValue(i)) ? 1 : 0;
+    if (!isRendered(i)) return 0;
+    const type = inputType(i).toLowerCase();
+    // v3.2: button-like labels and an image input's alt are merchant text shown on screen.
+    if (type === 'button' || type === 'submit' || type === 'reset') return countsAsHiddenText(inputValue(i)) ? 1 : 0;
+    if (type === 'image') return countsAsHiddenText(attr(i, 'alt') ?? '') ? 1 : 0;
+    if (!TEXT_INPUT_TYPES.has(type)) return 0;
+    const value = inputValue(i);
+    // A readonly/disabled field shows merchant text; an editable one only while it still holds the
+    // merchant's default (never anything the user typed). Personal-data fields are never tested.
+    // Only presence is tested; the string is never kept or emitted.
+    const merchantValue = (inputReadOnly(i) || inputDisabled(i) || (!isSensitiveNamedField(i) && value === inputDefaultValue(i))) && HAS_WORD.test(value);
+    // v3.2: a placeholder shows while the field is empty.
+    const placeholder = value === '' && countsAsHiddenText(attr(i, 'placeholder') ?? '');
+    return (merchantValue ? 1 : 0) + (placeholder ? 1 : 0);
   }
   if (tag === 'TEXTAREA') {
     const t = el as HTMLTextAreaElement;
-    if (!(textareaReadOnly(t) || textareaDisabled(t)) || !isRendered(t)) return 0;
-    return HAS_WORD.test(textareaValue(t)) ? 1 : 0;
+    if (!isRendered(t)) return 0;
+    const value = textareaValue(t);
+    const merchantValue = (textareaReadOnly(t) || textareaDisabled(t) || (!isSensitiveNamedField(t) && value === textareaDefaultValue(t))) && HAS_WORD.test(value);
+    const placeholder = value === '' && countsAsHiddenText(attr(t, 'placeholder') ?? '');
+    return (merchantValue ? 1 : 0) + (placeholder ? 1 : 0);
   }
   if (tag === 'IMG') {
     const img = el as HTMLImageElement;
@@ -389,10 +410,25 @@ function pseudoContentCount(el: Element): number {
   let n = 0;
   for (const which of ['::before', '::after'] as const) {
     let c: string;
-    try { c = pseudoStyle(el, which).content; } catch { c = ''; }
-    if (c && c !== 'none' && c !== 'normal' && countsAsHiddenText(pseudoContentText(c, (name) => attr(el, name)))) n += 1;
+    let q: string;
+    try { const ps = pseudoStyle(el, which); c = ps.content; q = ps.quotes; } catch { c = ''; q = ''; }
+    if (c && c !== 'none' && c !== 'normal' && countsAsHiddenText(pseudoContentText(c, (name) => attr(el, name), q))) n += 1;
   }
   return n;
+}
+
+/**
+ * A field whose value may be the user's personal data (password/email/tel types, personal-data
+ * autocomplete tokens or names). Unlike isSensitiveField, a textarea is not sensitive by tag alone here:
+ * its merchant default is tested for presence only, never read.
+ */
+function isSensitiveNamedField(el: Element): boolean {
+  if (tagName(el).toUpperCase() === 'INPUT') {
+    const t = inputType(el as HTMLInputElement).toLowerCase();
+    if (t === 'password' || t === 'email' || t === 'tel') return true;
+  }
+  if (SENSITIVE_AUTOCOMPLETE.test(attr(el, 'autocomplete') ?? '')) return true;
+  return SENSITIVE_NAME.test(`${attr(el, 'name') ?? ''} ${attr(el, 'id') ?? ''}`);
 }
 
 export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigins: [] }, onVisibleText?: VisibleTextSink): Snapshot {
@@ -522,7 +558,11 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       // No box (display:none / content-visibility:hidden): never read. visibility:hidden is NOT a
       // reason to reject the subtree — a descendant may be visibility:visible (review M3); it is
       // decided per text node from the text's own computed style.
-      if (!isDisplayed(el)) return style(el).display === 'contents' ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_REJECT;
+      if (!isDisplayed(el)) {
+        if (style(el).display !== 'contents') return NodeFilter.FILTER_REJECT;
+        unreadWordedContent += pseudoContentCount(el); // v3.2: a display:contents host still renders its pseudo-elements
+        return NodeFilter.FILTER_SKIP;
+      }
       unreadWordedContent += pseudoContentCount(el);
       const sr = anyShadowRoot(el);
       if (sr && hasChildren(sr) && shadowHasText(sr)) shadowRootsSkipped += 1;

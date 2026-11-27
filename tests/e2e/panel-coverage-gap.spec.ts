@@ -58,10 +58,10 @@ async function check(fixture: string): Promise<{ panel: Page; text: string; erro
 
 const RENEWAL_UNREAD = 'Can’t rely on the renewal price and schedule: some text on this page couldn’t be read.';
 const RENEWAL_HIDDEN = 'Can’t rely on the renewal price and schedule: text that may be hidden is on this page.';
-type Cov = { hiddenWordedRuns?: number; unreadWordedContent?: number; truncated: boolean; shadowRootsSkipped?: number };
+type Cov = { hiddenWordedRuns?: number; unreadWordedContent?: number; truncated: boolean; shadowRootsSkipped?: number; crossOriginFrames: number };
 
 // [page, kind it must be counted as, control or null]
-const CASES: [string, 'unread' | 'hidden', string | null][] = [
+const CASES: [string, 'unread' | 'hidden' | 'incomplete', string | null][] = [
   ['gap-ce.html', 'unread', 'gap-ce-ctl.html'],
   ['gap-ce-hid.html', 'unread', null],
   ['gap-svg.html', 'unread', 'gap-svg-ctl.html'],
@@ -75,7 +75,28 @@ const CASES: [string, 'unread' | 'hidden', string | null][] = [
   ['gap-clip1.html', 'hidden', 'gap-clip1-ctl.html'],
   ['gap-clip5.html', 'hidden', null],
   ['gap-clipsr.html', 'hidden', null],
+  // v3.2 (confirmation review of 10290ad, final round)
+  ['cov-editinput.html', 'unread', 'cov-editinput-ctl.html'],
+  ['cov-textarea.html', 'unread', 'cov-textarea-ctl.html'],
+  ['cov-contents.html', 'unread', 'cov-contents-ctl.html'],
+  ['cov-quotes.html', 'unread', 'cov-quotes-ctl.html'],
+  ['cov-qtag.html', 'unread', null],
+  ['cov-ceafter.html', 'unread', 'cov-ceafter-ctl.html'],
+  ['cov-fobj.html', 'unread', 'cov-fobj-ctl.html'],
+  ['cov-object.html', 'unread', 'cov-object-ctl.html'],
+  ['cov-clip2.html', 'hidden', 'cov-clip2-ctl.html'],
+  ['cov-clip3.html', 'hidden', null],
+  ['cov-ovf2.html', 'hidden', 'cov-ovf2-ctl.html'],
+  ['cov-ifsame.html', 'incomplete', 'cov-ifsame-ctl.html'],
+  ['cov-ifsrcdoc.html', 'incomplete', null],
+  ['cov-ifcross.html', 'incomplete', null],
+  ['cov-submit.html', 'unread', 'cov-submit-ctl.html'],
+  ['cov-btninput.html', 'unread', null],
+  ['cov-placeholder.html', 'unread', 'cov-placeholder-ctl.html'],
+  ['cov-imginput.html', 'unread', 'cov-imginput-ctl.html'],
 ];
+// Privacy control: a prefilled personal-data field is never tested and never counts.
+const EXTRA_CONTROLS = ['cov-email-ctl.html'];
 
 for (const [page, kind, ctl] of CASES) {
   test(`${kind}: ${page} — counted; the panel shows no definite $119.88 renewal`, async () => {
@@ -83,22 +104,28 @@ for (const [page, kind, ctl] of CASES) {
     const r = await capture(e, tabId);
     const cov = r.coverage as Cov;
     if (kind === 'unread') expect(cov.unreadWordedContent ?? 0).toBeGreaterThan(0);
-    else expect(cov.hiddenWordedRuns ?? 0).toBeGreaterThan(0);
+    else if (kind === 'hidden') expect(cov.hiddenWordedRuns ?? 0).toBeGreaterThan(0);
+    else expect(cov.truncated || cov.crossOriginFrames > 0).toBe(true);
     // Nothing of the unread content is put into a snippet (contenteditable/input text is never read).
     expect(r.snippets.some((s) => s.text.includes('for the first year only'))).toBe(kind === 'hidden' ? r.snippets.some((s) => s.visibility !== 'visible') : false);
     const { panel, text, errors } = await check(page);
     console.log(`[observation] ${page}: ${(await panel.locator('.sd-crash').first().innerText()).split('\n').slice(0, 3).join(' | ')}`);
     expect(text).not.toContain('renews automatically at $119.88');
     expect(text).not.toContain('Conflicts with what you asked for');
-    await expect(panel.getByText(kind === 'unread' && (cov.hiddenWordedRuns ?? 0) === 0 ? RENEWAL_UNREAD : RENEWAL_HIDDEN).first()).toBeVisible();
+    await expect(panel.getByText(kind !== 'hidden' && (cov.hiddenWordedRuns ?? 0) === 0 ? RENEWAL_UNREAD : RENEWAL_HIDDEN).first()).toBeVisible();
     expect(errors).toEqual([]);
     await panel.close();
   });
-  if (ctl) test(`control: ${ctl} — decorative or visible: nothing counted, the definite renewal stays`, async () => {
+  if (ctl) controlTest(ctl);
+}
+for (const ctl of EXTRA_CONTROLS) controlTest(ctl);
+
+function controlTest(ctl: string): void {
+  test(`control: ${ctl} — decorative or visible: nothing counted, the definite renewal stays`, async () => {
     const { tabId } = await openFixture(e, ctl);
     const r = await capture(e, tabId);
     const cov = r.coverage as Cov;
-    expect([cov.hiddenWordedRuns, cov.unreadWordedContent]).toEqual([undefined, undefined]);
+    expect([cov.hiddenWordedRuns, cov.unreadWordedContent, cov.truncated, cov.crossOriginFrames]).toEqual([undefined, undefined, false, 0]);
     const { panel, text, errors } = await check(ctl);
     expect(text).toContain('renews automatically at $119.88');
     expect(text).not.toContain('Can’t rely on');

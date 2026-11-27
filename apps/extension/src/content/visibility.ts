@@ -395,6 +395,10 @@ export class VisibilityOracle {
   /** Clip boxes from flattened ancestors that clip their content; intersected with the text box. */
   private clippedArea(el: Element, box: Box): number {
     let b: Box = { ...box };
+    // ADR-0010 v3.2: a HARD clip (legacy clip:rect, or overflow hidden/clip) that cuts the text box
+    // below the text's font size in either dimension leaves no readable glyph (a 2×2 or 3px box).
+    let hard = false;
+    const cut = (n: Box): Box => { if (n.left > b.left || n.top > b.top || n.right < b.right || n.bottom < b.bottom) hard = true; return n; };
     // <html>/<body> overflow propagates to the viewport (scrolling, not clipping): stop below them.
     for (let e: Element | null = el; e && !this.roots.has(e); e = flatParent(e)) {
       const cs = style(e);
@@ -405,14 +409,20 @@ export class VisibilityOracle {
         // box, as offsets from its border box. Units other than px (or an unparsable value) → suspicious.
         const c = clipRectOf(cs.clip, rectOf(e));
         if (!c) return 0;
-        b = { left: Math.max(b.left, c.left), top: Math.max(b.top, c.top), right: Math.min(b.right, c.right), bottom: Math.min(b.bottom, c.bottom) };
+        b = cut({ left: Math.max(b.left, c.left), top: Math.max(b.top, c.top), right: Math.min(b.right, c.right), bottom: Math.min(b.bottom, c.bottom) });
       }
       const clips = cs.overflowX !== 'visible' || cs.overflowY !== 'visible' || (cs.clip && cs.clip !== 'auto' && !legacyClip);
       if (clips) {
         const r = rectOf(e);
-        b = { left: Math.max(b.left, r.left), top: Math.max(b.top, r.top), right: Math.min(b.right, r.right), bottom: Math.min(b.bottom, r.bottom) };
+        const n = { left: Math.max(b.left, r.left), top: Math.max(b.top, r.top), right: Math.min(b.right, r.right), bottom: Math.min(b.bottom, r.bottom) };
+        // Scroll containers (auto/scroll) can be scrolled to; only hidden/clip is a hard cut.
+        if (/^(hidden|clip)$/.test(cs.overflowX) || /^(hidden|clip)$/.test(cs.overflowY) || (cs.clip && cs.clip !== 'auto' && !legacyClip)) b = cut(n); else b = n;
       }
       if (b.right <= b.left || b.bottom <= b.top) return 0;
+    }
+    if (hard) {
+      const fontPx = Number.parseFloat(style(el).fontSize);
+      if (!(fontPx > 0) || b.right - b.left < fontPx || b.bottom - b.top < fontPx) return 0;
     }
     return (b.right - b.left) * (b.bottom - b.top);
   }

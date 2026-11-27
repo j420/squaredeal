@@ -115,7 +115,7 @@ for (const [hid, vis] of PAIRS) {
   });
   if (controlsSeen.has(vis)) continue;
   controlsSeen.add(vis);
-  test(`control: ${vis} — nothing counted, never "Can't rely on"`, async () => {
+  test(`control: ${vis} — no hidden text counted, never "may be hidden"`, async () => {
     const { tabId } = await openFixture(e, vis);
     const r = await capture(e, tabId);
     const snippets = r.snippets as Snip[];
@@ -127,7 +127,11 @@ for (const [hid, vis] of PAIRS) {
     else expect(sus).toEqual([]);
     const { panel, text, errors } = await check(vis);
     console.log(`[observation] ${vis}: ${(await panel.locator('.sd-crash').first().innerText()).split('\n').slice(0, 3).join(' | ')}; definite $119.88 renewal shown: ${text.includes('renews automatically at $119.88')}`);
-    expect(text).not.toContain('Can’t rely on');
+    expect(text).not.toContain('may be hidden');
+    // ADR-0010 v3.2: a capture cut by the caps (rvc-vis-*, hq-mixed-dotcaps-vis: over 200 snippets) is a known-incomplete
+    // capture, so it reads "some text on this page couldn’t be read" instead of a definite result.
+    if (r.coverage.truncated) expect(text).toContain('some text on this page couldn’t be read');
+    else expect(text).not.toContain('Can’t rely on');
     expect(errors).toEqual([]);
     await panel.close();
   });

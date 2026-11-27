@@ -1,6 +1,6 @@
-# ADR-0010 — Possibly-hidden text on the page (v3.1; addendum to the ADR-006 visibility verdict)
+# ADR-0010 — Possibly-hidden text on the page (v3.2; addendum to the ADR-006 visibility verdict)
 
-**Status:** Accepted, v3.1 (27 Nov 2026; v3.1 adds coverage gaps and two verdict fixes). It supersedes v1 (adjacency at block and snippet level) and v2 (the run-sequence
+**Status:** Accepted, v3.2 (27 Nov 2026). v3.1 added coverage gaps and two verdict fixes. v3.2 is the final DOM-coverage round and states the coverage boundary below. It supersedes v1 (adjacency at block and snippet level) and v2 (the run-sequence
 neighbour rule). Addendum to the visibility verdict that code comments call "ADR-006"
 (`apps/extension/src/content/visibility.ts`, `docs/lanes/capture-report.md` §1). That verdict was never written up as its
 own file, and `0006` is now hosting headers. `0008` is the D1 hybrid fixture route and `0009` is draft grounding, so this
@@ -138,6 +138,72 @@ definite assurance).
      possibly hidden at some window heights (store scenarios at 710 and 746 px). It also made the nav link "Help topic 14"
      on `rvc-vis-nav.html` possibly hidden. That page is a visible control again.
 
+## v3.2: the last coverage holes, and known-incomplete captures
+The confirmation review of 10290ad found more channels. All are counted for **presence only**, never read into a snippet,
+and the capture stays read-only.
+1. **Editable fields.** A rendered text `<input>` or `<textarea>` counts when it still holds the merchant's default
+   (`value === defaultValue`) and that default has a letter or digit.
+   - Text the user typed (`value !== defaultValue`) is never tested.
+   - Personal-data fields are skipped: password, email and tel types, and personal-data autocomplete tokens or names.
+   - A textarea is not skipped for its tag alone, as `excludedSensitiveFields` does; only its name and autocomplete
+     decide. The review's own textarea probe needed this.
+   - Readonly and disabled fields count on any worded value, as in v3.1.
+2. **Pseudo content.**
+   - A `display:contents` host's `::before`/`::after` is checked before the walk skips it.
+   - `open-quote`/`close-quote` resolve through the computed `quotes`, and any quote string with a letter or digit counts.
+     This covers an empty `<q>`.
+   - An editable root's own pseudo content counts, even when the root is empty.
+3. **`<foreignObject>`** text inside an SVG, and **`<object>` fallback content**, count when worded.
+4. **Small hard clips.** When a legacy `clip: rect()` or an `overflow: hidden|clip` box cuts the text box below the text's
+   font size in either dimension (for example 2×2 or 3×3 px), the text is suspicious. Scroll containers
+   (`overflow: auto|scroll`) keep the ≤1px² rule, because their content can be scrolled to.
+5. **Known-incomplete captures.** `coverage.truncated` and `crossOriginFrames > 0` are now coverage gaps, with the same
+   copy, "some text on this page couldn't be read".
+   - `truncated` covers the 200/40 caps, the text-node limit and the controls limit.
+   - It also covers a same-origin or srcdoc frame with content: frames are never read.
+   - The Evidence Hunter refuses a selection from such a page too.
+   - **Fixture store and preview check:** no honest store scenario sets `truncated` or has an iframe. `capture-store.spec`
+     asserts `truncated === false`, and the 4×31 viewport sweep finds no gap. The web preview does not capture.
+   - What changes: fixture pages cut by the caps, and the controls `rvc-vis-*` and `hq-mixed-dotcaps-vis`, now read
+     "some text on this page couldn't be read" instead of a definite result.
+6. **Button-like labels and placeholders.** The `value` of `input type=button|submit|reset`, the `alt` of
+   `input type=image`, and the placeholder of an empty text field or textarea count when worded and not allowlisted.
+
+## Coverage boundary (stop rule)
+After v3.2, Square Deal does **not** run further adversarial rounds on DOM coverage. Its results are based only on two
+things:
+- the page text it reads into snippets;
+- the channels it counts as possibly hidden or unread.
+
+Those channels are:
+- the ADR-006 verdict on rendered text runs, including clip, contrast, opacity, size and occlusion;
+- aria-label-only names;
+- contenteditable roots;
+- SVG `<text>`, `<title>` and `<foreignObject>`;
+- MathML;
+- `<object>` fallback;
+- shadow roots;
+- `::before`/`::after` content, including `attr()`, counters and quotes;
+- text-field and textarea values (merchant default, or readonly/disabled) and placeholders;
+- button-like input values;
+- image-input alt and broken-image alt;
+- truncation (caps, limits, frames) and cross-origin frames.
+
+**Anything outside those channels is not seen, and a qualifier there can still leave a definite result.** This includes:
+- text drawn on a `<canvas>`, or into images, video or CSS background images (including a lazy-loaded image whose alt is
+  shown only once loaded);
+- fonts that map glyphs to other characters, ligature tricks, `font-feature-settings`, or `text-transform` changing what
+  is read;
+- `::marker` and `list-style-type` strings;
+- `::first-letter` replacement, and `title` and other tooltips;
+- text shown only on hover, focus or interaction (`visibility:hidden` until hover, `<details>` closed content, dialogs);
+- content inserted after the capture;
+- other documents: popups, PDFs, and the merchant's other pages unless captured separately;
+- any rendering channel not listed above.
+
+This boundary is stated in the panel's existing "modeled from the page text we captured" line and in
+`docs/known-limitations.md`.
+
 ## Over-triggering (accepted, fail-closed)
 **A real merchant page with ANY non-benign visually-hidden text shows "Depends", and every fact on it reads "Can't rely on".
 This is deliberate.** For example:
@@ -163,8 +229,7 @@ v3.1 adds the same for coverage gaps. These pages also show "Depends":
 - **It is not a definition of honesty.** An allowlisted phrase can still sit next to a price. It cannot qualify the price by
   its own wording, so that is accepted.
 - **Letter-free and digit-free hidden text** (`★`, `—`, `·`, `•`) does not count.
-- Still not counted: iframes (already reported as `crossOriginFrames`), `visibility:hidden` text, `title` tooltips, and
-  `::marker` content. Images of text are not counted either. Wider coverage is a separate follow-up.
+- Everything outside the channels listed under "Coverage boundary" (v3.2) is not seen.
 - **Capture cost.** Reading `::before`/`::after` costs two computed-style reads per rendered element. On 50k-node pages the
   median capture time rose by about 0–25% against aacc27d on a shared machine (see STATUS).
 - The viewport sweep covers honest store scenarios from 700 to 760 px. Other window widths and zoom levels are not swept.
@@ -213,6 +278,17 @@ v3.1 adds the same for coverage gaps. These pages also show "Depends":
   (d) is closed by the max with the snippets present and by the schema minimum of 1.
 
 ## Proof
+- v3.2: `tests/e2e/panel-coverage-gap.spec.ts`.
+  - The `cov-*` cases, each with a control:
+    - fields: editinput, textarea;
+    - pseudo content: contents, quotes, qtag, ceafter;
+    - fobj, object;
+    - small clips: clip2, clip3, ovf2;
+    - frames: ifsame, ifsrcdoc, ifcross;
+    - submit, btninput, placeholder, imginput;
+    - a prefilled email privacy control.
+  - Every hidden, unread or incomplete `cov-*` page (18) gives a definite ✕ at 52b0f91 (before this change).
+- The unit tests: open-quote/close-quote in `coverage-gap-pure.test.ts`; truncated and frames in `hidden-adjacency.test.ts`.
 - v3.1:
   - `tests/e2e/panel-coverage-gap.spec.ts`:
     - the gap pages `gap-ce`, `-ce-hid`, `-svg`, `-svg-hid`, `-math`, `-shadow`, `-after`, `-attr`, `-input`, `-alt`;
