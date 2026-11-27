@@ -29,13 +29,6 @@ const FULL: S[] = [
   { id: 'fees', role: 'notice', text: 'Price includes all taxes and fees.' },
   { id: 'tz', role: 'notice', text: 'All times are UTC.' },
 ];
-const ONE_TIME: S[] = [
-  { id: 'head', role: 'heading', text: 'Desk lamp' },
-  { id: 'price', role: 'price', text: 'One-time payment of $49.00. This is not a subscription.' },
-  { id: 'total', role: 'total', text: 'Due today: $49.00' },
-  { id: 'fees', role: 'notice', text: 'Price includes all taxes and fees.' },
-  { id: 'tz', role: 'notice', text: 'All times are UTC.' },
-];
 const capture = (snips: S[]): CaptureResult => CaptureResultSchema.parse({
   type: 'sd.captureResult', requestId: 'req_test0001', sanitizedUrl: 'https://store.example.test/checkout', revision: REV1,
   capturedAt: NOW, language: 'en', title: 'Fictional checkout',
