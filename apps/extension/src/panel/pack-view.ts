@@ -25,6 +25,6 @@ export function packInput(t: PackTests | null | undefined, notUsed?: PackNotUsed
 }
 /** The pack tests list for the Crash test (packToEngineHints output, unchanged). */
 export function packTestsInput(t: PackTests | null | undefined): PackTestsInput {
-  return t ? { packId: t.packId, version: t.version, trust: t.trust, provider: t.provider, ...(t.tooling !== undefined ? { tooling: t.tooling } : {}), candidates: t.hints.candidates, material: t.hints.material, baseline: t.hints.baseline } : null;
+  return t ? { packId: t.packId, version: t.version, trust: t.trust, provider: t.provider, ...(t.tooling !== undefined ? { tooling: t.tooling } : {}), candidates: t.hints.candidates, material: t.hints.material, baseline: { ...t.hints.baseline, state: t.hints.state, exitState: t.hints.exitState } } : null;
 }
 

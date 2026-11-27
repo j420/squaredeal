@@ -130,7 +130,7 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
             <CaptureLine c={p.capture} />
             <ProvenanceStrip local={p.local} pack={p.pack} />
             {showIntentForm ? (
-              <IntentForm clock={p.clock} onConfirm={(i) => { focusResultPending.current = true; setEditingIntent(false); p.onIntentConfirmed?.(i); }} />
+              <IntentForm clock={p.clock} focusOnMount={editingIntent} onConfirm={(i) => { focusResultPending.current = true; setEditingIntent(false); p.onIntentConfirmed?.(i); }} />
             ) : intent ? (
               <section className="sd-card" aria-label="Your requirements">
                 <ul className="sd-list">{intentSummary(intent).map((s) => <li key={s}>{s}</li>)}</ul>

@@ -474,6 +474,53 @@ test('keyboard: Enter on "Confirm requirements" moves focus to the Crash test he
   expect(w.errors).toEqual([]);
 });
 
+// Review of 7fd495e: focus never drops to <body> after "Change requirements", "Confirm my choice" or
+// "Choose again"; the confirmed replay exposes no live-looking radios/checkboxes in the AX tree.
+test('keyboard: Change requirements / Confirm my choice / Choose again keep focus in place; confirmed replay has no form controls in the AX tree', async ({ page }) => {
+  const w = await watch(page);
+  await page.goto(`${previewUrl}#s=mealkit-intro-a&t=${T}&m=none`);
+  await check(page);
+  await confirmIntent(page);
+  const p = panel(page);
+  const notBody = async (): Promise<void> => { expect(await page.evaluate(() => document.activeElement !== null && document.activeElement !== document.body)).toBe(true); };
+
+  await p.getByRole('button', { name: 'Change requirements' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(p.getByRole('heading', { name: 'What you want' })).toBeFocused();
+  await notBody();
+  await confirmIntent(page);
+  await expect(p.getByRole('heading', { level: 2, name: 'Crash test' })).toBeFocused();
+
+  await p.locator('summary', { hasText: 'Choose for yourself, with nothing preselected' }).click();
+  const replay = p.locator('.sd-replay');
+  const radios = replay.getByRole('radio');
+  await radios.nth(1).focus();
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Enter');
+  await expect(replay.getByRole('heading', { name: 'Your choice' })).toBeFocused();
+  await notBody();
+  // AX tree of the confirmed state: a static summary, no radio/checkbox roles, quotes and Show on page kept.
+  const ax = await replay.ariaSnapshot();
+  console.log(`[observation] confirmed replay AX tree:\n${ax}`);
+  expect(ax).not.toMatch(/\b(radio|checkbox)\b/);
+  await expect(replay.getByRole('radio')).toHaveCount(0);
+  await expect(replay.getByRole('checkbox')).toHaveCount(0);
+  const done = replay.getByTestId('replay-confirmed');
+  await expect(done.getByRole('heading', { name: 'What you confirmed' })).toBeVisible();
+  await expect(done).toContainText('Option:');
+  await expect(done.locator('blockquote').first()).toBeVisible();
+  for (const b of await done.getByRole('button', { name: 'Show on page' }).all()) await expect(b).toBeEnabled();
+
+  await replay.getByRole('button', { name: 'Choose again' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(radios.first()).toBeFocused();
+  for (const r of await radios.all()) await expect(r).not.toBeChecked();
+  const r = await new AxeBuilder({ page }).include('#sd-preview-panel .sd-replay').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  expect(severe(r.violations as AxeViolation[])).toEqual([]);
+  expect(w.external).toEqual([]);
+  expect(w.errors).toEqual([]);
+});
+
 // ── F03 Promise Tests (WP2; appended) ───────────────────────────────────────────────────────
 // stream-monthly-a has two plans and states "You can
 // cancel at any time." once for the whole page, attributed to neither plan. Extraction fails closed

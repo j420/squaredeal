@@ -191,6 +191,9 @@
 .sd-replay__choice > .sd-field--inline label { font-weight: 600; }
 .sd-replay__quotes { display: grid; gap: 6px; padding-left: 24px; }
 .sd-replay__more { font-size: 13px; min-height: 28px; }
-/* Read-only after confirming: same colours as while choosing (not faded); clicks are ignored. */
-.sd-replay__set--locked input { cursor: default; }
+.sd-replay__confirmed { display: grid; gap: 4px; }
+.sd-replay__confirmed-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.sd-replay__confirmed-list p { margin: 0; }
+.sd-replay__result h4:focus { outline: none; }
+.sd-replay__result h4:focus-visible { outline: 2px solid var(--sd-focus); outline-offset: 2px; }
 .sd-lab__hint { margin: 0; font-size: 13px; }

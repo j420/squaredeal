@@ -250,8 +250,10 @@ describe('a11y — IntentForm focus and confirm-time re-validation', () => {
     expect(document.activeElement).toBe(heading);
     expect(heading.getAttribute('tabindex')).toBe('-1');
     expect(document.activeElement).not.toBe(document.body);
-    // Change requirements → confirm again: focus lands on the same heading again.
+    // Change requirements → the summary (and its button) is replaced by the form: focus moves to the
+    // form's heading, not <body>; confirming again lands on the same step-2 heading.
     fireEvent.click(screen.getByRole('button', { name: 'Change requirements' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'What you want' }));
     fill('5.00');
     fireEvent.click(screen.getByRole('button', { name: 'Review requirements' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm requirements' }));

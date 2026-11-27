@@ -13,6 +13,8 @@ import { PackTests, baselineText, changedConditionText, durationText } from '../
 import { PanelController } from '../src/panel/controller.js';
 import { packTestsInput } from '../src/panel/App.js';
 import { loadBundledPack } from '../src/panel/bundled-pack.js';
+import { buildPack, packToEngineHints, validateCloudClauseFacts, validateScenarioCandidates } from '../../../packages/extract/src/pack/index.js';
+import { FITNESS, NOW as FX_NOW, cancelTiming, engine as fxEngine, fitnessOffer, goodC1, intent as fxIntent, scope as fxScope } from '../../../packages/extract/test/pack-fixtures.js';
 import { intent as mkIntent, obs, offer, option, scope, usd } from '../../../packages/engine/test/fixtures.js';
 
 const NOW = '2026-12-01T00:00:00Z';
@@ -68,7 +70,7 @@ describe('F01 pack rows next to the baseline', () => {
     const el = await rowsFor(ACCESS);
     const sec = el.querySelector('.sd-pack-tests')!;
     const baseline = sec.querySelector('[data-testid=pack-baseline]')!;
-    expect(t(baseline)).toMatch(/^Standard check \(from this page\): conflicts with .+ \(\d+ failed requirements? found across the modeled cases and the cancellation times tried; each requirement is counted once per case, so this is not the number of cases checked\)\. The pack’s tests below are ranked against it\.$/);
+    expect(t(baseline)).toMatch(/^Standard check \(from this page\): conflicts with .+ \(\d+ failed requirements? found; each is counted once per modeled case \(one cancellation time under one reading of the terms\), across all the cancellation times the standard check tried\)\. The pack’s tests below are ranked against it\.$/);
     // Baseline row precedes the candidate list in document order.
     expect(baseline.compareDocumentPosition(sec.querySelector('li.sd-pack-test')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const rows = [...sec.querySelectorAll('li.sd-pack-test')];
@@ -115,28 +117,55 @@ describe('F01 pack rows next to the baseline', () => {
   });
 });
 
-describe('standard-check line follows the main card (judge walkthrough)', () => {
-  it('an undetermined main result is never described as "no conflict"', () => {
-    const none = baselineText([], 'UNRESOLVED');
-    expect(none).toContain('undetermined, the same as the result above (Depends)');
-    expect(none).toContain('no conflict or match is claimed');
-    expect(none).not.toMatch(/^no conflict/);
-    expect(baselineText(['cancel_timing|budget'], 'UNRESOLVED')).toMatch(/^undetermined, .*may conflict with /);
+describe('standard-check line: worded from the standard check\'s own state (review of 7fd495e)', () => {
+  it('main Depends while the standard check found a definite conflict: stays "conflicts with", says the two differ and why', () => {
+    const b = baselineText(['cancel_timing|max_total', 'cancel_timing|recurrence'], 'VIOLATION_FOUND', 'UNRESOLVED');
+    expect(b).toMatch(/^conflicts with your budget, your renewal preference\. This differs from the result above \(Depends\), which checks only the cancellation time you chose/);
+    expect(b).not.toContain('undetermined');
+    expect(b).not.toContain('same as the result above');
   });
-  it('matches, conflicts and other states use the main card word', () => {
-    expect(baselineText([], 'SUPPORTED_IN_MODEL')).toBe('no conflict found by the timing and access checks');
-    expect(baselineText(['cancel_timing|budget'], 'VIOLATION_FOUND')).toMatch(/^conflicts with /);
-    expect(baselineText([], 'VIOLATION_FOUND')).toContain('the result above (Conflicts) still applies');
-    expect(baselineText(['cancel_timing|budget'], 'SUPPORTED_IN_MODEL')).toMatch(/^may conflict with .*\(Matches\)$/);
+  it('main Matches with non-empty pairs: not "no conflict"; the conflicting times are named; the difference is stated', () => {
+    const same = baselineText(['cancel_timing|max_total'], 'SUPPORTED_IN_MODEL', 'SUPPORTED_IN_MODEL');
+    expect(same).toBe('Matches for the plan it checks, but conflicts with your budget at some of the other cancellation times it tried. It is the same as the result above (Matches)');
+    const diff = baselineText(['cancel_timing|max_total'], 'VIOLATION_FOUND', 'SUPPORTED_IN_MODEL');
+    expect(diff).toMatch(/^conflicts with your budget\. This differs from the result above \(Matches\)/);
   });
-  it('the rendered line uses mainState when the host passes it', async () => {
+  it('"the same as the result above" only when the states are equal; Depends is never "no conflict"', () => {
+    const none = baselineText([], 'UNRESOLVED', 'UNRESOLVED');
+    expect(none).toBe('undetermined (Depends): it depends on something the page doesn’t say, so no conflict or match is claimed. It is the same as the result above (Depends)');
+    expect(baselineText([], 'UNRESOLVED', 'VIOLATION_FOUND')).toMatch(/^undetermined \(Depends\).*This differs from the result above \(Conflicts\)/);
+    expect(baselineText([], 'SUPPORTED_IN_MODEL', 'SUPPORTED_IN_MODEL')).toBe('no conflict found by the timing and access checks. It is the same as the result above (Matches)');
+    expect(baselineText([], 'VIOLATION_FOUND', 'VIOLATION_FOUND')).toBe('Conflicts (the timing and access checks found no conflict of their own). It is the same as the result above (Conflicts)');
+    // A reviewed pack's facts are named as a possible source of the difference.
+    expect(baselineText(['cancel_timing|max_total'], 'VIOLATION_FOUND', 'UNRESOLVED', true)).toContain('and the reviewed pack’s facts');
+    // Older hosts (no baseline state): pairs only, no claim about the result above.
+    expect(baselineText([], undefined, 'UNRESOLVED')).toBe('no conflict found by the timing and access checks');
+  });
+  it('REAL: a cancellation time that makes the main card Depends keeps the standard check\'s own Conflicts wording', async () => {
+    const f = validateCloudClauseFacts(goodC1(), FITNESS);
+    const c = validateScenarioCandidates({ scenarioCandidates: [cancelTiming()] }, FITNESS, f.accepted);
+    const built = await buildPack({ packId: 'pk_fitness-test', version: '0.1.0', scope: fxScope({}), docs: [{ ...FITNESS, rightsNote: 'synthetic' }],
+      clauseFacts: f.accepted, scenarioCandidates: c.accepted, createdWith: { modelId: 'fake-model-for-tests', promptVersion: 'test', generatedAt: FX_NOW }, now: FX_NOW });
+    if (!built.ok) throw new Error(built.issues.join(','));
+    const o = fitnessOffer();
+    const i = fxIntent();
+    const h = packToEngineHints({ pack: built.pack, trust: 'bundled-reviewed', offer: o, intent: i, now: FX_NOW, engine: fxEngine });
+    const plan = { optionId: o.selectedOptionId, addOnIds: o.addOns.filter((a) => a.initiallySelected).map((a) => a.id), purchaseAt: FX_NOW, cancelRequestAt: '2026-12-01T00:00:00Z' };
+    const main = fxEngine.evaluate({ offer: o, intent: i, now: FX_NOW, plans: [plan] } as never).state;
+    expect(main).toBe('UNRESOLVED');
+    expect(h.state).toBe('VIOLATION_FOUND');
+    const text = baselineText(h.baseline.pairs, h.state, main, true);
+    expect(text).toMatch(/^conflicts with /);
+    expect(text).toContain('This differs from the result above (Depends)');
+    expect(text).not.toContain('undetermined');
+  });
+  it('the rendered line uses the baseline state carried by packTestsInput', async () => {
     const el = await rowsFor(ACCESS);
-    const input = packTestsInput(null);
-    expect(input).toBeNull();
-    act(() => root!.render(<PackTests input={{ packId: 'pk_x', version: '1.0.0', trust: 'imported-candidate', candidates: [], material: { count: 0, pairs: [] }, baseline: { witnessCount: 0, pairs: [] } }} mainState="UNRESOLVED" />));
+    act(() => root!.render(<PackTests input={{ packId: 'pk_x', version: '1.0.0', trust: 'imported-candidate', candidates: [], material: { count: 0, pairs: [] }, baseline: { witnessCount: 0, pairs: [], state: 'UNRESOLVED' } }} mainState="UNRESOLVED" />));
     const b = t(el.querySelector('[data-testid=pack-baseline]'));
-    expect(b).toContain('Standard check (from this page): undetermined, the same as the result above (Depends)');
-    expect(b).toContain('(0 failed requirements found across the modeled cases');
+    expect(b).toContain('Standard check (from this page): undetermined (Depends)');
+    expect(b).toContain('(0 failed requirements found; each is counted once per modeled case');
+    expect(b).toMatch(/\)\. It is the same as the result above \(Depends\)\. The pack’s tests below are ranked against it\.$/);
     expect(b).not.toContain('no conflict found');
   });
 });

@@ -18,6 +18,17 @@ const accessHyp = () => cancelTiming({ evidenceQuotes: [Q.access, Q.trial] }, { 
 const needAccess = () => intent({ accessUntil: '2026-12-05T00:00:00Z' });
 
 describe('packToEngineHints', () => {
+  it('baseline witnessCount counts distinct (modeled case, requirement) failures: plans shared by verify and the exit search count once', async () => {
+    const p = await pack([cancelTiming()]);
+    const h = packToEngineHints({ pack: p, trust: 'imported-candidate', offer: fitnessOffer(), intent: intent(), now: NOW, engine });
+    const base = { offer: fitnessOffer(), intent: intent(), now: NOW, zone: 'UTC', packVersions: [] as string[], clarify: false };
+    const all = [...engine.evaluate(base).witnesses, ...engine.planExits(base).witnesses];
+    const distinct = new Set(all.map((w) => `${w.worldId}|${w.constraintId}`)).size;
+    expect(all.length).toBeGreaterThan(distinct); // the shared "never cancel" plan is in both runs
+    expect(h.baseline.witnessCount).toBe(distinct);
+    expect(h.baseline.witnessCount).toBe(6);
+  });
+
   it('imported-candidate: clause facts are NOT applied; state equals the plain engine result; no definite witnesses', async () => {
     const p = await pack([cancelTiming(), accessHyp()]);
     for (const it of [intent(), needAccess()]) {
