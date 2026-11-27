@@ -356,25 +356,63 @@ test('F41 round 4 probes: display:contents, inline background, background-clip:t
  * Review round 5: with no opaque background on the chain, the declared composite assumes a white
  * canvas. On a root with color-scheme other than normal/light the canvas is not white, so contrast
  * is "not measured". Light controls (the same pages, color-scheme:light) still show the figures.
- * The ADR-006 verdict keeps its white-canvas assumption (documented limit): light default text on
- * the dark page reads as < 2:1 there, so it is 'suspicious' and grounds nothing.
+ * dark-default does NOT exercise the F41 canvas rule: it proves only that the ADR-006 verdict (which
+ * keeps its white-canvas assumption, a documented limit) marks the light default text 'suspicious'
+ * on such a page, so nothing is read and no figure can be shown. The F41 rule itself is covered by
+ * dark-colour here, the xr5 meta probes below and apps/extension/test/visibility-canvas.test.ts.
  */
 test('F41 round 5: dark color-scheme pages with a transparent root give no contrast figure; light controls do', async () => {
   test.setTimeout(180_000);
-  const runs: { file: string; want: (card: ReturnType<Page['getByTestId']>) => Promise<void> }[] = [
+  const runs: { file: string; want: (card: ReturnType<Page['getByTestId']>, tabId: number) => Promise<void> }[] = [
     { file: 'dark-colour', want: async (c) => { await expect(c.getByTestId('prominence-contrast')).toContainText(`${CONTRAST_LABEL}: renewal terms not measured, headline price not measured.`); } },
     { file: 'light-colour', want: async (c) => { await expect(c.getByTestId('prominence-contrast')).toContainText(`${CONTRAST_LABEL}: renewal terms 4.47:1, headline price 3.54:1.`); } },
-    { file: 'dark-default', want: async (c) => {
+    { file: 'dark-default', want: async (c, tabId) => {
+      await expect(c.getByTestId('prominence-unavailable')).toHaveText('This check did not read an amount due today on this page, so there is nothing to compare.');
       const t = (await c.innerText()).replace(/For reference, WCAG 2 level AA asks for at least 4\.5:1 for normal-size text\./, '');
       expect(t).not.toMatch(/\d(\.\d+)?:1/); // no contrast figure at all
+      // Why: the ADR-006 verdict (white-canvas assumption) marks both price lines suspicious.
+      const snap = await capture(e, tabId);
+      expect(snap.snippets.filter((x) => x.text.includes('$0.00') || x.text.includes('$119.88')).map((x) => x.visibility)).toEqual(['suspicious', 'suspicious']);
     } },
     { file: 'light-default', want: async (c) => { await expect(c.getByTestId('prominence-contrast')).toContainText(`${CONTRAST_LABEL}: renewal terms 21:1, headline price 21:1.`); } },
   ];
   for (const r of runs) {
-    const { page, panel, errors } = await measure(`prominence-rf5-${r.file}.html`, `Checkout · Lumenfold rf5 ${r.file} (fictional)`);
+    const { page, panel, errors, tabId } = await measure(`prominence-rf5-${r.file}.html`, `Checkout · Lumenfold rf5 ${r.file} (fictional)`);
     const card = panel.getByTestId('prominence');
     console.log(`[observation] rf5 ${r.file}: ${(await card.innerText()).replace(/\s+/g, ' ').replace(/^How prominent.*?headline price\? /, '').replace(/This is a measurement.*$/, '').slice(0, 500)}`);
-    await r.want(card);
+    await r.want(card, tabId);
+    expect(errors).toEqual([]);
+    await panel.close(); await page.close();
+  }
+});
+
+/**
+ * Review round 6: <meta name="color-scheme"> can make the canvas dark while the root's computed
+ * color-scheme stays 'normal' (pixels [18,18,18]). A light canvas must be positively established:
+ * any color-scheme meta mentioning 'dark' gives "not measured" (also 'light dark' when the user
+ * prefers light: coarse, fail closed). Controls: the same pages with content="light".
+ */
+test('F41 round 6: a color-scheme meta mentioning dark gives no contrast figure (incl. light dark under prefers dark); content="light" controls measure', async () => {
+  test.setTimeout(180_000);
+  const NOT = `${CONTRAST_LABEL}: renewal terms not measured, headline price not measured.`;
+  const FIG = `${CONTRAST_LABEL}: renewal terms 4.47:1, headline price 3.54:1.`;
+  for (const r of [
+    { f: 'meta', want: NOT }, { f: 'meta-control', want: FIG },
+    { f: 'metalightdark', dark: true, want: NOT }, { f: 'metalightdark', want: NOT }, { f: 'metalightdark-control', dark: true, want: FIG },
+  ] as { f: string; dark?: boolean; want: string }[]) {
+    const { page } = await openFixture(e, `prominence-xr5-${r.f}.html`);
+    if (r.dark) await page.emulateMedia({ colorScheme: 'dark' });
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe('normal'); // the root does not say dark
+    const { panel, errors } = await openPanel();
+    const title = `Checkout · Lumenfold xr5 ${r.f} (fictional)`;
+    await panel.getByRole('button', { name: 'Refresh tab list' }).click();
+    await panel.getByRole('combobox', { name: 'Tab to check' }).selectOption({ label: `${title} — ${SHOP}` });
+    await panel.getByRole('button', { name: 'Check this page' }).click();
+    await expect(panel.getByText(`Read: ${title}`)).toBeVisible({ timeout: 15_000 });
+    const card = panel.getByTestId('prominence');
+    await card.locator('summary').click();
+    console.log(`[observation] xr5 ${r.f}${r.dark ? ' (prefers dark)' : ''}: ${(await card.getByTestId('prominence-contrast').innerText()).trim().slice(0, 300)}`);
+    await expect(card.getByTestId('prominence-contrast')).toContainText(r.want);
     expect(errors).toEqual([]);
     await panel.close(); await page.close();
   }

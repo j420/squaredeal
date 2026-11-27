@@ -121,4 +121,17 @@ describe('prominencePair (from a compiled offer)', () => {
     expect(compareProminence([head, a], 'ev_head', 'ev_a')).toMatchObject({ subordinate: { contrast: 4.49 }, headline: { contrast: 21 } });
     expect([trunc2(21), trunc2(1), trunc2(12.6302)]).toEqual([21, 1, 12.63]);
   });
+
+  it('truncation has no epsilon: the reviewer\'s boundary pairs stay strictly below the 4.5 and 3 references', () => {
+    const h = (x: string) => ({ r: Number.parseInt(x.slice(1, 3), 16), g: Number.parseInt(x.slice(3, 5), 16), b: Number.parseInt(x.slice(5, 7), 16) });
+    for (const [a, b, ref] of [['#9ed9dc', '#294dc7', 4.5], ['#b58e88', '#524c09', 3], ['#01a4e9', '#621819', 4.5]] as const) {
+      const raw = wcagContrast(h(a), h(b));
+      if (raw < ref) expect(trunc2(raw), `${a} on ${b} = ${raw}`).toBeLessThan(ref);
+      expect(trunc2(raw)).toBeLessThanOrEqual(raw);
+    }
+    expect(wcagContrast(h('#9ed9dc'), h('#294dc7'))).toBeLessThan(4.5);
+    expect(wcagContrast(h('#b58e88'), h('#524c09'))).toBeLessThan(3);
+    expect(trunc2(4.5 - 1e-12)).toBe(4.49);
+    expect(trunc2(3 - 1e-12)).toBe(2.99);
+  });
 });

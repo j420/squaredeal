@@ -48,8 +48,11 @@ export type ProminenceUnavailable = { ok: false; reason: 'missing_evidence' | 's
 export type ProminenceResult = ProminenceComparison | ProminenceUnavailable;
 
 const round2 = (v: number): number => Math.round(v * 100) / 100;
-/** Contrast is TRUNCATED to 2 dp (never rounded up): 4.4995 shows as 4.49, not as the 4.5:1 AA reference. */
-export const trunc2 = (v: number): number => Math.floor(v * 100 + 1e-9) / 100;
+/**
+ * Contrast is TRUNCATED to 2 dp (never rounded up): 4.4995 shows as 4.49, not as the 4.5:1 AA
+ * reference. No epsilon (review round 6): a float artefact can only err LOW, the safe direction.
+ */
+export const trunc2 = (v: number): number => Math.floor(v * 100) / 100;
 
 /** WCAG 2.x relative luminance of an opaque 8-bit sRGB colour. */
 export function relativeLuminance(c: MetricColor): number {

@@ -189,8 +189,9 @@ See [`prominence-rubric.md`](prominence-rubric.md).
 - A snippet made of more than 64 text runs (e.g. a long block of many inline elements) is not
   measured at all (cost bound).
 - **White-canvas assumption.** With no opaque background on the chain, the declared composite
-  assumes a white canvas. F41 says "not measured" when the root's `color-scheme` is not
-  normal/light. The ADR-006 verdict still assumes white: on a dark-scheme page with a transparent
+  assumes a white canvas. F41 says "not measured" unless a light canvas is positively established
+  (root `color-scheme` exactly normal/light and no `<meta name="color-scheme">` mentioning dark);
+  `light dark` is therefore "not measured" even for users who prefer light. The ADR-006 verdict still assumes white: on a dark-scheme page with a transparent
   root, light default text computes as < 2:1 and is 'suspicious' (grounds nothing; on such pages the
   check may read no amount at all). Not changed in the F41 slice.
 - **Measured cost.** The user capture is roughly +21–42% (about +200–400 ms) on a fully measured
