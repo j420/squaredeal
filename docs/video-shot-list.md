@@ -15,11 +15,30 @@ approval needed to change). The test build's bundled policy pack is a developer-
 test fixture written with an AI coding assistant, test build only and not owner-reviewed: never
 present it as cloud output.
 
-**[OWNER: video link (public, < 3 min, English captions) once recorded.]**
+**[OWNER: video link (public YouTube link, 3:00 or under, English narration or English subtitles)
+once recorded.]**
 
-Judging criteria (from search snippets; **the rules were not verified verbatim**, so the owner checks
-them before recording): Technological Implementation (effective use of hybrid Firebase AI Logic), Design,
-Potential Impact, Quality of the Idea.
+Video rules, quoted from the official rules: "Should include footage that shows the Project
+functioning on the platform(s) for which it was built." "It should not be longer than 3 minutes. If
+it is longer than 3 minutes, only the first 3 minutes may be evaluated." The video "must be uploaded
+to and made publicly visible on YouTube". "It must be in English or include English subtitles."
+Choosing Public rather than Unlisted on YouTube is a cautious reading of "publicly visible", not a
+rule quote.
+
+Judging criteria, quoted from the official rules (Stage Two, "equally weighted", each scored 1 to 5):
+
+- "Technological Implementation: How well is the project built, and how effectively does it use
+  Firebase AI Logic hybrid inference as part of the solution?"
+- "Design: Does the project deliver a complete, coherent product experience, not just a technical
+  proof of concept?"
+- "Potential Impact: Does the project make a credible, specific case for solving a real problem for a
+  real audience, and does the solution address it based on what's demonstrated?"
+- "Quality of the Idea: Is this a creative, non-obvious use of Firebase AI Logic, and does the team
+  show genuine understanding of the problem space?"
+
+Stage One is pass/fail: "whether the Submission meets a baseline level of viability, in that the
+Submission includes all Submission requirements, reasonably addresses a Challenge, and reasonably
+applies the requirements."
 
 Legend:
 - **READY (CI)**: the behaviour is covered by automated tests (rules-only path, Playwright Chromium).
@@ -31,9 +50,9 @@ Legend:
 |---|---|---|---|---|---|---|
 | 1 | 0:00–0:10 | Hook | Fictional store: 7-day free trial, then $119.88/year. | "You need this for six days and want to pay nothing. Does the checkout let you?" | Potential Impact, Quality of the Idea | READY (store, F43 PARTIAL: hosted deploy NOT RUN) |
 | 2 | 0:10–0:25 | Intent | Panel: budget $0.00, horizon, *No renewal charge*, **Review → Confirm requirements**. | "Square Deal only checks requirements you have confirmed." | Design | READY (CI) |
-| 3 | 0:25–0:45 | Private extraction | **Check this page**. Provenance strip shows the *actual* source. | "Gemini Nano reads the checkout on this device. Firebase AI Logic, on-device only." | Technological Implementation | **OWNER**: real Nano NOT RUN (G0b). If it is unavailable on the recording device, show **Rules only** honestly and say so. **[OWNER: the real source label and k/N result from the G0b run]** |
+| 3 | 0:25–0:45 | Private extraction | **Check this page**. Provenance strip shows the *actual* source. | Only if G0b ran on the recording device: "Gemini Nano reads the checkout on this device. Firebase AI Logic, on-device only." Otherwise: "Today this reads the page with rules only, on this device." | Technological Implementation | **OWNER**: real Nano NOT RUN (G0b). If it is unavailable on the recording device, show **Rules only** honestly and say so. **[OWNER: the real source label and k/N result from the G0b run]** |
 | 4 | 0:45–1:10 | Crash test: conditional witness + breakpoint | Crash Test card with the two readings ("$119.88 if cancelling only counts once processed and processing takes 24 h or longer" / "$0.00 if it counts on request"), quotes, breakpoint, latest robust request time. | "Here's the case that breaks your plan, the exact sentence behind it, and the point where it flips." | Quality of the Idea, Technological Implementation | READY (CI) for the engine and UI. **[OWNER: confirm the exact headline on the store scenario chosen; the $119.88 wording above is from the UI lane's real engine output on a synthetic fixture]** |
-| 5 | 1:10–1:35 | Cloud pack | Studio: Public terms → Cloud proposed → Validator (✓/✗ with reasons) → Pack id, version and digest. | "Public policy text, never yours, goes to Gemini in the cloud. The validator rejects what the text doesn't support. What's left becomes a data-only test pack." | Technological Implementation (hybrid) | **OWNER**: real cloud NOT RUN (G0c), hosting not deployed. Importing a studio pack into the panel is **not wired** (F23 PARTIAL): show the studio only, or cut. Do not use the bundled fixture pack's "Extra tests" card to stand in for this beat. **[OWNER: real run screenshot with `in_cloud`, model id, accepted/rejected counts]** |
+| 5 | 1:10–1:35 | Cloud pack | Studio: Public terms → Cloud proposed → Validator (✓/✗ with reasons) → Pack id, version and digest. | Only after a real G0c run: "Public policy text, never yours, goes to Gemini in the cloud. The validator rejects what the text doesn't support. What's left becomes a data-only test pack." | Technological Implementation (hybrid) | **OWNER**: real cloud NOT RUN (G0c), hosting not deployed. Importing a studio pack into the panel is **not wired** (F23 PARTIAL): show the studio only, or cut. Do not use the bundled fixture pack's "Extra tests" card to stand in for this beat. **[OWNER: real run screenshot with `in_cloud`, model id, accepted/rejected counts]** |
 | 6 | 1:35–1:55 | Exit plan | Exit plan with the latest request time in UTC and your local time, plus the assumptions. FutureLab slider moved across the boundary. | "Cancel before this moment and every modeled case stays at $0. This is a model, not a promise from the merchant." | Design, Potential Impact | READY (CI) |
 | 7 | 1:55–2:20 | Clause mutation (climax) | Judge edits a clause in the store's mutation lab → panel shows **Page changed — check again** → re-check → new result. | "Change one sentence. Square Deal notices, and recomputes from the new text." | Quality of the Idea, Technological Implementation | **PARTIAL** (F28): STALE plus re-check is tested. STATUS's real-store table records an outcome change on trial A for the *effective-time* and *access-clause* presets (paraphrase holds); use one of those. **[OWNER: confirm on the recording device]** |
 | 8 | 2:20–2:35 | Record + reminder | **Save a record on this device** → **I requested cancellation** (status stays open) → **Download calendar reminder (.ics)**. Demo clock labelled. | "A request isn't a cancellation until you see it confirmed. Your record stays on your device." | Potential Impact, Design | READY (CI). Records are in memory only; say so. |
@@ -66,7 +85,8 @@ Score (F41 NOT_STARTED).
       notifications visible.
 - [ ] Demo clock visible and labelled whenever dates matter.
 - [ ] No App Check debug token, API key or console with secrets on screen.
-- [ ] Captions in English.
+- [ ] English narration, or English subtitles.
+- [ ] Length 3:00 or under; uploaded to YouTube as a publicly visible video.
 - [ ] Narration avoids "safe", "guaranteed", "verified offer", "zero bytes" and any claim of Chrome Web
       Store availability.
 - [ ] Any cut beat is noted in the submission text.

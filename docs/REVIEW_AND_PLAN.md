@@ -55,6 +55,12 @@ The last two directives depend on React running under Trusted Types, which G0 ve
 
 ### 2.3 Hackathon rules — **NOT verified verbatim** (blocker for the submission plan, not for building)
 
+> **Update, 27 Nov 2026:** the official rules page was read verbatim. The judging criteria are quoted
+> in [`video-shot-list.md`](video-shot-list.md) and [`STATUS.md`](STATUS.md); the gaps against the
+> rules are in [`audits/submission-readiness-2026-11-27.md`](audits/submission-readiness-2026-11-27.md).
+> Ties are broken "by comparing scores on each criterion in the order listed, and if a tie remains,
+> judges will vote." The section below is kept as the original 26 Nov snapshot.
+
 `firebasehybridaihackathon.devpost.com`, `firebase.google.com` and `developer.chrome.com` are outside this session's network allowlist. What follows comes from search snippets and a third-party summary:
 - Deadline: 30 Nov 14:00 PST (= 1 Dec 03:30 IST), consistent with the spec.
 - Platforms: Web/Chrome with Gemini Nano 4, Android, or iOS, all through Firebase AI Logic.

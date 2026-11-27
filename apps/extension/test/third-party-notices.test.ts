@@ -1,0 +1,59 @@
+/**
+ * A9: THIRD_PARTY_NOTICES generator. Licence text must come verbatim from the installed package
+ * (or, for Apache-2.0 packages that ship no licence file, from this repository's LICENSE); anything
+ * it cannot attribute or cite fails instead of producing an incomplete notice.
+ */
+import { describe, expect, it } from 'vitest';
+import { createRequire } from 'node:module';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { NOTICES_HEADER, packagesFor, renderNotices } from '../../../scripts/third-party-notices.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repo = join(here, '..', '..', '..');
+const req = createRequire(join(here, '..', 'package.json'));
+const reactRoot = dirname(req.resolve('react/package.json'));
+const fbReq = createRequire(req.resolve('firebase/package.json'));
+const fbAppRoot = dirname(fbReq.resolve('@firebase/app/package.json'));
+
+describe('third-party notices', () => {
+  it('copies an installed licence file verbatim and lists the package once', () => {
+    const ids = [join(reactRoot, 'index.js'), join(reactRoot, 'cjs/react.production.js'), join(repo, 'packages/ui/src/index.ts')];
+    const text = renderNotices(ids, { output: 'a test build' });
+    expect(text.startsWith(NOTICES_HEADER)).toBe(true);
+    const version = (JSON.parse(readFileSync(join(reactRoot, 'package.json'), 'utf8')) as { version: string }).version;
+    expect(text.match(new RegExp(`^ {2}- react ${version.replace(/\./g, '\\.')} \\(MIT\\)$`, 'gm'))).toHaveLength(1);
+    expect(text).toContain(readFileSync(join(reactRoot, 'LICENSE'), 'utf8').trimEnd());
+    // Workspace code is ours, not third-party.
+    expect(packagesFor(ids).map((p) => p.name)).toEqual(['react']);
+  });
+
+  it('cites copyright lines and the repository Apache-2.0 text for a package without a licence file', () => {
+    const text = renderNotices([join(fbAppRoot, 'dist/esm/index.esm.js')]);
+    expect(text).toContain('@firebase/app');
+    expect(text).toContain('The installed package contains no licence file.');
+    expect(text).toMatch(/^ {2}Copyright \d{4} Google LLC$/m);
+    expect(text).toContain(readFileSync(join(repo, 'LICENSE'), 'utf8').trimEnd());
+  });
+
+  it('is deterministic and order-independent', () => {
+    const ids = [join(reactRoot, 'index.js'), join(fbAppRoot, 'dist/esm/index.esm.js')];
+    expect(renderNotices(ids)).toBe(renderNotices([...ids].reverse()));
+  });
+
+  it('fails for a non-Apache package with no licence file, and for unknown bundler modules', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sd-notices-'));
+    try {
+      const pkg = join(dir, 'node_modules', 'no-licence-pkg');
+      mkdirSync(pkg, { recursive: true });
+      writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'no-licence-pkg', version: '1.0.0', license: 'MIT' }));
+      writeFileSync(join(pkg, 'index.js'), 'export const x = 1;\n');
+      expect(() => renderNotices([join(pkg, 'index.js')])).toThrow(/no licence file/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(() => renderNotices(['\0some-other-plugin/helper.js'])).toThrow(/cannot attribute/);
+  });
+});

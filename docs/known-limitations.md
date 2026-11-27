@@ -211,6 +211,15 @@ From [`privacy-threat-model.md`](privacy-threat-model.md):
 - Hosting is not deployed, so there is no hosted store, preview or studio URL yet. The headers in `firebase.json`
   have been checked only syntactically ([ADR-0006](ADR/0006-hosting-headers.md)).
 - The extension is not published on the Chrome Web Store.
-- The hackathon rules text was not verified verbatim from the build container.
-  **[OWNER: verify the current official rules and confirm compliance.]**
+- The official rules were read on 27 Nov 2026 from the Devpost rules page. The judging criteria, quoted
+  from them (Stage Two, equally weighted, each scored 1 to 5): "Technological Implementation: How well
+  is the project built, and how effectively does it use Firebase AI Logic hybrid inference as part of
+  the solution?" "Design: Does the project deliver a complete, coherent product experience, not just a
+  technical proof of concept?" "Potential Impact: Does the project make a credible, specific case for
+  solving a real problem for a real audience, and does the solution address it based on what's
+  demonstrated?" "Quality of the Idea: Is this a creative, non-obvious use of Firebase AI Logic, and
+  does the team show genuine understanding of the problem space?" The submission-readiness gaps against
+  these rules are in [`audits/submission-readiness-2026-11-27.md`](audits/submission-readiness-2026-11-27.md),
+  and the item-by-item checklist is in [`submission-draft.md`](submission-draft.md#submission-checklist).
+  **[OWNER: re-read the official rules on submission day and confirm compliance.]**
 - `pnpm eval:real` runs no model; it prints the owner-run procedures for G0b and G0c.

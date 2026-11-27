@@ -4,7 +4,26 @@
 > against STATUS on submission day, and update or remove anything that changed. **[OWNER: …]** marks
 > items only the owner can supply. Do not submit with placeholders left in.
 
+> **Deadlines**
+>
+> - **Official:** the Submission Period ends **30 Nov 2026, 14:00 PST** (22:00 UTC; 1 Dec 2026,
+>   03:30 IST). The rules: "Submission Period: Nov 11, 2026 (01:30 P.M. Pacific Time) – Nov 30, 2026
+>   (2:00 P.M. Pacific Time)".
+> - **Internal cutoff:** 30 Nov 2026, 20:00 IST (06:30 PST).
+> - **Commit freeze:** "Commits pushed to the code repository after the Submission Period ends will not
+>   be evaluated, except for modifications permitted in writing by the Sponsor or Devpost under this
+>   section."
+> - **Judge access:** "The Entrant must make the Project available free of charge and without any
+>   restriction, for testing, evaluation and use by the Sponsor, Administrator and Judges until the
+>   Judging Period ends." The Judging Period ends **16 Dec 2026, 14:00 PT** (17 Dec 2026, 03:30 IST).
+>   Hosting, App Check and quota must stay live until then.
+
 **Project name:** Square Deal
+
+**Platform:** Web (Chrome): a Chrome MV3 extension plus a web app (fictional store, web preview and
+policy studio). The extension is built to use Gemini Nano through Firebase AI Logic; the Gemini Nano
+model version is recorded only after the G0b run. **[OWNER: select "Web (Chrome)" on the Devpost
+form.]**
 
 **Tagline:** Crash-test a subscription checkout before you pay. The page is read on your device
 (rules today; on-device AI designed in, not yet run), and an exact engine shows the case that breaks
@@ -13,6 +32,25 @@ your plan and how to exit.
 **[OWNER: decide whether the tagline may mention on-device AI before the G0b run has happened.]**
 
 ---
+
+## Value proposition
+
+- **Who it is for:** someone at a subscription checkout (a free trial, an intro price or an
+  auto-renewing plan) who wants to know what they are committing to before they pay.
+- **The problem:** whether a trial ends at $0 or with a full renewal charge is often decided by a
+  processing-time, cutoff or effective-time clause, such as "cancellation takes effect when processing
+  is complete" next to "requests are processed within 72 hours". Each sentence is easy to miss, and
+  combining them against your own dates and budget is hard.
+- **The outcome:** before you pay, a concrete counter-example (the modeled case that goes against the
+  requirements you confirmed, with its total) and an exit plan (the latest cancellation request that
+  works in every modeled case), each with the exact quote from the page it rests on. Where the page is
+  missing something, it says what is missing instead of guessing. Today these results come from
+  deterministic rules and a pure engine. The extension is built to use on-device Gemini Nano to
+  propose facts as well, but no on-device run has happened yet (G0b NOT RUN).
+- **Privacy:** on the extension's private path, the checkout text, your requirements and your records
+  are not uploaded. The extension pages run under a CSP with `connect-src 'none'`, which the
+  real-Chromium egress tests check. The separate public policy studio is built to send only
+  allowlisted synthetic or public policy text to the cloud.
 
 ## Inspiration
 
@@ -115,14 +153,21 @@ UI on that store in one page, rules-only.
 
 ## Hybrid AI design
 
-- **On device, private:** Gemini Nano through Firebase AI Logic in `ONLY_ON_DEVICE` mode, for reading
-  the user's checkout. Firebase SDK issue #10635 can send `ONLY_ON_DEVICE` prompts to the cloud when the
+- **On device, private:** the extension is built to use Gemini Nano through Firebase AI Logic in
+  `ONLY_ON_DEVICE` mode, for reading the user's checkout. Firebase SDK issue #10635 can send `ONLY_ON_DEVICE` prompts to the cloud when the
   on-device API is missing. We reproduced it, so Square Deal checks capability *before* creating the
   model, rejects any non-on-device result, and also blocks the extension's pages from the network with
   CSP. If the on-device model is not usable, the extension uses **rules only**. It never falls back to
   the cloud.
-- **In the cloud, public:** the policy studio uses cloud Gemini through Firebase AI Logic with App Check,
-  only on allowlisted synthetic or public policy text.
+- **In the cloud, public:** the policy studio is built to use cloud Gemini through Firebase AI Logic
+  with App Check, only on allowlisted synthetic or public policy text.
+- **App Check:** the rules say "Firebase AI Logic requires App Check; debug tokens are accepted in
+  submissions." By design, the extension's `ONLY_ON_DEVICE` path makes no Firebase backend request:
+  inference is meant to stay inside Chrome, and the extension pages run under `connect-src 'none'`,
+  which the real-Chromium egress tests check. App Check therefore applies to the cloud studio, which
+  initializes reCAPTCHA Enterprise App Check before any model call
+  (`apps/web/studio/src/firebase.ts`). This is a design claim backed by the CSP and the egress tests,
+  not something observed with a real on-device model (G0b NOT RUN).
 - **The bridge:** test packs are data, not code. Each has a canonical digest, and a pack without an
   owner review entry is always a candidate. A pack can add test scenarios to the private engine without
   the private side uploading anything. Today the panel runs only the bundled synthetic fixture pack
@@ -195,9 +240,11 @@ Playwright, axe-core, dependency-cruiser, ESLint, secretlint, pnpm, Claude Code 
 
 ## Links and required items
 
-- Public repository: **[OWNER]** (licence: Apache-2.0 in `LICENSE`; **[OWNER: confirm the licence
-  meets the hackathon rules]**)
-- Video (< 3 min, public, English captions): **[OWNER]**
+- Public repository: **[OWNER]**. Licence: Apache License 2.0 (`LICENSE`, with `NOTICE`). The rules
+  say "Although Apache is preferred, any open source license can be used." Each built output also
+  ships `THIRD_PARTY_NOTICES.txt` for the bundled open-source packages. **[OWNER: confirm GitHub's
+  About sidebar shows Apache-2.0 once the repository is public.]**
+- Video (public YouTube link, 3:00 or under, English narration or English subtitles): **[OWNER]**
 - Hosted store, web preview and studio: **[OWNER: URL after deploy; hosted deploy NOT RUN]**
 - Extension ZIP + SHA-256 + load-unpacked steps: **[OWNER: after the release build]**, see
   [`judge-instructions.md`](judge-instructions.md)
@@ -206,3 +253,26 @@ Playwright, axe-core, dependency-cruiser, ESLint, secretlint, pnpm, Claude Code 
 - What existed before the submission period: **[OWNER: confirm; the repository history starts on
   26 Nov 2026 with the specification kit]**
 - Official rules re-verified on submission day, and compliance confirmed: **[OWNER]**
+
+## Submission checklist
+
+Each required item in the official rules, where this repository meets it, and what only the owner
+can still do. Quotes are from the official rules page.
+
+| Rule item | Where it is met | Remaining owner action |
+|---|---|---|
+| "Include a Project built with the required developer tools": Firebase AI Logic "imported and actually called" | `packages/ai-local/src/guarded-adapter.ts`, `packages/ai-cloud/src/cloud-adapter.ts`, `apps/extension/src/panel/main.tsx`, `apps/web/studio/src/firebase.ts` | Real on-device run (G0b, [`owner-runbook-g0b.md`](owner-runbook-g0b.md)) and real cloud run (G0c, [`owner-runbook-g0c.md`](owner-runbook-g0c.md)): both NOT RUN |
+| "Select at least one platform" | **Platform** line above: Web (Chrome) | Select "Web (Chrome)" on the Devpost form |
+| Text description: "how you used Firebase AI Logic" | [Hybrid AI design](#hybrid-ai-design) | Replace the honest-status paragraph with measured G0b/G0c results, or keep it |
+| Text description: "a summary of the Project's features and functionality" | [What it does](#what-it-does) | Re-check against `STATUS.md` on submission day |
+| Text description: "a value proposition"; repository must "detail the value proposition" | [Value proposition](#value-proposition) here and in `README.md` | None |
+| Repository URL, "public", with "all necessary source code, assets, and instructions" | Source, assets and `README.md` (Quick start), [`judge-instructions.md`](judge-instructions.md) | Make the repository public and fill in the URL above |
+| "Must have an open source license", visible in the About section | `LICENSE` (Apache-2.0), `NOTICE`, `THIRD_PARTY_NOTICES.txt` in each build output | Confirm the About sidebar shows Apache-2.0 |
+| "Firebase AI Logic requires App Check; debug tokens are accepted in submissions." | Studio: `apps/web/studio/src/firebase.ts` (reCAPTCHA Enterprise). Extension: no Firebase backend request by design (App Check bullet above) | G0c: register the studio with App Check, record one `in_cloud` response and one rejected request |
+| Video: "publicly visible on YouTube", not "longer than 3 minutes", "in English or include English subtitles" | [`video-shot-list.md`](video-shot-list.md) (2:50 plan) | Record, upload as a public YouTube video, add the link |
+| Testing access: "a link to a website, functioning demo, or a test build", available "until the Judging Period ends" | [`judge-instructions.md`](judge-instructions.md) | Deploy Hosting (NOT RUN), attach the release ZIP with its SHA-256 (release build BLOCKED), keep both live until 16 Dec 2026, 14:00 PT |
+| "disclose any other pre-existing code or work" and "a summary of what you built during the submission period" | [How we built it](#how-we-built-it), `README.md` (AI-assisted development) | Confirm the pre-existing-work line in the links list above |
+| Third-party tools used "in accordance with any terms and conditions or licensing requirements" | `THIRD_PARTY_NOTICES.txt` (generated by the build, checked by `pnpm verify:release`) | Accept the terms listed in the runbooks' terms step and record it in `STATUS.md` |
+| No "production API keys, live Google Cloud project secrets, confidential commercial data, or personally identifiable information" | `pnpm check:secrets`, `.gitignore` (local config, `.env*`, `dist/`); fictional data only | Use a judging-only, restricted web app config; never commit `firebase.web-config.local.json`; never put a debug token in the form or the testing instructions |
+| Materials "in English" | All docs and UI text are English | None |
+| Commit freeze after the Submission Period | **Deadlines** box above | Push and tag the evaluated commit before 30 Nov 2026, 14:00 PST |

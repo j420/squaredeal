@@ -6,6 +6,7 @@
  *  - contains test pages, test-kit/fake code, oracle markers, debug tokens or forbidden Firebase
  *    modules (App Check/reCAPTCHA, Installations, Remote Config, Analytics, Auth, Firestore).
  *  - contains the fictional-shop fixture policy pack (ADR-0007: compiled into the TEST build only).
+ *  - lacks THIRD_PARTY_NOTICES.txt (A9: licences of the bundled npm packages; also required in apps/web/dist).
  * Also checks the TEST build the same way except for test pages and the fixture pack, so CI
  * exercises the scanner; the CONTROL build (if present) is checked for the fixture pack only.
  */
@@ -13,6 +14,7 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { EXTENSION_PAGES_CSP } from '../apps/extension/csp.mjs';
+import { NOTICES_FILE, NOTICES_HEADER } from './third-party-notices.mjs';
 
 const FORBIDDEN_MARKERS = [
   ['recaptcha', 'App Check / reCAPTCHA code in private build'],
@@ -45,6 +47,16 @@ const ALLOWED_MANIFEST_KEYS = new Set(['manifest_version', 'name', 'description'
 
 import { sourceHash } from '../apps/extension/source-hash.mjs';
 import { CONTENT_FORBIDDEN, singleSiteViolations } from '../apps/extension/content.build.mjs';
+
+/** A9: the built output must ship the third-party licence notices written by the build. */
+function noticesProblems(root, label) {
+  const p = join(root, NOTICES_FILE);
+  if (!existsSync(p)) return [`${label}: ${NOTICES_FILE} missing (third-party licence notices)`];
+  const text = readFileSync(p, 'utf8');
+  if (!text.startsWith(NOTICES_HEADER)) return [`${label}: ${NOTICES_FILE} has an unexpected header`];
+  if (!/^ {2}- \S+ \S+ \(.+\)$/m.test(text)) return [`${label}: ${NOTICES_FILE} lists no packages`];
+  return [];
+}
 
 function walk(dir) { return readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? walk(p) : [p]; }); }
 
@@ -98,6 +110,7 @@ function audit(variant) {
     for (const v of singleSiteViolations(c)) problems.push(`content.js: F25 single-site construct used more than once: ${v}`);
   }
   if (variant === 'release') problems.push(...fixturePackHits(root));
+  problems.push(...noticesProblems(root, variant));
   // The runtime egress hardening must be present (not compiled out) in shipped builds.
   const all = files.filter((f) => f.endsWith('.js')).map((f) => readFileSync(f, 'utf8')).join('\n');
   if (!all.includes('is disabled in Square Deal private pages')) problems.push('runtime egress hardening missing from bundle');
@@ -109,6 +122,12 @@ let failed = false;
 const controlHits = fixturePackHits('apps/extension/dist/control');
 if (controlHits.length) { failed = true; console.log('verify:release — control: FAIL'); for (const p of controlHits) console.log('  - ' + p); }
 else if (existsSync('apps/extension/dist/control')) console.log('verify:release — control: no fixture pack (OK)');
+// A9: the hosted web app (firebase.json serves apps/web/dist) ships the notices too.
+{
+  const webProblems = existsSync('apps/web/dist') ? noticesProblems('apps/web/dist', 'web') : ['web: apps/web/dist missing (run pnpm build)'];
+  if (webProblems.length) { failed = true; console.log('verify:release — web: FAIL'); for (const p of webProblems) console.log('  - ' + p); }
+  else console.log(`verify:release — web: ${NOTICES_FILE} present (OK)`);
+}
 for (const variant of ['test', 'release']) {
   if (variant === 'release' && !existsSync('apps/extension/dist/release/manifest.json')) {
     console.log('verify:release — release build: BLOCKED (owner Firebase web config not provided). Not a pass.');

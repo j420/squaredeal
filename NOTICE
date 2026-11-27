@@ -9,6 +9,12 @@ package.json files). Those packages are distributed under their own licences
 and are installed from the npm registry via pnpm-lock.yaml; they are not
 vendored in this repository.
 
+Every built output (apps/extension/dist/<variant>/ and apps/web/dist/)
+includes THIRD_PARTY_NOTICES.txt, generated at build time by
+scripts/third-party-notices.mjs. It lists each npm package whose code is
+bundled into that output, with the licence text copied from the installed
+package. scripts/verify-release.mjs fails when the file is missing.
+
 All merchants, prices, policies and checkout pages in this repository are
 fictional and synthetic. Any resemblance to a real business is unintended.
 

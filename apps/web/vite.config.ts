@@ -6,6 +6,8 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+// A9: THIRD_PARTY_NOTICES.txt for the npm packages bundled into dist (offline, from node_modules).
+import { noticesPlugin } from '../../scripts/third-party-notices.mjs';
 
 const pages: Record<string, string> = {};
 for (const name of ['store', 'studio', 'preview']) {
@@ -14,7 +16,7 @@ for (const name of ['store', 'studio', 'preview']) {
 }
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), noticesPlugin({ output: 'the Square Deal web app (apps/web/dist: store, web preview, policy studio)' })],
   resolve: { conditions: ['browser', 'import', 'module', 'default'] },
   build: { outDir: 'dist', emptyOutDir: true, target: 'es2022', rollupOptions: { input: pages } },
 });
