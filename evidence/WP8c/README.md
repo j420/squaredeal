@@ -11,3 +11,4 @@ NOT real inference. Real Gemini Nano (G0b) and real Firebase cloud (G0c) are NOT
 
 Re-run after the integrator review fixes (head 619f21a + this docs commit). `verify-release.txt` is from the first run (5792c88); verify:release was not re-run after the review fixes.
 Latest re-run: after the confirmation-review fixes (8093c76); Playwright 628 passed / 2 skipped / 0 flaky; security 21/21.
+Latest re-run: round-3 fixes merged onto main 9388dbf (c2a6602): vitest 171 files 2407 passed / 2 skipped (unit 2352 + property 55); Playwright 651 passed / 2 skipped / 0 flaky; security 21/21.
