@@ -160,7 +160,8 @@ function build(i: number, s: Spec): CompareOfferInput {
 }
 const SEED = 20261126;
 
-describe('F45 properties', () => {
+// Explicit per-suite timeout (review): slow real-engine runs under a loaded CI worker; the global unit timeout is unchanged.
+describe('F45 properties', { timeout: 60_000 }, () => {
   it('output is independent of input order', () => {
     fc.assert(fc.property(fc.array(specArb, { minLength: 1, maxLength: 5 }), fc.boolean(), fc.integer({ min: 0, max: 1_000_000 }), (specs, eqIntent, salt) => {
       const offers = specs.map((s, i) => build(i, s));

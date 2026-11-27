@@ -48,3 +48,45 @@ Each mutation: the named implementation line was reverted/altered in the working
 - pending suggestion dropped → FAIL (after making the rev2 plan recommend nothing; first version would have survived)
 - unobserved selection treated as observed → FAIL
 - any observed option confirms → 2 FAIL
+
+## Review round 1 fixes (27 Nov, after 1e1cd0d)
+- B3 (F15) structured trace field: reverting expectationRefs to parse `detail.slice(0, indexOf(':'))` → expectation-refs 'quantity alternatives' + 'quantity conflict' FAIL. The recurring and exit-fee alternative tests pass either way, because those quotes also reach the row through cash-flow refs. They are kept as regression guards only.
+- B2 (F13/F32) controller keeps the last READY result: reverting to `ready || stale` → selection-check 'PanelController: ready → stale (plan:null) → check → confirmed' FAIL ('changed' instead of 'confirmed').
+- B1 (F45) entitlement key: old key (`planId ?? null`) → compare-basis 'review B1' FAIL (both offers ranked, as in the reviewer's probe).
+- F01 witnessCharge: max_total unknown→$0 → FAIL (real engine decision); recurrence uncertain ignored → FAIL; exit fee unknown→none → FAIL. The engine cannot produce the last two combinations (it reports UNK there), so those two tests start from a real decision with one labelled world edit.
+- F45 re-run one file at a time on a quiet machine (compare-basis, compare, compare-panel, studio compare). Every mutation fails at least one test:
+  == region disagreement branch disabled
+    packages/engine/test/compare-basis.test.ts:  Failed Tests 1  Tests 1 failed | 10 passed (11)
+    packages/engine/test/compare.test.ts: Tests 12 passed (12)
+    apps/extension/test/compare-panel.test.tsx: Tests 15 passed (15)
+    studio: Tests 8 passed (8)
+  == region mismatch vs basis ignored
+    packages/engine/test/compare-basis.test.ts:  Failed Tests 3  Tests 3 failed | 8 passed (11)
+    packages/engine/test/compare.test.ts: Tests 12 passed (12)
+    apps/extension/test/compare-panel.test.tsx: Tests 15 passed (15)
+    studio: Tests 8 passed (8)
+  == entitlement check removed
+    packages/engine/test/compare-basis.test.ts:  Failed Tests 4  Tests 4 failed | 7 passed (11)
+    packages/engine/test/compare.test.ts: Tests 12 passed (12)
+    apps/extension/test/compare-panel.test.tsx:  Failed Tests 1  Tests 1 failed | 14 passed (15)
+    studio:  Failed Tests 1  Tests 1 failed | 7 passed (8)
+  == B1: missing planIds match (old key)
+    packages/engine/test/compare-basis.test.ts:  Failed Tests 1  Tests 1 failed | 10 passed (11)
+    packages/engine/test/compare.test.ts: Tests 12 passed (12)
+    apps/extension/test/compare-panel.test.tsx: Tests 15 passed (15)
+    studio: Tests 8 passed (8)
+  == planBasis assumption check removed
+    packages/engine/test/compare-basis.test.ts:  Failed Tests 1  Tests 1 failed | 10 passed (11)
+    packages/engine/test/compare.test.ts: Tests 12 passed (12)
+    apps/extension/test/compare-panel.test.tsx: Tests 15 passed (15)
+    studio: Tests 8 passed (8)
+  == searchComplete assumption check removed
+    packages/engine/test/compare-basis.test.ts:  Failed Tests 1  Tests 1 failed | 10 passed (11)
+    packages/engine/test/compare.test.ts: Tests 12 passed (12)
+    apps/extension/test/compare-panel.test.tsx: Tests 15 passed (15)
+    studio: Tests 8 passed (8)
+  == region assumption unconditional
+    packages/engine/test/compare-basis.test.ts:  Failed Tests 1  Tests 1 failed | 10 passed (11)
+    packages/engine/test/compare.test.ts: Tests 12 passed (12)
+    apps/extension/test/compare-panel.test.tsx: Tests 15 passed (15)
+    studio: Tests 8 passed (8)

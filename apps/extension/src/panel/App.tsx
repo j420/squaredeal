@@ -173,7 +173,8 @@ function LocalAiCard({ local }: { local: LocalAi | null }): ReactNode {
 
 /**
  * F13/F32: what this check observed as selected — never what Square Deal did (it changes nothing on
- * the page). A suggested switch counts as done only when the page shows it selected in a newer check.
+ * the page). A suggested switch counts as done only when the page shows it selected at a different
+ * revision than the one the suggestion was made at.
  */
 export function selectionText(sel: SelectionCheck): string | null {
   if (sel.status === 'confirmed' && sel.suggested) return `Selected on the page in this check: ${sel.suggested.label}, the option suggested before. Square Deal didn’t change anything; it only read the page.`;

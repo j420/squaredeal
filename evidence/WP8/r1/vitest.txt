@@ -1,0 +1,13 @@
+
+ RUN  v5.1.0 /home/user/squaredeal
+
+
+ Test Files  149 passed (149)
+      Tests  2147 passed | 2 skipped (2149)
+   Start at  17:37:59
+   Duration  148.71s (tests 82%, environment 9%, import 8%, transform 1%)
+
+    Isolate  149 workers spawned · ~258ms startup each (spawn + environment, per file)
+             at least ~18.93s faster with isolate: false — reuses workers across files instead of one per file
+
+EXIT 0

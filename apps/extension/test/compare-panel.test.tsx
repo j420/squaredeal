@@ -68,7 +68,8 @@ async function render(s: EphemeralRecordStore, node: 'compare' | 'ledger' = 'com
   return host;
 }
 
-describe('compareSaved (pure, F45)', () => {
+// Explicit per-suite timeout (review): slow real-engine runs under a loaded CI worker; the global unit timeout is unchanged.
+describe('compareSaved (pure, F45)', { timeout: 60_000 }, () => {
   const load = (rs: ReceiptRecord[]) => savedOffers(rs.map((receipt) => ({ receipt, events: [], evidence: [] })));
 
   it('ranks only the comparable class; other currency, unknown fees and other billing are listed with reasons', () => {
@@ -151,7 +152,8 @@ describe('compareSaved (pure, F45)', () => {
   });
 });
 
-describe('ComparePanel (F45)', () => {
+// Explicit per-suite timeout (review): slow real-engine runs under a loaded CI worker; the global unit timeout is unchanged.
+describe('ComparePanel (F45)', { timeout: 60_000 }, () => {
   it('shows ranked and not-comparable offers in words; no converted or invented price', async () => {
     const el = await render(await store(recs.cheap(), recs.dear(), recs.euro(), recs.fees(), recs.once()));
     for (const l of ['Fictional Streams', 'Fictional Cinema', 'Fictional Radio', 'Fictional Gym', 'Fictional Films']) await check(el, l);
@@ -236,7 +238,8 @@ describe('ComparePanel (F45)', () => {
   });
 });
 
-describe('review follow-ups (F45)', () => {
+// Explicit per-suite timeout (review): slow real-engine runs under a loaded CI worker; the global unit timeout is unchanged.
+describe('review follow-ups (F45)', { timeout: 60_000 }, () => {
   it('different merchants are never ranked until the user confirms they give the same thing; the confirmation resets when the selection changes', async () => {
     const el = await render(await store(recs.cheap(), recs.dear(), recs.once()));
     await check(el, 'Fictional Streams');

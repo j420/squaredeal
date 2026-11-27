@@ -135,14 +135,15 @@ export type PanelState =
  * F13/F32 (no page action ever): the option this check OBSERVED as selected on the page (null when no
  * single checked option was seen), compared with the previous user-initiated check of the same page.
  * A "Switch to X" suggestion from that check is kept in memory only, with its revision; it counts as
- * done only when X is observed selected at this check's (newer) revision — never inferred.
+ * done only when X is observed selected at a different revision than the one the suggestion was made
+ * at (revisions are content hashes and have no order) — never inferred.
  */
 export type SelectionCheck = {
   observed: { optionId: string; label: string } | null;
   previous: { optionId: string | null; label: string | null; revision: string } | null;
   suggested: { optionId: string; label: string; revision: string } | null;
   /**
-   * 'confirmed': the suggested option is observed selected at a newer revision; 'not_observed': a
+   * 'confirmed': the suggested option is observed selected at a different revision than the one the suggestion was made at; 'not_observed': a
    * suggestion exists but this check does not observe it selected; 'changed': no suggestion, but the
    * observed selection differs from the previous check; null: nothing to report.
    */
@@ -242,7 +243,7 @@ function refsOf(f: Fact<unknown>): string[] {
 export class PanelController {
   #deps: ControllerDeps;
   #state: PanelState = { phase: 'idle' };
-  /** The last ready/stale result (kept in panel memory only; never stored). */
+  /** The last ready result (kept in panel memory only; never stored). */
   #lastResult: PanelState | null = null;
   #listeners = new Set<(s: PanelState) => void>();
   #run = 0;
@@ -326,7 +327,10 @@ export class PanelController {
 
   #set(s: PanelState): void {
     this.#state = s;
-    if (s.phase === 'ready' || s.phase === 'stale') this.#lastResult = s; // memory only: the previous check, for F13/F32
+    // Memory only: the last READY result, for F13/F32. Never the stale copy: a page change (such as
+    // the user selecting another option) turns ready into stale with plan:null, which would drop the
+    // suggestion made at the previous check (review B2).
+    if (s.phase === 'ready') this.#lastResult = s;
     for (const l of this.#listeners) l(s);
   }
 

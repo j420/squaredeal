@@ -125,7 +125,8 @@ export function ComparisonView({ result, note }: { result: ComparisonResult; not
         <p className="muted">
           Compared on: {b.currency} · bought {formatInstantUTC(b.purchaseAt)} · horizon to {formatInstantUTC(b.horizonEnd)} (end exclusive) ·
           quantity {b.quantity === null ? 'not settled (selected offers differ)' : b.quantity === 'not_applicable' ? 'not applicable' : String(b.quantity)} ·
-          billing {b.billing ?? 'not settled (selected offers differ)'}.
+          billing {b.billing ?? 'not settled (selected offers differ)'} ·
+          region {b.region === 'not_stated' ? 'not stated by any selected offer (not checked)' : b.region ?? 'not settled (selected offers differ)'}.
         </p>
         {result.ranked.length === 0 ? <><p>No selected offers share one comparable basis, so nothing is ranked.</p>{note ? <p className="note" data-note="tie">{note}</p> : null}</> : (
           <ol className="cards" aria-label="Comparable offers, in order">

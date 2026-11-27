@@ -11,7 +11,7 @@ import type { EngineDecision } from '@sd/engine';
 import {
   CrashTestCard, WITNESS_NOTE_CAPPED, WITNESS_NOTE_COMPLETE, compareWitnessRows, decisionView, witnessRowsView, type WitnessRow,
 } from '../src/index.js';
-import { B_NOW, ambiguousB, bannedIn, caseBIntent, caseBOffer, caseBPlan, obs, registryFor, staleB } from './cases.js';
+import { B_NOW, ambiguousB, bannedIn, caseBIntent, caseBOffer, caseBPlan, obs, registryFor, staleB, unk } from './cases.js';
 import { intent as fxIntent, offer as fxOffer, option as fxOption, usd } from '../../engine/test/fixtures.js';
 
 afterEach(cleanup);
@@ -107,6 +107,44 @@ describe('F01 witness rows (view-model)', () => {
     const offer = fxOffer({ options: [fxOption('one', { dueNow: obs(usd(500), '$5.00 today') })] });
     const intent = fxIntent({ maxTotal: usd(1000) });
     expect(witnessRowsView(evaluate({ offer, intent, now: B_NOW }), offer, intent).rows).toEqual([]);
+  });
+});
+
+describe('F01 witness charge: unknown is never $0 (review)', () => {
+  it('real engine: a max_total violation whose total is unknown (known part already over budget) is "unknown" and ranks ahead of the definite known-amount row', () => {
+    const offer = caseBOffer({ effectiveOn: obs('completion') }, { dueNow: obs(usd(500), '$5.00 today'), extraFees: unk('shipping') });
+    const intent = caseBIntent();
+    const d = evaluate({ offer, intent, now: B_NOW, plans: [caseBPlan()] });
+    const w = d.worlds.find((x) => x.worldId === d.witnesses.find((y) => y.constraintId === 'max_total')?.worldId);
+    expect(w?.total).toBeNull();
+    expect(w?.lowerBound).toEqual(usd(500));
+    const rows = witnessRowsView(d, offer, intent).rows;
+    expect(rows.map((r) => [r.constraintId, r.definite, r.charge.kind])).toEqual([['max_total', true, 'unknown'], ['recurrence', true, 'known']]);
+    expect(JSON.stringify(rows[0]?.charge)).not.toMatch(/"minor"/);
+  });
+
+  // The engine never reports a recurrence or exit-fee VIOLATION with an unknown amount (those verdicts
+  // are UNK), so these two branches start from a real decision with ONE labelled world edit each.
+  it('recurrence witness whose renewal charge is uncertain → "unknown", ahead of a known-amount row', () => {
+    const offer = caseBOffer({ effectiveOn: obs('completion') }, { dueNow: obs(usd(500), '$5.00 today') });
+    const intent = caseBIntent();
+    const real = evaluate({ offer, intent, now: B_NOW, plans: [caseBPlan()] });
+    const wid = real.witnesses.find((y) => y.constraintId === 'recurrence')?.worldId;
+    const d: EngineDecision = { ...real, worlds: real.worlds.map((w) => (w.worldId === wid ? { ...w, uncertainCharges: [{ id: `${w.worldId}/recurring#1`, at: w.plan.purchaseAt, amount: null, label: 'Renewal', dependsOn: ['option:annual.recurring'] }] } : w)) };
+    const rows = witnessRowsView(d, offer, intent).rows;
+    expect(rows.find((r) => r.constraintId === 'recurrence')?.charge).toEqual({ kind: 'unknown' });
+    expect(rows[0]?.constraintId).toBe('recurrence');
+  });
+
+  it('exit-fee witness whose fee is unknown → "unknown", never $0', () => {
+    const offer = caseBOffer({ effectiveOn: obs('request') }, { exitFee: obs({ kind: 'fixed', amount: usd(5000) }, 'a $50 early-exit fee'), minimumTermPeriods: obs(2, 'two-year minimum term') });
+    const intent = caseBIntent({ maxExitFee: usd(1000), maxTotal: usd(100000) });
+    const real = evaluate({ offer, intent, now: B_NOW, plans: [caseBPlan()] });
+    const x = real.witnesses.find((y) => y.constraintId === 'max_exit_fee');
+    expect(x).toBeDefined();
+    const d: EngineDecision = { ...real, worlds: real.worlds.map((w) => (w.worldId === x?.worldId ? { ...w, exitFee: { kind: 'unknown', dependsOn: ['option:annual.exitFee'] } } : w)) };
+    expect(witnessRowsView(real, offer, intent).rows.find((r) => r.constraintId === 'max_exit_fee')?.charge).toEqual({ kind: 'known', money: usd(5000) });
+    expect(witnessRowsView(d, offer, intent).rows.find((r) => r.constraintId === 'max_exit_fee')?.charge).toEqual({ kind: 'unknown' });
   });
 });
 

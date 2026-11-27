@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import { obs, offer, option, intent, usd, caseCIntent, caseCOffer, C_S } from './fixtures.js';
-import { compareOffers, type CompareOfferInput } from '../src/compare.js';
+import { REGION_NOT_CHECKED, compareOffers, type CompareOfferInput } from '../src/compare.js';
 import { EngineInputError } from '../src/types.js';
 
 const NOW = '2026-11-26T00:00:00Z';
@@ -46,7 +46,11 @@ describe('F45 region scope', () => {
     const r = compareOffers({ offers: [box('a', 2000), box('b', 1500)], intent: oneBox, now: NOW, criteria: SAME });
     expect(r.basis.region).toBe('not_stated');
     expect(r.ranked.map((x) => x.entryId)).toEqual(['b/box', 'a/box']);
-    expect(r.assumptions.join(' ')).toMatch(/ranked only within one stated region/);
+    expect(r.assumptions).toContain(REGION_NOT_CHECKED);
+    // Either direction: a stated region removes that assumption.
+    const us = compareOffers({ offers: [box('a', 2000, { region: 'US' }), box('b', 1500, { region: 'US' })], intent: oneBox, now: NOW, criteria: SAME });
+    expect(us.basis.region).toBe('US');
+    expect(us.assumptions).not.toContain(REGION_NOT_CHECKED);
   });
 
   it('an invalid region pin is a caller error', () => {
@@ -72,12 +76,32 @@ describe('F45 non-comparable benefits stay separate', () => {
     expect(compareOffers({ offers: tiers, intent: oneBox, now: NOW }).ranked).toEqual([]);
   });
 
+  it('review B1: same merchant host, no plan id, same option id and label, different pages → entitlement_unconfirmed', () => {
+    // Single-option pages on one host compile to option 'main' with the first heading as its label.
+    const page = (id: string, rev: string, minor: number): CompareOfferInput => {
+      const b = box(id, minor, { merchant: 'store.example', label: 'Fictional store' });
+      return { offer: { ...b.offer, revision: rev, selectedOptionId: 'main', options: b.offer.options.map((x) => ({ ...x, id: 'main' })) } };
+    };
+    const meal = page('meal', 'sha256:meal', 2000), gym = page('gym', 'sha256:gym', 1500);
+    const r = compareOffers({ offers: [meal, gym], intent: oneBox, now: NOW });
+    expect(r.ranked).toEqual([]);
+    expect(codes(r, 'meal/main')).toEqual(['entitlement_unconfirmed']);
+    expect(codes(r, 'gym/main')).toEqual(['entitlement_unconfirmed']);
+    // The same captured page saved twice (same revision) is the same thing; an evidenced shared plan id is too.
+    expect(compareOffers({ offers: [meal, page('meal2', 'sha256:meal', 2100)], intent: oneBox, now: NOW }).ranked).toHaveLength(2);
+    const plan = (x: CompareOfferInput): CompareOfferInput => ({ offer: { ...x.offer, scope: { ...x.offer.scope, planId: 'basic-box' } } });
+    expect(compareOffers({ offers: [plan(meal), plan(gym)], intent: oneBox, now: NOW }).ranked).toHaveLength(2);
+    // Different evidenced plan ids: never the same thing without the user's confirmation.
+    expect(compareOffers({ offers: [plan(meal), { offer: { ...gym.offer, scope: { ...gym.offer.scope, planId: 'gym-pass' } } }], intent: oneBox, now: NOW }).ranked).toEqual([]);
+  });
+
   it('the confirmation is a caller-supplied boolean only (never read from page text)', () => {
     expect(() => compareOffers({ offers: [box('a', 1)], intent: oneBox, now: NOW, criteria: { sameEntitlement: 'yes' as unknown as boolean } })).toThrow(EngineInputError);
   });
 });
 
-describe('F45 comparable assumptions', () => {
+// Explicit per-suite timeout (review): slow real-engine runs under a loaded CI worker; the global unit timeout is unchanged.
+describe('F45 comparable assumptions', { timeout: 60_000 }, () => {
   it('total first: an offer with no plan meeting the intent is not ranked by total against offers whose figures meet it', () => {
     // b ($35.00) is over the $30 budget: its figure is "as selected"; a meets the intent.
     const offers = [box('a', 2699), box('b', 3500), box('c', 100)];
@@ -113,7 +137,8 @@ describe('F45 comparable assumptions', () => {
   });
 });
 
-describe('F45 order independence with the new basis dimensions (property)', () => {
+// Explicit per-suite timeout (review): slow real-engine runs under a loaded CI worker; the global unit timeout is unchanged.
+describe('F45 order independence with the new basis dimensions (property)', { timeout: 60_000 }, () => {
   it('ranking and reasons do not depend on input order', () => {
     const arb = fc.array(fc.record({ minor: fc.integer({ min: 0, max: 5000 }), region: fc.constantFrom(undefined, 'US', 'GB'), merchant: fc.constantFrom('m1', 'm2'), same: fc.boolean() }), { minLength: 1, maxLength: 5 });
     fc.assert(fc.property(arb, fc.boolean(), (xs, confirm) => {

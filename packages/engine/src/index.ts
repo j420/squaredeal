@@ -154,7 +154,7 @@ function expectationRefs(c: ConstraintId, ws: readonly EngineDecision['worlds'][
   for (const w of ws) {
     for (const t of w.trace) {
       const named = t.step === 'interpretation' || t.step === 'conflict';
-      if (named ? fieldBears(c, t.detail.slice(0, Math.max(0, t.detail.indexOf(':')))) : steps.has(t.step)) out.push(...(t.refs ?? []));
+      if (named ? t.field !== undefined && fieldBears(c, t.field) : steps.has(t.step)) out.push(...(t.refs ?? []));
     }
     for (const f of w.cashflows) if (flowCounts(c, f.id)) out.push(...f.refs);
   }

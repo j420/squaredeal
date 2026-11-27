@@ -21,6 +21,9 @@ import { baselinePlan, generateCandidates } from './plan.js';
 import { EngineInputError, type EngineInput, type EngineWorld, type Limits, type PlanCandidate } from './types.js';
 import { canonicalRefs, cmpBig, cmpStr, planId } from './util.js';
 
+/** Added to the assumptions only when no offer in the compared group states a region. */
+export const REGION_NOT_CHECKED = 'No selected offer states a region, so region was not checked.';
+
 /** Most offers one comparison accepts (each runs a bounded plan query). */
 export const MAX_COMPARE_OFFERS = 8;
 
@@ -275,8 +278,10 @@ function assess(item: CompareOfferInput, intent: Intent, now: Instant, limits: P
     key: {
       quantity: { value: isDeterminate(q) ? q.value : 'not_applicable', refs: canonicalRefs(refsOf(q)) }, billing,
       region: offer.scope.region ?? 'not_stated',
-      // Same thing for the consumer: same merchant, stated plan, option and included add-ons (exact ids/labels; no inference).
-      entitlement: JSON.stringify([offer.scope.merchantKey, offer.scope.planId ?? null, o.id, o.label, [...compared.plan.addOnIds].sort(cmpStr)]),
+      // Same thing for the consumer (review B1, fail closed): an evidenced plan id is shared, or both come
+      // from the same captured page (same capture revision); then the same option and included add-ons.
+      // A missing plan id never matches another missing plan id (the host alone is not a product).
+      entitlement: JSON.stringify([offer.scope.merchantKey, offer.scope.planId !== undefined ? `plan:${offer.scope.planId}` : `page:${offer.revision}`, o.id, o.label, [...compared.plan.addOnIds].sort(cmpStr)]),
     },
     row: {
       worstTotal: { value: worst.total, refs: totalRefs },
@@ -400,6 +405,8 @@ export function compareOffers(input: CompareInput): ComparisonResult {
   notComparable.sort((a, b) => cmpStr(a.entryId, b.entryId));
   return {
     basis: { currency: input.intent.currency, purchaseAt: input.now, horizonEnd: input.intent.horizonEnd, quantity, billing, region },
-    order, ranked, notComparable, assumptions: [...COMPARE_ASSUMPTIONS],
+    order, ranked, notComparable,
+    // Region is enforced only when an offer states one; say so when none of the compared group did.
+    assumptions: [...COMPARE_ASSUMPTIONS, ...(region === 'not_stated' ? [REGION_NOT_CHECKED] : [])],
   };
 }

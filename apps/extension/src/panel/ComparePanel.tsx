@@ -186,6 +186,7 @@ export function ComparisonResultView({ c }: { c: Extract<SavedComparison, { ok: 
     <div className="sd-compare__result">
       <p className="sd-muted">
         Compared in {b.currency} only (nothing is converted), as if each started at <TimeText at={b.purchaseAt} />, for charges up to <TimeText at={b.horizonEnd} />.
+        {b.region === 'not_stated' ? ' No saved offer states a region, so region was not checked.' : b.region !== null ? ` Region: ${b.region}.` : ''}
         {b.billing !== null ? ` Only offers billed as “${b.billing}” are ranked.`
           : result.notComparable.some((x) => x.reasons.some((r) => r.code === 'billing_differs')) ? ' The selected offers bill differently, so none is ranked.' : null}
       </p>
