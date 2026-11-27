@@ -20,7 +20,8 @@ import { ACCOUNT_SCREEN_IDS, ensureStoreBuilt, startStoreServer, type StaticServ
 import { launch, teardown, openFixture, startFixtureServer, resolverArgs, SHOP, type Env } from '../fixtures/pages/_support/env.js';
 import { startSink, type Hit } from '../security/sink.js';
 
-const CLOCK = '2026-12-01T00:00Z';
+/** A demo-clock time in the past: dated confirmation wording is only accepted up to the capture time. */
+const CLOCK = '2026-11-02T00:00Z';
 const hashFor = (c: string): string => `#v=account&c=${c}&t=${encodeURIComponent(CLOCK)}`;
 const BANNER = 'Fictional demo store — no real payments, no real accounts.';
 const TITLE = 'Fictional demo store — Square Deal test checkout';
@@ -36,7 +37,7 @@ const EXPECT: Record<(typeof ACCOUNT_SCREEN_IDS)[number], { heading: string; kin
   c1: { heading: 'Your account', kind: 'An account page with a way to start cancelling', quote: 'Cancel plan', offer: null },
   c2: { heading: 'Before you go', kind: 'An offer to keep your plan', quote: 'Stay with us and get 50% off your next 3 months: $4.99 per month instead of $9.99.', offer: null },
   c3: { heading: 'Confirm cancellation', kind: 'A screen asking you to confirm that you want to cancel', quote: 'Confirm cancellation', offer: null },
-  c4: { heading: 'Request received', kind: 'A message that your cancellation request was received', quote: 'We’ve received your cancellation request on Tue 1 Dec 2026, 00:00 UTC.', offer: 'Add to my record: I requested cancellation' },
+  c4: { heading: 'Request received', kind: 'A message that your cancellation request was received', quote: 'We’ve received your cancellation request on Mon 2 Nov 2026, 00:00 UTC.', offer: 'Add to my record: I requested cancellation' },
   c5: { heading: 'Cancellation complete', kind: 'A message that your cancellation has taken effect', quote: 'Your subscription has been cancelled.', offer: 'Add to my record: I saw a cancellation confirmation' },
 };
 
@@ -78,14 +79,15 @@ test.describe('A. fictional cancellation flow on the built store (strict CSP, no
 
   test('request-received and effective wording are distinct screens, with dates from the demo clock', async ({ page }) => {
     await page.goto(`${srv.storeUrl}${hashFor('c4')}`);
-    await expect(page.locator('main')).toContainText('We’ve received your cancellation request on Tue 1 Dec 2026, 00:00 UTC.');
+    await expect(page.locator('main')).toContainText('We’ve received your cancellation request on Mon 2 Nov 2026, 00:00 UTC.');
     await expect(page.locator('main')).toContainText('Your subscription is not cancelled yet.');
     await expect(page.locator('main')).not.toContainText('has been cancelled');
     await page.getByRole('button', { name: '+ 1 day' }).click();
     await page.locator('#account-screen').selectOption('c5');
-    await expect(page.locator('main')).toContainText('Your subscription has been cancelled. Cancellation took effect on Wed 2 Dec 2026, 00:00 UTC.');
+    await expect(page.locator('main')).toContainText('Your subscription has been cancelled.');
+    await expect(page.locator('main')).toContainText('Cancellation took effect on Tue 3 Nov 2026, 00:00 UTC.');
     await expect(page.locator('main')).not.toContainText('received your cancellation request');
-    expect(new URL(page.url()).hash).toBe('#v=account&c=c5&t=2026-12-02T00%3A00Z');
+    expect(new URL(page.url()).hash).toBe('#v=account&c=c5&t=2026-11-03T00%3A00Z');
   });
 
   test('the user moves through the flow with the page’s own buttons; nothing is submitted', async ({ page }) => {
@@ -238,7 +240,7 @@ test.describe('B. Escape Hatch in the real TEST extension on the fixture shop or
       await page.waitForTimeout(300);
       expect(await guards(page), id).toEqual(ZERO);
       await expect(page.locator('h1')).toHaveText(want.heading);
-      expect(new URL(page.url()).hash).toBe(`#v=account&c=${id}&t=2026-12-01T00%3A00Z`);
+      expect(new URL(page.url()).hash).toBe(`#v=account&c=${id}&t=2026-11-02T00%3A00Z`);
     }
     // c5 was read but its offer not clicked: still no confirmation event.
     await expect(panel.getByText('You reported seeing a cancellation confirmation.')).toHaveCount(0);
@@ -255,6 +257,22 @@ test.describe('B. Escape Hatch in the real TEST extension on the fixture shop or
     expect(leaks.map((h) => `${hostOf(h)} ${h.first}`)).toEqual([]);
     const extra = e.fixtures.requests.slice(reqBefore).filter((r) => !/^shop\.sd-fixture\.test\/(store\/|assets\/[A-Za-z0-9_.-]+|panel-honest-trial\.html|fixture\.css|favicon\.ico)$/.test(r));
     expect(extra, 'the merchant origin saw only the page loads themselves').toEqual([]);
+    await panel.close();
+  });
+
+  test('the page changes after it was read → the result and its offer are cleared (revision binding)', async () => {
+    const { panel, errors } = await openPanel();
+    const page = await readStoreScreen(panel, hashFor('c4'));
+    const d = hatch(panel);
+    await expect(d.getByText(EXPECT.c4.kind, { exact: true })).toBeVisible();
+    // The USER (this test) switches the fictional page to another screen; the content script reports the new revision.
+    await page.locator('#account-screen').selectOption('c3');
+    await expect(d.getByText('The page changed after it was read, so this result was cleared. Read the screen again.')).toBeVisible({ timeout: 10_000 });
+    await expect(d.getByRole('heading', { name: 'What this screen appears to be' })).toHaveCount(0);
+    expect((await d.getByRole('button').allInnerTexts()).map((t) => t.trim())).toEqual(['Read this screen']);
+    await d.getByRole('button', { name: 'Read this screen' }).click();
+    await expect(d.getByText(EXPECT.c3.kind, { exact: true })).toBeVisible({ timeout: 15_000 });
+    expect(errors).toEqual([]);
     await panel.close();
   });
 

@@ -9,13 +9,14 @@ import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { CaptureResultSchema, type CaptureResult, type Snippet } from '@sd/domain';
 import { EphemeralRecordStore } from '@sd/records';
-import { ASK_TEXT, EscapeHatch, offerFor } from '../src/panel/EscapeHatch.js';
+import { ASK_TEXT, CHANGED_TEXT, EscapeHatch, offerFor, type EscapeHatchReader } from '../src/panel/EscapeHatch.js';
 import { receiptFor, RID } from '../../../packages/records/test/fixtures.js';
 
 const NOW = '2026-12-01T00:00:00Z';
 type Sn = { id: string; role?: Snippet['role']; text: string; vis?: 'visible' | 'suspicious' };
-const page = (snips: Sn[]): CaptureResult => CaptureResultSchema.parse({
-  type: 'sd.captureResult', requestId: 'req_test0001', sanitizedUrl: 'https://account.example.test/manage', revision: `sha256:${'ef'.repeat(32)}`,
+/** Same site as the fixture receipt (merchantKey 'fictional-streams'). */
+const page = (snips: Sn[], site = 'fictional-streams'): CaptureResult => CaptureResultSchema.parse({
+  type: 'sd.captureResult', requestId: 'req_test0001', sanitizedUrl: `https://${site}/manage`, revision: `sha256:${'ef'.repeat(32)}`,
   capturedAt: NOW, language: 'en', title: 'Fictional account', controls: [],
   snippets: snips.map((s, i) => ({ evidenceId: `ev_${s.id}`, role: s.role ?? 'other', text: s.text, visibility: s.vis ?? 'visible', order: i })),
   coverage: { crossOriginFrames: 0, truncated: false, excludedSensitiveFields: 0 },
@@ -40,16 +41,23 @@ let root: Root | null = null;
 let host: HTMLElement | null = null;
 afterEach(() => { act(() => root?.unmount()); host?.remove(); root = null; host = null; });
 
+function fakeReader(capture: CaptureResult) {
+  const listeners = new Set<(r: string) => void>();
+  const read = vi.fn(async () => capture);
+  const reader: EscapeHatchReader = { read, onRevisionChanged: (cb) => { listeners.add(cb); return () => { listeners.delete(cb); }; } };
+  return { reader, read, notify: (rev: string) => { for (const l of listeners) l(rev); }, listeners };
+}
 async function setup(capture: CaptureResult, opts: { receipt?: boolean } = {}) {
   const records = new EphemeralRecordStore('real');
   if (opts.receipt !== false) await records.saveReceipt(receiptFor('intro'));
-  const read = vi.fn(async () => capture);
+  const f = fakeReader(capture);
   host = document.createElement('main');
   document.body.append(host);
   const r = createRoot(host);
   root = r;
-  act(() => r.render(<StrictMode><EscapeHatch read={read} records={records} receiptId={opts.receipt === false ? null : RID} clock={() => NOW} /></StrictMode>));
-  return { el: host, records, read };
+  act(() => r.render(<StrictMode><EscapeHatch reader={f.reader} records={records} receiptId={opts.receipt === false ? null : RID} clock={() => NOW} /></StrictMode>));
+  await flush();
+  return { el: host, records, read: f.read, notify: f.notify, listeners: f.listeners };
 }
 const text = (el: Element) => el.textContent ?? '';
 const buttonNames = (el: Element) => [...el.querySelectorAll('button')].map((b) => b.textContent?.trim() ?? '');
@@ -185,9 +193,41 @@ describe('F36 EscapeHatch: unknown asks the user', () => {
     const records = new EphemeralRecordStore('real');
     host = document.createElement('main'); document.body.append(host);
     const r = createRoot(host); root = r;
-    act(() => r.render(<EscapeHatch read={async () => { throw new Error('chrome-extension://secret/path failed'); }} records={records} receiptId={null} clock={() => NOW} />));
+    const reader: EscapeHatchReader = { read: async () => { throw new Error('chrome-extension://secret/path failed'); }, onRevisionChanged: () => () => undefined };
+    act(() => r.render(<EscapeHatch reader={reader} records={records} receiptId={null} clock={() => NOW} />));
     await click(button(host, 'Read this screen'));
     await vi.waitFor(async () => { await flush(); expect(text(host!)).toContain('Couldn’t read the screen: the page could not be read.'); });
     expect(text(host)).not.toContain('chrome-extension');
+  });
+});
+
+describe('F36 EscapeHatch: result bound to the page revision and the record’s site', () => {
+  it('a revision change of the read page clears the result and the offer; the same revision does not', async () => {
+    const { el, records, notify } = await setup(RECEIVED);
+    await readScreen(el);
+    act(() => notify(RECEIVED.revision));
+    expect(buttonNames(el)).toContain('Add to my record: I requested cancellation');
+    act(() => notify(`sha256:${'01'.repeat(32)}`));
+    await flush();
+    expect(text(el)).toContain(CHANGED_TEXT);
+    expect(text(el)).not.toContain('What this screen appears to be');
+    expect(buttonNames(el)).toEqual(['Read this screen']);
+    expect(await events(records)).toEqual([]);
+  });
+
+  it('a screen on a different site from the saved record → no add button, explained', async () => {
+    const { el, records } = await setup(page(RECEIVED.snippets.map((s) => ({ id: s.evidenceId.slice(3), role: s.role, text: s.text })), 'other-shop.example'));
+    await readScreen(el);
+    await flush();
+    expect(text(el)).toContain('This screen is on a different site (other-shop.example) from your saved record (fictional-streams)');
+    expect(buttonNames(el)).toEqual(['Read this screen']);
+    expect(await events(records)).toEqual([]);
+  });
+
+  it('the reader subscription is released on unmount', async () => {
+    const { listeners } = await setup(RECEIVED);
+    expect(listeners.size).toBeGreaterThan(0);
+    act(() => root?.unmount()); root = null;
+    expect(listeners.size).toBe(0);
   });
 });
