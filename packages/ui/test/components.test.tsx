@@ -6,7 +6,7 @@ import { useState, type ReactNode } from 'react';
 import { IntentSchema, calendarDays, type Evidence, type Fact, type Instant, type Intent } from '@sd/domain';
 import { evaluate, trueTotal } from '@sd/engine';
 import {
-  BeforeYouPay, Clarification, CrashTestCard, DecisionFlow, EvidenceQuote, ExitPlan, FormatContext, FutureLab, IntentForm,
+  BeforeYouPay, Clarification, CrashTestCard, DecisionFlow, EvidenceQuote, ExitPlan, FormatContext, FutureLab, IntentForm, parseExactUtc,
   PlainLanguageView, PrivacyMeter, ProvenanceStrip, QuoteList, TrueTotal,
 } from '../src/index.js';
 import {
@@ -168,6 +168,43 @@ describe('FutureLab (F02)', () => {
     rerender(<FutureLab purchaseAt={B_NOW} horizonEnd="2027-12-01T00:00:00Z" value={null} onChange={onChange} />);
     expect((screen.getByRole('button', { name: '1 h later' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText('No cancellation request.')).toBeTruthy();
+  });
+
+  it('the exact-time box stays in sync with the hour/day buttons, slider and hours field (judge walkthrough)', () => {
+    function Host(): ReactNode {
+      const [at, setAt] = useState<Instant | null>('2026-12-02T12:00:00Z');
+      return <FutureLab purchaseAt={B_NOW} horizonEnd="2027-12-01T00:00:00Z" value={at} onChange={setAt} />;
+    }
+    render(<Host />);
+    const exact = screen.getByLabelText('Exact time (UTC)') as HTMLInputElement;
+    expect(exact.value).toBe('2026-12-02T12:00:00Z');
+    fireEvent.click(screen.getByRole('button', { name: '1 h later' }));
+    expect(exact.value).toBe('2026-12-02T13:00:00Z');
+    fireEvent.click(screen.getByRole('button', { name: '1 day earlier' }));
+    expect(exact.value).toBe('2026-12-01T13:00:00Z');
+    fireEvent.change(screen.getByLabelText('Hours after purchase'), { target: { value: '48' } });
+    expect(exact.value).toBe('2026-11-28T00:00:00Z');
+    // Typing is kept until applied; applying the typed value keeps box and result line equal.
+    fireEvent.change(exact, { target: { value: '2 Dec 2026, 13:00:01 UTC' } });
+    expect(exact.value).toBe('2 Dec 2026, 13:00:01 UTC');
+    fireEvent.click(screen.getByRole('button', { name: 'Set time' }));
+    expect(exact.value).toBe('2026-12-02T13:00:01Z');
+    expect(document.querySelector('.sd-text-equivalent time')?.getAttribute('datetime')).toBe('2026-12-02T13:00:01Z');
+    fireEvent.click(screen.getByLabelText('Don’t cancel'));
+    expect(exact.value).toBe('');
+  });
+
+  it('parseExactUtc: ISO (with or without Z) and the "2 Dec 2026, 12:00 UTC" form shown in the result line; no other zone', () => {
+    expect(parseExactUtc('2026-12-02T12:00:00Z')).toBe('2026-12-02T12:00:00Z');
+    expect(parseExactUtc('2026-12-02T12:00')).toBe('2026-12-02T12:00:00Z');
+    expect(parseExactUtc(' 2026-12-02 12:00:05 UTC ')).toBe('2026-12-02T12:00:05Z');
+    expect(parseExactUtc('2 Dec 2026, 12:00 UTC')).toBe('2026-12-02T12:00:00Z');
+    expect(parseExactUtc('2 dec 2026, 13:00:01 UTC')).toBe('2026-12-02T13:00:01Z');
+    expect(parseExactUtc('30 Feb 2026, 12:00 UTC')).toBeNull();
+    expect(parseExactUtc('2026-02-30T00:00:00Z')).toBeNull();
+    expect(parseExactUtc('2 Dec 2026, 12:00')).toBe('2026-12-02T12:00:00Z'); // the field is labelled UTC: never read as local time
+    expect(parseExactUtc('2026-12-02T12:00:00+05:30')).toBeNull();
+    expect(parseExactUtc('tomorrow')).toBeNull();
   });
 });
 

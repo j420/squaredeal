@@ -11,7 +11,7 @@
 import type { FirebaseApp } from 'firebase/app';
 import { PublicCloudModel } from '@sd/ai-cloud';
 import { CLOUD_MODEL_ID } from './deps.js';
-import { initPublicAppWithAppCheck, parseStudioEnv, type StudioEnv } from '../../shared/firebase-public.js';
+import { CLOUD_NOT_SET_UP, initPublicAppWithAppCheck, logNotConfigured, parseStudioEnv, type StudioEnv } from '../../shared/firebase-public.js';
 
 // Env parsing and the App Check init are shared with the D1 hybrid fixture route (apps/web/shared).
 export { parseStudioEnv, type ParsedConfig, type StudioEnv } from '../../shared/firebase-public.js';
@@ -26,7 +26,8 @@ let cached: { app: FirebaseApp; status: CloudStatus } | null = null;
 export function initCloud(env: StudioEnv): CloudStatus {
   if (cached) return cached.status;
   const cfg = parseStudioEnv(env);
-  if (!cfg.ok) return { state: 'not_configured', reason: cfg.reason };
+  // The page says only that cloud AI is not set up; the variable names go to the developer console.
+  if (!cfg.ok) { logNotConfigured('studio', cfg.reason); return { state: 'not_configured', reason: CLOUD_NOT_SET_UP }; }
   try {
     const app = initPublicAppWithAppCheck(cfg, 'policy-studio');
     const model = new PublicCloudModel({ app, model: CLOUD_MODEL_ID });

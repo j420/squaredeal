@@ -79,9 +79,17 @@ describe('F14 ConsentReplay component', () => {
     expect(result()).toContain(REPLAY_COPY.recordedNote);
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onConfirm.mock.calls[0]?.[0]).toMatchObject({ same: false, chosen: { optionId: 'onetime', addOnIds: ['cards'] } });
-    // The recorded choice stays visible and the inputs are locked until "Choose again".
+    // The recorded choice stays visible and the inputs are read-only (not disabled, so not faded)
+    // until "Choose again": a click on another option or add-on changes nothing.
     expect((option('onetime') as HTMLInputElement).checked).toBe(true);
-    expect(option('onetime').matches(':disabled')).toBe(true);
+    expect(option('onetime').matches(':disabled')).toBe(false);
+    expect(option('onetime').getAttribute('aria-describedby')).toContain(screen.getByText(REPLAY_COPY.locked).id);
+    fireEvent.click(option('intro'));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Recipe cards' }));
+    expect((option('onetime') as HTMLInputElement).checked).toBe(true);
+    expect((option('intro') as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole('checkbox', { name: 'Recipe cards' }) as HTMLInputElement).checked).toBe(true);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: REPLAY_COPY.again }));
     expect((option('onetime') as HTMLInputElement).checked).toBe(false);
   });
@@ -153,13 +161,47 @@ describe('F14 ConsentReplay component', () => {
     expect(region.querySelectorAll('button').length).toBeGreaterThanOrEqual(2);
   });
 
-  it('quote-first: each option shows the page’s own words before its control', () => {
+  it('control first: each option’s radio and label come before that option’s own quotes (judge walkthrough)', () => {
     const { region } = mount(withAddOns());
     const choice = option('intro').closest('.sd-replay__choice') as HTMLElement;
     const quote = choice.querySelector('blockquote');
     expect(quote).not.toBeNull();
-    expect(quote!.compareDocumentPosition(option('intro')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(option('intro').compareDocumentPosition(quote!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(region.textContent).toContain('“$9.99 first box”');
+  });
+
+  it('quotes are collapsed to one per choice with "Show N more quotes"; nothing is dropped', () => {
+    const offer = withAddOns();
+    const v = consentReplayView(offer, registryFor(offer));
+    const { region } = mount(offer);
+    const choices = [...region.querySelectorAll('.sd-replay__choice')];
+    const all = [...v.options, ...v.addOns];
+    expect(choices).toHaveLength(all.length);
+    all.forEach((c, i) => {
+      const el = choices[i] as HTMLElement;
+      expect(el.querySelectorAll('blockquote')).toHaveLength(Math.min(1, c.quotes.length));
+      const more = within(el).queryByRole('button', { name: /^Show \d+ more quotes?$/ });
+      if (c.quotes.length > 1) {
+        expect(more?.textContent).toBe(`Show ${c.quotes.length - 1} more ${c.quotes.length === 2 ? 'quote' : 'quotes'}`);
+        expect(more?.getAttribute('aria-expanded')).toBe('false');
+        fireEvent.click(more!);
+        expect(el.querySelectorAll('blockquote')).toHaveLength(c.quotes.length);
+        expect(within(el).getByRole('button', { name: 'Show fewer quotes' }).getAttribute('aria-expanded')).toBe('true');
+      } else expect(more).toBeNull();
+    });
+  });
+
+  it('after confirming, "Show on page" stays enabled (no disabled fieldset around it)', () => {
+    const onShowOnPage = vi.fn();
+    const { region } = mount(withAddOns(), { onShowOnPage });
+    const before = within(region).queryAllByRole('button', { name: 'Show on page' });
+    fireEvent.click(option('onetime'));
+    confirm();
+    const after = within(region).getAllByRole('button', { name: 'Show on page' });
+    expect(after.length).toBe(before.length);
+    expect(region.querySelector('fieldset:disabled')).toBeNull();
+    for (const b of after) expect((b as HTMLButtonElement).disabled).toBe(false);
+    if (after[0]) { fireEvent.click(after[0]); expect(onShowOnPage).toHaveBeenCalledTimes(1); }
   });
 
   it('no score, judgement or banned wording in any phase', () => {

@@ -282,7 +282,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
       </div>
       <LocalAiCard local={local} />
       <details className="sd-details sd-panel__pack-import" open={imported !== null}>
-        <summary>Policy pack: use a pack file (optional)</summary>
+        <summary>Use a policy pack file (optional)</summary>
         <PackImport api={controller} applied={importApplied} onChange={() => setPackTick((n) => n + 1)} />
       </details>
       {target.mode === 'full_tab' ? <TabPicker target={target} onPick={() => setPickTick((n) => n + 1)} /> : null}

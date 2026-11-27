@@ -101,7 +101,8 @@ function DemoPackCard({ demo, importedId }: { demo: DemoPackStatus; importedId: 
           <dl className="pv-pack__id">
             <dt>Digest</dt><dd><code title={p.digest}>{short(p.digest)}</code></dd>
             <dt>Written by</dt><dd>the project&rsquo;s developers (synthetic test pack), not by an AI model at run time</dd>
-            <dt>For merchant</dt><dd><code>{p.pack.scope.merchantKey}</code> (this fictional store)</dd>
+            <dt>Written for</dt><dd>the fictional demo store (merchant key <code>{p.pack.scope.merchantKey}</code>, the key this preview gives its built-in store wherever the page is hosted)</dd>
+            <dt>Its quotes</dt><dd>from the pack&rsquo;s own synthetic source text, &ldquo;{p.pack.sourceDocs.map((d) => d.title).join('”, “')}&rdquo;, which names a fictional merchant of its own. They are not text from the store on this page.</dd>
             <dt>Built</dt><dd>{p.pack.scope.observedAt.slice(0, 10)}</dd>
             <dt>Valid until</dt><dd>{p.pack.scope.validTo?.slice(0, 10) ?? 'not stated'}</dd>
             <dt>Cache</dt><dd data-testid="preview-pack-cache">none: the pack is part of this page; nothing was downloaded or cached. Checked when the page loaded (demo clock {demo.checkedAt.replace('T', ' ').replace('Z', ' UTC')}).</dd>
@@ -206,7 +207,8 @@ export function PreviewPanel({ controller, clock, demoPack = { pack: null, check
       ) : null}
       <DemoPackCard demo={demoPack} importedId={imported ? `${imported.packId} v${imported.version}` : null} />
       <details className="sd-details pv-pack-import" open={imported !== null}>
-        <summary>Use your own pack file (for example one exported from the Policy Studio)</summary>
+        <summary>Use a policy pack file (optional)</summary>
+        <p className="sd-muted">For example a pack exported from the Policy Studio.</p>
         <PackImport api={controller} applied={importApplied} onChange={() => setPackTick((n) => n + 1)} />
       </details>
       <p className="sd-muted pv-foot">Results model the page under stated assumptions. They are not legal advice and not a merchant guarantee.</p>

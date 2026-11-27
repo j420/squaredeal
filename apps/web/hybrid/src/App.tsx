@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { DecisionState } from '@sd/domain';
-import { STATE_COPY } from '@sd/ui';
+import { RECURRENCE_POLICY_COPY, STATE_COPY, fmtInstantUTC, fmtMoney } from '@sd/ui';
 import type { DeviceAvailability, HybridMode, HybridPromptSpec } from '@sd/ai-cloud';
 import { HYBRID_FIXTURES, type HybridFixture } from './fixtures.js';
 import { HYBRID_PROMPT, baselineOutcome, fixturePayload, runHybrid, verifyFixture, type Agreement, type EngineView, type FixtureCheck, type HybridGenerator, type HybridRun } from './route.js';
@@ -21,9 +21,11 @@ export type HybridUiStatus =
   | { state: 'ready'; model: HybridPort; modelId: string; appCheck: 'recaptcha-enterprise' | 'debug-token' };
 
 const MODE_LABEL: Record<HybridMode, string> = {
-  prefer_on_device: 'PREFER_ON_DEVICE (on-device first, cloud fallback)',
-  only_in_cloud: 'ONLY_IN_CLOUD (comparison run)',
+  prefer_on_device: 'On device first, cloud fallback (PREFER_ON_DEVICE)',
+  only_in_cloud: 'Cloud only, for comparison (ONLY_IN_CLOUD)',
 };
+/** Human words for the SDK's `inferenceSource`; the SDK term is shown only in small print beside them. */
+const SOURCE_LABEL: Record<'on_device' | 'in_cloud', string> = { on_device: 'On this device', in_cloud: 'In the cloud' };
 const DEVICE_COPY: Record<DeviceAvailability, string> = {
   api_missing: 'this browser has no built-in Prompt API, so PREFER_ON_DEVICE will use the cloud',
   available: 'This browser reports the on-device model is available',
@@ -66,8 +68,8 @@ function StateLine({ view }: { view: EngineView | null }): ReactNode {
 
 function SourceBadge({ source }: { source: 'on_device' | 'in_cloud' }): ReactNode {
   return source === 'on_device'
-    ? <span className="badge badge-device">on_device · built-in browser model; the SDK does not report which model</span>
-    : <span className="badge badge-cloud">in_cloud · Gemini via Firebase AI Logic</span>;
+    ? <span className="badge badge-device">{SOURCE_LABEL.on_device} <small className="sdk-term">(on_device)</small> · built-in browser model; the SDK does not report which model</span>
+    : <span className="badge badge-cloud">{SOURCE_LABEL.in_cloud} <small className="sdk-term">(in_cloud)</small> · Gemini via Firebase AI Logic</span>;
 }
 
 function RunCard({ run, fixture }: { run: HybridRun; fixture: HybridFixture | undefined }): ReactNode {
@@ -84,14 +86,14 @@ function RunCard({ run, fixture }: { run: HybridRun; fixture: HybridFixture | un
     <li className={`card ${run.source ? 'ok' : 'rejected'}`}>
       <p>
         {run.source ? <SourceBadge source={run.source} /> : <span className="badge badge-none">no model result</span>}{' '}
-        <span className="meta">{title} · {MODE_LABEL[run.mode]} · received {run.receivedAt}</span>
+        <span className="meta">{title} · {MODE_LABEL[run.mode]} · received <time dateTime={run.receivedAt}>{fmtInstantUTC(run.receivedAt)}</time></span>
       </p>
       {!run.outcome.ok ? (
         <p className="fail">✗ No model result: {FAILURE_COPY[run.outcome.reason] ?? run.outcome.reason} (<code>{run.outcome.detail}</code>). Nothing is substituted; the rules-only result above still stands.</p>
       ) : run.source ? (
         <>
           <p className="meta">
-            Source reported by the SDK response: <code>{run.source}</code>
+            Source reported by the SDK response: {SOURCE_LABEL[run.source]} <small className="sdk-term">({run.source})</small>
             {run.source === 'in_cloud' ? <> · cloud model <code>{run.modelId}</code> (pinned; to be verified)</> : <> · the SDK does not report the on-device model version</>}
             {' '}· {run.outcome.durationMs} ms · prompt <code>{run.outcome.promptId}@{run.outcome.promptVersion}</code> · sent payload sha256 <code>{short(run.payloadSha256)}</code>
           </p>
@@ -185,10 +187,10 @@ export function App({ status, clock }: { status: HybridUiStatus; clock: () => nu
           {status.state === 'ready'
             ? <>● Configured · Firebase AI Logic · cloud model <code>{status.modelId}</code> (pinned; to be verified) · App Check: {status.appCheck === 'debug-token' ? 'debug token (dev only)' : 'reCAPTCHA Enterprise'}</>
             : status.state === 'not_configured'
-              ? <>○ Not configured ({status.reason}). No model call can be made and no AI output is shown. The fixtures, rules and engine below are local code.</>
+              ? <>○ Not configured: {status.reason}. No model call can be made and no AI output is shown. The fixtures, rules and engine below are local code.</>
               : <>✗ Firebase initialisation failed ({status.reason}). No model call is made and no AI output is shown.</>}
         </p>
-        <p className="note">Where a response came from (<code>on_device</code> or <code>in_cloud</code>) is read from the SDK response and shown for transparency. It is not a privacy safeguard: these inputs may go to the cloud because they are synthetic. Private checkout text is handled only by the extension, on device.</p>
+        <p className="note">Where a response came from (on this device, or in the cloud) is read from the SDK response and shown for transparency. It is not a privacy safeguard: these inputs may go to the cloud because they are synthetic. Private checkout text is handled only by the extension, on device.</p>
       </header>
 
       <main>
@@ -214,7 +216,7 @@ export function App({ status, clock }: { status: HybridUiStatus; clock: () => nu
             </details>
           ) : null}
           {fixture ? (
-            <p className="meta">Synthetic intent for the engine (never sent to a model): recurrence policy <code>{fixture.intent.recurrencePolicy}</code>{fixture.intent.maxTotal ? `, budget ${fixture.intent.maxTotal.minor} minor units ${fixture.intent.maxTotal.currency}` : ''}; cancellation request modelled at {fixture.cancelRequestAt ?? 'none'}; demo clock {fixture.now} (UTC, fixed).</p>
+            <p className="meta">Synthetic intent for the engine (never sent to a model): renewals: {RECURRENCE_POLICY_COPY[fixture.intent.recurrencePolicy].title.toLowerCase()}{fixture.intent.maxTotal ? `; most you want to pay in total: ${fmtMoney(fixture.intent.maxTotal)}` : ''}; cancellation request modelled at {fixture.cancelRequestAt ? fmtInstantUTC(fixture.cancelRequestAt) : 'none'}; demo clock {fmtInstantUTC(fixture.now)} (fixed).</p>
           ) : null}
         </section>
 
@@ -230,12 +232,12 @@ export function App({ status, clock }: { status: HybridUiStatus; clock: () => nu
           <button type="button" disabled={!ready || busy !== null || !check?.ok} onClick={() => void run('prefer_on_device')}>{busy === 'prefer_on_device' ? 'Running…' : 'Run: prefer on device (PREFER_ON_DEVICE)'}</button>{' '}
           <button type="button" disabled={!ready || busy !== null || !check?.ok} onClick={() => void run('only_in_cloud')}>{busy === 'only_in_cloud' ? 'Running…' : 'Run in the cloud for comparison (ONLY_IN_CLOUD)'}</button>{' '}
           {ready && device === 'downloadable' ? <button type="button" disabled={busy !== null} onClick={() => void prepare()}>{busy === 'prepare' ? 'Preparing…' : 'Download the on-device model'}</button> : null}
-          {!ready ? <p className="muted">Disabled: no owner Firebase configuration, so no model call is made.</p> : null}
+          {!ready ? <p className="muted">Disabled: cloud AI isn’t set up for this copy of the site, so no model call is made.</p> : null}
         </section>
 
         <section aria-labelledby="h-runs">
           <h2 id="h-runs">4. Runs</h2>
-          <p className="meta">Sources seen on this page: <code>on_device</code> × {count('on_device')}, <code>in_cloud</code> × {count('in_cloud')}.</p>
+          <p className="meta">Where responses on this page came from: on this device × {count('on_device')}, in the cloud × {count('in_cloud')}.</p>
           {runs.length === 0 ? <p className="muted">No runs yet. Only real Firebase AI Logic responses appear here.</p> : (
             <ul className="cards">{runs.map((r, i) => <RunCard key={runs.length - i} run={r} fixture={HYBRID_FIXTURES.find((f) => f.id === r.fixtureId)} />)}</ul>
           )}

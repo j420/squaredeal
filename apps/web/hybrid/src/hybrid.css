@@ -37,3 +37,4 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px 
 fieldset { border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
 .radio { display: block; margin: .25rem 0; }
 footer { margin-top: 1.5rem; font-size: .8rem; }
+.sdk-term { font-weight: 400; font-size: .85em; }

@@ -8,7 +8,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { CaptureResultSchema, type CaptureResult, type Offer, type SnippetMetrics } from '@sd/domain';
 import { compileOffer, rulesClaims } from '@sd/extract';
-import { CONTRAST_LABEL, PROMINENCE_SUMMARY, Prominence, sizeWords } from '../src/panel/Prominence.js';
+import { CONTRAST_LABEL, PROMINENCE_SUMMARY, Prominence, sizeSentence, sizeWords } from '../src/panel/Prominence.js';
 
 const NOW = '2026-11-26T00:00:00Z';
 /** Copy bans (same lists as packages/ui/test/cases.ts / studio compare.test.tsx) plus F41 judgement words. */
@@ -65,7 +65,11 @@ describe('Prominence card', () => {
     ));
     open(el);
     const t = el.textContent ?? '';
-    expect(el.querySelector('[data-testid="prominence-size"]')?.textContent).toBe('CSS font size (what the page’s styles set): the renewal terms 11 px, the headline price 32 px (about one-third the size).');
+    expect(el.querySelector('[data-testid="prominence-size"]')?.textContent).toBe('Text size the page’s styles set: the renewal terms are about one-third the size of the headline price. Technical detail: CSS font size 11 px for the renewal terms, 32 px for the headline price.');
+    // Plain lead first; the CSS/px/WCAG terms only in the short technical notes.
+    expect(el.querySelector('[data-testid="prominence-size"]')?.textContent?.startsWith('Text size the page’s styles set: ')).toBe(true);
+    expect(t).toContain('a widely used accessibility guideline asks for at least 4.5:1 for normal-size text (WCAG 2, level AA).');
+    expect(t).toContain('Technical note: sizes are CSS font sizes and distances are CSS pixels (px)');
     expect(t).toContain(`${CONTRAST_LABEL}: renewal terms 2.84:1, headline price 21:1.`); // #999 on white = 2.846…, truncated
     // Every contrast figure carries the declared-style label; no "checked against what is drawn" claim anywhere.
     expect(t.split(/\d:1/).length - 1).toBe(2 + 1); // two figures + the WCAG reference
@@ -82,7 +86,7 @@ describe('Prominence card', () => {
     const el = await render(cap(undefined, { fontPx: 32 }));
     open(el);
     const t = el.textContent ?? '';
-    expect(t).toContain('CSS font size: not measured for the renewal terms (mixed sizes, scaled or zoomed text, adjusted web fonts, or a size that could not be read).');
+    expect(t).toContain('Text size the page’s styles set: not measured for the renewal terms (mixed sizes, scaled or zoomed text, adjusted web fonts, or a size that could not be read).');
     expect(t).toContain('renewal terms not measured, headline price not measured');
     expect(t).toContain('Renewal terms: not measured. Headline price: not measured.');
     expect(t).not.toContain('0 px');
@@ -103,6 +107,8 @@ describe('Prominence card', () => {
     expect(sizeWords(0.41)).toBe('about 41% of the size');
     expect(sizeWords(1)).toBe('about the same size');
     expect(sizeWords(2)).toBe('about 2.0 times the size');
+    expect(sizeSentence(1)).toBe('the renewal terms are about the same size as the headline price');
+    expect(sizeSentence(0.34)).toBe('the renewal terms are about one-third the size of the headline price');
   });
 
   it('same piece of text: says they were not compared separately', async () => {

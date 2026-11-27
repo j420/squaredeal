@@ -372,7 +372,7 @@ test.describe('F02 FutureLab keyboard (WP4)', () => {
     await expect(pillOf(crash(page))).toHaveText('Conflicts');
     await expect(lab(page)).toBeVisible();
 
-    // Keyboard only from here: focus sits on the confirmed-status line; Tab forward to the exact-time field.
+    // Keyboard only from here: focus sits on the step-2 "Crash test" heading; Tab forward to the exact-time field.
     await tabTo(page, 'Exact time (UTC)', 'Tab');
     const exact = lab(page).getByLabel('Exact time (UTC)');
     await expect(exact).toBeFocused();
@@ -440,6 +440,38 @@ test.describe('F02 FutureLab keyboard (WP4)', () => {
     expect(preAxe).toEqual([]);
     expect(w.errors).toEqual([]);
   });
+});
+
+// ── Judge walkthrough (UX polish): focus after "Confirm requirements" ────────────────────────────
+// The form (and its focused Confirm button) is replaced by a summary; focus must land on the step-2
+// "Crash test" heading, never on <body>, and Tab must continue inside the result.
+test('keyboard: Enter on "Confirm requirements" moves focus to the Crash test heading (not <body>); Tab continues in step 2', async ({ page }) => {
+  const w = await watch(page);
+  await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
+  await check(page);
+  const p = panel(page);
+  await p.getByLabel('Most you want to pay in total (US dollars, optional)').fill('0.00');
+  await p.getByLabel('Check charges up to (UTC)').fill('2027-12-01T00:00');
+  await p.getByRole('button', { name: 'Review requirements' }).focus();
+  await page.keyboard.press('Enter');
+  const confirmBtn = p.getByRole('button', { name: 'Confirm requirements' });
+  await confirmBtn.focus();
+  await page.keyboard.press('Enter');
+  await expect(confirmBtn).toHaveCount(0);
+  const heading = p.getByRole('heading', { level: 2, name: 'Crash test' });
+  await expect(heading).toBeFocused();
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+  await expect(heading).toHaveAttribute('tabindex', '-1');
+  await expect(pillOf(crash(page))).toHaveText('Conflicts');
+  await page.keyboard.press('Tab');
+  const inStep2 = await page.evaluate(() => {
+    const a = document.activeElement;
+    const step = [...document.querySelectorAll('#sd-preview-panel .sd-step')][1];
+    return !!a && a !== document.body && !!step && step.contains(a);
+  });
+  expect(inStep2).toBe(true);
+  expect(w.external).toEqual([]);
+  expect(w.errors).toEqual([]);
 });
 
 // ── F03 Promise Tests (WP2; appended) ───────────────────────────────────────────────────────
@@ -725,7 +757,7 @@ test.describe('WP1 demo pack in the web preview (F21/F23/F01)', () => {
     await expect(first.locator('.sd-pack-test__changed')).toHaveText('Changed condition: cancel 2 days before the trial ends; reading: access ends when you ask to cancel.');
     await expect(first).toContainText('Conflicts with your budget, your renewal preference, the date you need access until (conditional: only under some readings).');
     await expect(first.locator('.sd-pack-test__quote')).toHaveText(['Members keep access until the end of the current trial or billing period.', 'Brightline offers a 7-day free trial for new members.']);
-    await expect(first).toContainText('From the pack’s public terms (not from this page):');
+    await expect(first).toContainText('From the pack’s own source text, not from this page (its wording may name a different merchant):');
     await expect(first.locator('.sd-pack-test__assumption')).toHaveText('The pack’s assumption (not checked against this page): Request two days before the trial ends, reading the access clause as ending access when the request is made.');
     const ranks = await sec.locator('li.sd-pack-test').evaluateAll((ls) => ls.map((l) => Number(l.getAttribute('data-rank'))));
     expect([...ranks].sort((x, y) => x - y)).toEqual(ranks);
@@ -777,7 +809,7 @@ test.describe('WP1 pack file import in the web preview (F21/F23)', () => {
   const FIXTURE = 'apps/extension/src/panel/packs/pk_sd-fixture-shop-brightline.json';
   const status = (page: Page) => panel(page).getByTestId('pack-import-status');
   async function pick(page: Page, name: string, buffer: Buffer): Promise<void> {
-    await panel(page).locator('summary', { hasText: 'Use your own pack file' }).click();
+    await panel(page).locator('summary', { hasText: 'Use a policy pack file (optional)' }).click();
     await panel(page).getByLabel('Pack file (JSON, up to 256 KB)').setInputFiles({ name, mimeType: 'application/json', buffer });
   }
 

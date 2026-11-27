@@ -42,7 +42,8 @@ describe('D1 hybrid route page', () => {
   it('not configured: honest status, run buttons disabled, deterministic result still shown, zero calls and fetches', async () => {
     await act(async () => root.render(<App status={{ state: 'not_configured', reason: 'missing VITE_FIREBASE_CONFIG and VITE_APPCHECK_SITE_KEY' }} clock={() => 0} />));
     await until(() => /Matches the build-time allowlist/.test(host.textContent ?? '') && /Conflicts|Matches —|Depends/.test(host.querySelector('[aria-labelledby="h-rules"]')?.textContent ?? ''));
-    expect(host.textContent).toContain('Not configured (missing VITE_FIREBASE_CONFIG and VITE_APPCHECK_SITE_KEY)');
+    // The test passes its own reason; the page shows it after "Not configured:" (initHybrid passes human text).
+    expect(host.textContent).toContain('Not configured: missing VITE_FIREBASE_CONFIG and VITE_APPCHECK_SITE_KEY.');
     expect(button(/PREFER_ON_DEVICE/).disabled).toBe(true);
     expect(button(/ONLY_IN_CLOUD/).disabled).toBe(true);
     expect(host.querySelectorAll('.badge-cloud, .badge-device')).toHaveLength(0);
@@ -52,7 +53,11 @@ describe('D1 hybrid route page', () => {
   });
 
   it('initHybrid without owner config creates no Firebase app (so no App Check, no model, no request)', () => {
-    expect(initHybrid({ DEV: false })).toEqual({ state: 'not_configured', reason: 'missing VITE_FIREBASE_CONFIG and VITE_APPCHECK_SITE_KEY' });
+    // Judge walkthrough: the page never shows build-variable names; they go to console.info only.
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    expect(initHybrid({ DEV: false })).toEqual({ state: 'not_configured', reason: 'Cloud AI isn’t set up for this copy of the site' });
+    expect(info.mock.calls.flat().join(' ')).toContain('missing VITE_FIREBASE_CONFIG and VITE_APPCHECK_SITE_KEY');
+    info.mockRestore();
     expect(initHybrid({ DEV: false, VITE_FIREBASE_CONFIG: '{}', VITE_APPCHECK_SITE_KEY: 'abcdefghijkl' })).toMatchObject({ state: 'not_configured' });
     expect(getApps()).toHaveLength(0);
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -69,7 +74,9 @@ describe('D1 hybrid route page', () => {
     await until(() => host.querySelectorAll('.badge-cloud').length === 1);
     expect(host.querySelector('.badge-device')?.textContent).toContain('on_device');
     expect(host.querySelector('.badge-cloud')?.textContent).toContain('in_cloud');
-    expect(host.textContent).toContain('on_device × 1, in_cloud × 1');
+    expect(host.textContent).toContain('on this device × 1, in the cloud × 1');
+    expect(host.querySelector('.badge-device')?.textContent).toContain('On this device (on_device)');
+    expect(host.querySelector('.badge-cloud')?.textContent).toContain('In the cloud (in_cloud)');
     expect(host.textContent).toContain('Same engine outcome with and without the model’s validated facts.');
     expect(host.querySelectorAll('tr.ag-agree').length).toBeGreaterThan(0);
     expect(port.calls).toHaveLength(2);
@@ -99,7 +106,7 @@ describe('D1 hybrid route page', () => {
     await click(/PREFER_ON_DEVICE/);
     await until(() => /No model result/.test(host.textContent ?? ''));
     expect(host.querySelectorAll('.badge-cloud, .badge-device')).toHaveLength(0);
-    expect(host.textContent).toContain('on_device × 0, in_cloud × 0');
+    expect(host.textContent).toContain('on this device × 0, in the cloud × 0');
   });
 
   it('init error: honest status and nothing runs', async () => {

@@ -3,7 +3,7 @@
  * the host passes engine outputs, the evidence registry, the actual inference source and callbacks.
  * No data leaves this component except through those callbacks.
  */
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { Evidence, EvidenceRef, Instant, Intent, Offer } from '@sd/domain';
 import type { EngineDecision, PromiseTest, TrueTotal as TrueTotalData } from '@sd/engine';
 import type { FormatOptions } from '../format.js';
@@ -77,12 +77,13 @@ export const UNAVAILABLE_COPY: Readonly<Record<'horizon_ended' | 'input_rejected
   input_rejected: 'Couldn’t check this page with these requirements. Nothing here is a result.',
 };
 
-function Step({ n, title, children }: { n: number; title: string; children: ReactNode }): ReactNode {
+function Step({ n, title, children, headingRef }: { n: number; title: string; children: ReactNode; headingRef?: RefObject<HTMLHeadingElement | null> }): ReactNode {
   const id = useId();
   return (
     <li className="sd-step">
       <section aria-labelledby={`${id}-t`}>
-        <h2 className="sd-step__title" id={`${id}-t`}><span className="sd-step__n" aria-hidden="true">{n}</span> {title}</h2>
+        {/* tabIndex -1 only where focus is moved here programmatically (after the requirements are confirmed). */}
+        <h2 className="sd-step__title" id={`${id}-t`} ref={headingRef} tabIndex={headingRef ? -1 : undefined}><span className="sd-step__n" aria-hidden="true">{n}</span> {title}</h2>
         <div className="sd-step__body">{children}</div>
       </section>
     </li>
@@ -111,6 +112,15 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
   const intent = p.intent ?? undefined;
   const shared = { registry: p.registry, currentRevision: p.currentRevision, onShowOnPage: p.onShowOnPage };
   const showIntentForm = !intent || editingIntent;
+  // Confirming the requirements replaces the form (and its focused "Confirm" button) with a summary:
+  // move focus to the step-2 heading so keyboard and screen-reader users land on the result, not <body>.
+  const resultHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const focusResultPending = useRef(false);
+  useEffect(() => {
+    if (!focusResultPending.current || showIntentForm) return;
+    focusResultPending.current = false;
+    resultHeadingRef.current?.focus();
+  }, [showIntentForm, intent]);
   return (
     <FormatContext.Provider value={p.format ?? {}}>
       <div className="sd-root">
@@ -120,7 +130,7 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
             <CaptureLine c={p.capture} />
             <ProvenanceStrip local={p.local} pack={p.pack} />
             {showIntentForm ? (
-              <IntentForm clock={p.clock} onConfirm={(i) => { setEditingIntent(false); p.onIntentConfirmed?.(i); }} />
+              <IntentForm clock={p.clock} onConfirm={(i) => { focusResultPending.current = true; setEditingIntent(false); p.onIntentConfirmed?.(i); }} />
             ) : intent ? (
               <section className="sd-card" aria-label="Your requirements">
                 <ul className="sd-list">{intentSummary(intent).map((s) => <li key={s}>{s}</li>)}</ul>
@@ -141,7 +151,7 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
               </details>
             ) : null}
           </Step>
-          <Step n={2} title="Crash test">
+          <Step n={2} title="Crash test" headingRef={resultHeadingRef}>
             {hostUnavailable && p.unavailable ? (
               <section className="sd-card sd-crash sd-crash--unavailable" aria-label="Crash test result" data-testid="crash-unavailable">
                 <div role="status"><Notice tone="warning"><StatePill state="UNAVAILABLE" /> {UNAVAILABLE_COPY[p.unavailable.reason]}</Notice></div>

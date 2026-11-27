@@ -56,7 +56,7 @@ async function checkAndConfirm(panel: Page, opts: { accessUntil?: string } = {})
   await expect(panel.locator('.sd-crash').first()).toBeVisible();
 }
 async function pick(panel: Page, name: string, buffer: Buffer): Promise<void> {
-  const summary = panel.locator('summary', { hasText: 'Policy pack: use a pack file (optional)' });
+  const summary = panel.locator('summary', { hasText: 'Use a policy pack file (optional)' });
   if (!(await panel.getByLabel('Pack file (JSON, up to 256 KB)').isVisible())) await summary.click();
   await panel.getByLabel('Pack file (JSON, up to 256 KB)').setInputFiles({ name, mimeType: 'application/json', buffer });
 }

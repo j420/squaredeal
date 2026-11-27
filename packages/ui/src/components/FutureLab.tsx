@@ -30,6 +30,30 @@ export type FutureLabProps = {
 
 const HOUR = 3600n;
 const DAY = 86400n;
+const MONTH_INDEX: Readonly<Record<string, number>> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+const pad2 = (n: string | number): string => String(n).padStart(2, '0');
+
+/**
+ * Reads the exact-time box as UTC. Accepts the ISO form shown in the box ("2026-12-02T12:00:00Z",
+ * with or without the trailing Z, seconds optional) and the form shown in the result line
+ * ("2 Dec 2026, 12:00 UTC" / "2 Dec 2026, 12:00:01 UTC"). The field is labelled UTC, so a missing
+ * zone means UTC; any other offset, anything else, or an impossible date is null. No local time
+ * zone is ever applied.
+ */
+export function parseExactUtc(text: string): Instant | null {
+  const t = text.trim().replace(/\s+/g, ' ');
+  let iso: string | null = null;
+  const a = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:\d{2})?(?: ?(?:Z|UTC))?$/i.exec(t);
+  if (a) iso = `${a[1] ?? ''}T${a[2] ?? ''}${a[3] ?? ':00'}Z`;
+  const b = /^(\d{1,2}) ([A-Za-z]{3}) (\d{4}),? (\d{2}:\d{2})(:\d{2})?(?: UTC)?$/i.exec(t);
+  if (!iso && b) {
+    const m = MONTH_INDEX[(b[2] ?? '').toLowerCase()];
+    if (m !== undefined) iso = `${b[3] ?? ''}-${pad2(m)}-${pad2(b[1] ?? '')}T${b[4] ?? ''}${b[5] ?? ':00'}Z`;
+  }
+  if (!iso) return null;
+  const parsed = InstantSchema.safeParse(iso);
+  return parsed.success ? parsed.data : null;
+}
 
 export function FutureLab(p: FutureLabProps): ReactNode {
   const id = useId();
@@ -38,9 +62,13 @@ export function FutureLab(p: FutureLabProps): ReactNode {
   const maxHours = last > P ? (last - P) / HOUR : 0n;
   const cur = p.value === null ? null : epochSec(p.value);
   const hours = cur === null ? 0n : (cur - P) / HOUR;
-  const [exact, setExact] = useState('');
+  // The box always shows the time being modeled: it follows every change (slider, hours, buttons,
+  // "Don't cancel") and keeps the user's own text only while they are typing it.
+  const [exact, setExact] = useState<string>(p.value ?? '');
+  const [seenValue, setSeenValue] = useState<Instant | null>(p.value);
   const [error, setError] = useState<string | null>(null);
   const [lastSet, setLastSet] = useState<Instant>(p.value ?? p.purchaseAt);
+  if (seenValue !== p.value) { setSeenValue(p.value); setExact(p.value ?? ''); }
 
   const emit = (s: bigint): void => {
     const clamped = s < P ? P : s > last ? last : s;
@@ -50,10 +78,9 @@ export function FutureLab(p: FutureLabProps): ReactNode {
     p.onChange(i);
   };
   const applyExact = (): void => {
-    const t = exact.trim();
-    const parsed = InstantSchema.safeParse(t);
-    if (!parsed.success) { setError('Enter a date and time in UTC like 2026-12-02T12:00:00Z.'); return; }
-    const s = epochSec(parsed.data);
+    const parsed = parseExactUtc(exact);
+    if (parsed === null) { setError('Enter a date and time in UTC like 2026-12-02T12:00:00Z or 2 Dec 2026, 12:00 UTC.'); return; }
+    const s = epochSec(parsed);
     if (s < P) { setError(`That’s before the purchase time (${fmtInstantUTC(p.purchaseAt)}).`); return; }
     if (s > last) { setError(`That’s after the end of the period you’re checking (${fmtInstantUTC(p.horizonEnd)}). Nothing is modeled beyond it.`); return; }
     emit(s);
@@ -92,9 +119,10 @@ export function FutureLab(p: FutureLabProps): ReactNode {
       </div>
       <div className="sd-field">
         <label htmlFor={`${id}-exact`}>Exact time (UTC)</label>
+        <p className="sd-muted sd-lab__hint" id={`${id}-exact-x`}>For example 2026-12-02T12:00:00Z or 2 Dec 2026, 12:00 UTC.</p>
         <div className="sd-row">
           <input id={`${id}-exact`} type="text" inputMode="text" autoComplete="off" spellCheck={false} placeholder="2026-12-02T12:00:00Z"
-            value={exact} aria-invalid={error !== null} aria-describedby={error ? `${id}-err` : undefined}
+            value={exact} aria-invalid={error !== null} aria-describedby={[`${id}-exact-x`, error ? `${id}-err` : null].filter(Boolean).join(' ')}
             onChange={(e) => setExact(e.currentTarget.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); applyExact(); } }} />
           <button type="button" className="sd-button" onClick={applyExact}>Set time</button>
