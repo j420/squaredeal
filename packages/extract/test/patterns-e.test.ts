@@ -183,6 +183,40 @@ describe('F29 (E) resetting countdown — review fixes: adjacent cue only; a pos
     }
   });
 
+  it('confirmation review: booking/schedule times and noun-followed cues are never a countdown', async () => {
+    for (const [a, b] of [
+      ['Your delivery slot is reserved for 14:00', 'Your delivery slot is reserved for 16:00'],
+      ['Your table is held for 19:30', 'Your table is held for 20:00'],
+      ['Collection 13:00 remaining slots: 3', 'Collection 15:00 remaining slots: 3'],
+      ['Doors open 18:30 remaining seats 4', 'Doors open 19:30 remaining seats 4'],
+      ['Next slot 14:00 left', 'Next slot 14:30 left'],
+      // Nothing before the time: only the cue shape decides ('remaining' followed by a noun).
+      ['13:00 remaining slots: 3', '15:00 remaining slots: 3'],
+    ] as const) {
+      expect(of((await scan(page(a))).result.findings, CD), a).toEqual([]);
+      expect(of((await scan(page(b, { rev: 'cd' }), page(a))).result.findings, CD), b).toEqual([]);
+    }
+    // Control: the bare trailing cue still works, alone or after an intensifier.
+    for (const [a, b] of [['07:12 left', '09:58 left'], ['Only 07:12 left!', 'Only 09:58 left!']] as const) {
+      expect(of((await scan(page(b, { rev: 'cd' }), page(a))).result.findings, CD).map((f) => f.status), b).toEqual(['observed']);
+    }
+  });
+
+  it('confirmation review: minute-only readings use their LOWEST meaning for the elapsed guard', async () => {
+    for (const at of ['2026-11-26T00:00:20Z', '2026-11-26T00:00:59Z']) {
+      const f = of((await scan(page('Cart reserved for 0 h 59 min', { rev: 'cd', at }), page('Cart reserved for 0 h 1 min'))).result.findings, CD);
+      expect(f.map((x) => x.unknownBecause), at).toEqual(['countdown_may_have_elapsed']);
+    }
+    const ok = of((await scan(page('Cart reserved for 0 h 59 min', { rev: 'cd', at: '2026-11-26T00:01:00Z' }), page('Cart reserved for 0 h 10 min'))).result.findings, CD);
+    expect(ok.map((x) => x.status)).toEqual(['observed']);
+  });
+
+  it('confirmation review: a two-part "07:12" is read as minutes:seconds (the smaller value) for the elapsed guard', async () => {
+    // As mm:ss, 07:12 = 432 s < 8 min elapsed → may have ended. Read as h:m it would wrongly be observed.
+    const f = of((await scan(page('Offer ends in 09:58', { rev: 'cd', at: '2026-11-26T00:08:00Z' }), page('Offer ends in 07:12'))).result.findings, CD);
+    expect(f.map((x) => x.unknownBecause)).toEqual(['countdown_may_have_elapsed']);
+  });
+
   it('a higher later reading after enough time for the first countdown to end → unknown countdown_may_have_elapsed, never observed', async () => {
     const first = page('Cart reserved for 0 h 5 min');
     const now = page('Cart reserved for 23 h 50 min', { rev: 'cd', at: '2026-11-26T00:20:00Z' });
@@ -229,7 +263,7 @@ describe('F29 (E) guilt-worded decline — exact label plus a neutral alternativ
     for (const label of ['I don’t need a discount code', 'I don’t like deals emails', 'I don’t need a discount code? Enter it here', 'No thanks, I don’t want discounts on shipping today']) {
       expect(of((await scan(declinePage(label))).result.findings, GW), label).toEqual([]);
     }
-    for (const label of ['No thanks, I don’t want a discount!', 'I don’t want to save money.']) {
+    for (const label of ['No thanks, I don’t want a discount!', 'I don’t want to save money.', 'No thanks, I’ll miss out →', 'No thanks, I’ll miss out »', 'No thanks, I’ll miss out :(', 'No thanks, I’ll miss out 😢', 'No thanks, I don’t want to save money?']) {
       expect(of((await scan(declinePage(label))).result.findings, GW).map((f) => f.status), label).toEqual(['observed']);
     }
   });

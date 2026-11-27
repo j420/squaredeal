@@ -219,12 +219,18 @@ function detectRenewalNotNearPrice(input: ScanInput): PatternFinding[] {
  * a sentence that also says 'left' ('slot 14:00 — only 3 slots left') is a clock time, not a countdown.
  */
 const PRE_CUE_RE = /\b(?:ends? in|ending in|expires? in|expiring in|time left|reserved for|held for)\s*:?\s*$/;
-const POST_CUE_RE = /^\s*(?:left|remaining)\b/;
+/** 'reserved for 14:00' / 'held for 19:30' can be a booking time: a bare hh:mm after these is not a countdown. */
+const BOOKING_CUE_RE = /\b(?:reserved for|held for)\s*:?\s*$/;
+/** 'left'/'remaining' must end the phrase (or lead into to/before/on): '13:00 remaining slots' is a schedule. */
+const POST_CUE_RE = /^\s*(?:left|remaining)\s*(?:$|[.!,;)—–-]|to\b|before\b|on\b)/;
+/** With a trailing cue, nothing but an intensifier may come before the time in its clause ('Only 09:58 left'). */
+const POST_PREFIX_RE = /^(?:(?:only|just|hurry)[\s!,]*)*$/;
 /** One time token: mm:ss / hh:mm(:ss) (same shape required across reads), or "N h M min" / "N min M sec" words. */
 const TIME_TOKEN_RE = /(?<![\d:])(\d{1,2}):([0-5]\d)(?::([0-5]\d))?(?![\d:])|(?<!\d)(\d{1,3}) ?(?:h|hrs?|hours?) ?(\d{1,2}) ?(?:m|mins?|minutes?)\b|(?<!\d)(\d{1,3}) ?(?:m|mins?|minutes?) ?(\d{1,2}) ?(?:s|secs?|seconds?)\b/g;
 const CLOCK_SUFFIX_RE = /^\s*(?:a\.?m\.?|p\.?m\.?|utc|gmt)(?![a-z])/i;
 
-type CountdownReading = { snippet: Snippet; norm: string; token: string; shape: string; value: number; label: string };
+/** value: remaining seconds as shown; minValue: the least it can mean (minute-only shapes round). */
+type CountdownReading = { snippet: Snippet; norm: string; token: string; shape: string; value: number; minValue: number; label: string };
 
 /** The snippet's single countdown reading, or null (no cue, none or several time tokens, a clock time). */
 function countdownIn(s: Snippet): CountdownReading | null {
@@ -237,7 +243,13 @@ function countdownIn(s: Snippet): CountdownReading | null {
   if (!m) return null;
   const idx = m.index;
   if (CLOCK_SUFFIX_RE.test(norm.slice(idx + m[0].length))) return null; // "ends at 10:30 pm" is a clock time
-  if (!PRE_CUE_RE.test(low.slice(0, idx)) && !POST_CUE_RE.test(low.slice(idx + m[0].length))) return null;
+  const before = low.slice(0, idx);
+  const clause = (before.split(/[.!?;:—–|]\s*/).pop() ?? '').trim();
+  const pre = PRE_CUE_RE.test(before);
+  const post = POST_CUE_RE.test(low.slice(idx + m[0].length)) && POST_PREFIX_RE.test(clause);
+  if (!pre && !post) return null;
+  const twoPartColon = m[1] !== undefined && m[3] === undefined;
+  if (twoPartColon && !post && BOOKING_CUE_RE.test(before)) return null; // 'held for 19:30' may be a booking time
   const n = (x: string | undefined): number => (x === undefined ? 0 : Number(x));
   let shape: string; let value: number;
   // value: remaining SECONDS. A two-part "09:58" is read as minutes:seconds, the smaller reading, so
@@ -247,16 +259,20 @@ function countdownIn(s: Snippet): CountdownReading | null {
   else { shape = 'ms'; value = n(m[6]) * 60 + n(m[7]); }
   // The wording around the time identifies the countdown across reads (time removed, lower-cased).
   const label = `${low.slice(0, idx)}#${low.slice(idx + m[0].length)}`.trim();
-  return { snippet: s, norm, token: m[0], shape, value, label };
+  // 'N h M min' shows whole minutes: the real remaining time can be up to 59 s less.
+  const minValue = shape === 'hm' ? Math.max(0, value - 59) : value;
+  return { snippet: s, norm, token: m[0], shape, value, minValue, label };
 }
 
 const countdownsIn = (c: CaptureResult): CountdownReading[] => c.snippets.map(countdownIn).filter((x): x is CountdownReading => x !== null);
 
 /**
  * Only an OBSERVED reset: the same countdown (same wording around the time, shown exactly once) read
- * on two user-initiated reads of the same page, with MORE time left on the later read. Nothing is
- * inferred from the clock: elapsed time is never used to predict what the countdown should show. One
- * read or a missing first reading → 'unknown'; a countdown that went down → nothing to note.
+ * on two user-initiated reads of the same page, with MORE time left on the later read. The clock
+ * never CREATES a finding: elapsed time is used only to refuse one — if as much time passed between
+ * the reads as the first countdown had left (its smallest reading), it may simply have ended and a
+ * new one started, so the result is 'unknown' (countdown_may_have_elapsed). One read or a missing
+ * first reading → 'unknown'; a countdown that went down → nothing to note.
  */
 function detectResettingCountdown(input: ScanInput): PatternFinding[] {
   const { capture, firstCapture } = input;
@@ -279,7 +295,7 @@ function detectResettingCountdown(input: ScanInput): PatternFinding[] {
     // A higher reading is a reset only if the first countdown cannot have run out between the two
     // reads (it may legitimately have ended and a new one started). Never a finding otherwise.
     const elapsedS = (Date.parse(capture.capturedAt) - Date.parse(first.capturedAt)) / 1000;
-    if (!Number.isFinite(elapsedS) || elapsedS >= b.value) { out.push(unknown('resetting_countdown', subject, 'countdown_may_have_elapsed', facts)); continue; }
+    if (!Number.isFinite(elapsedS) || elapsedS >= b.minValue) { out.push(unknown('resetting_countdown', subject, 'countdown_may_have_elapsed', facts)); continue; }
     out.push({
       category: 'resetting_countdown', status: 'observed', subject,
       observedFacts: [q, { kind: 'countdown_reading', firstTime: b.token, firstObservedAt: first.capturedAt, currentTime: r.token, currentObservedAt: capture.capturedAt }],
@@ -296,12 +312,12 @@ function detectResettingCountdown(input: ScanInput): PatternFinding[] {
  */
 const DECLINE_LEAD = String.raw`(?:(?:no,? thanks?|no thank you|no|nope|skip)[\s,.!—–-]+)?`;
 const GUILT_PHRASES: readonly RegExp[] = [
-  new RegExp(String.raw`^${DECLINE_LEAD}i (?:don't|dont|do not) (?:want|like|need) (?:to save money|to save|saving money|saving|savings|discounts?|deals?|free shipping|a discount|the discount)[\s.!…]*$`),
-  new RegExp(String.raw`^${DECLINE_LEAD}i(?:'d| would) rather (?:pay|keep paying) (?:full|more|the full)(?: price)?[\s.!…]*$`),
-  new RegExp(String.raw`^${DECLINE_LEAD}i (?:prefer|like) (?:paying|to pay) (?:full|more|the full)(?: price)?[\s.!…]*$`),
-  new RegExp(String.raw`^${DECLINE_LEAD}i(?:'m| am) (?:fine|happy|ok|okay) (?:paying|to pay|with paying) (?:full|more|the full)(?: price)?[\s.!…]*$`),
-  new RegExp(String.raw`^${DECLINE_LEAD}i (?:don't|dont|do not) care about (?:my health|my security|my safety|saving|savings|money)[\s.!…]*$`),
-  new RegExp(String.raw`^${DECLINE_LEAD}i(?:'ll| will) (?:risk it|take my chances|miss out)[\s.!…]*$`),
+  new RegExp(String.raw`^${DECLINE_LEAD}i (?:don't|dont|do not) (?:want|like|need) (?:to save money|to save|saving money|saving|savings|discounts?|deals?|free shipping|a discount|the discount)[\s.!?…→»>)(:\p{Extended_Pictographic}\uFE0F]*$`, 'u'),
+  new RegExp(String.raw`^${DECLINE_LEAD}i(?:'d| would) rather (?:pay|keep paying) (?:full|more|the full)(?: price)?[\s.!?…→»>)(:\p{Extended_Pictographic}\uFE0F]*$`, 'u'),
+  new RegExp(String.raw`^${DECLINE_LEAD}i (?:prefer|like) (?:paying|to pay) (?:full|more|the full)(?: price)?[\s.!?…→»>)(:\p{Extended_Pictographic}\uFE0F]*$`, 'u'),
+  new RegExp(String.raw`^${DECLINE_LEAD}i(?:'m| am) (?:fine|happy|ok|okay) (?:paying|to pay|with paying) (?:full|more|the full)(?: price)?[\s.!?…→»>)(:\p{Extended_Pictographic}\uFE0F]*$`, 'u'),
+  new RegExp(String.raw`^${DECLINE_LEAD}i (?:don't|dont|do not) care about (?:my health|my security|my safety|saving|savings|money)[\s.!?…→»>)(:\p{Extended_Pictographic}\uFE0F]*$`, 'u'),
+  new RegExp(String.raw`^${DECLINE_LEAD}i(?:'ll| will) (?:risk it|take my chances|miss out)[\s.!?…→»>)(:\p{Extended_Pictographic}\uFE0F]*$`, 'u'),
 ];
 const guiltWorded = (norm: string): boolean => {
   const t = norm.toLowerCase().replace(/[’‘]/g, "'");

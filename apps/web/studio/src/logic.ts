@@ -7,7 +7,7 @@ import { evaluate, planExits } from '@sd/engine';
 import type { PublicDoc } from '@sd/ai-cloud';
 import {
   BUNDLED_PACK_MANIFEST, C1_INTERPRET_POLICY, C2_GENERATE_TESTS, buildPack, c2Extra, importPack, packToEngineHints,
-  validateCloudClauseFacts, validateScenarioCandidates,
+  documentHasPolicyTerms, validateCloudClauseFacts, validateScenarioCandidates,
   type C1Envelope, type C2Envelope, type ClauseFactValidation, type EngineHints, type ScenarioValidation,
 } from './deps.js';
 import { DEMO_CASES, scopeFor } from './demo.js';
@@ -54,14 +54,13 @@ export async function assemblePack(doc: PublicDoc, c1: CloudRun<ClauseFactValida
   if (!c1.validation) return { ok: false, issues: ['no_valid_c1_output'] };
   // Nothing validated → no pack, nothing to export or apply. Two distinct reasons (review):
   //  - 'no_relevant_terms' (F21: an irrelevant document such as a shipping FAQ) ONLY when C2 has
-  //    also run and C1 proposed nothing, or every C1 proposal was rejected solely as off-topic for
-  //    its key — the validator then found no subscription term in the document;
-  //  - 'no_validated_terms' otherwise (e.g. made-up quotes, wrong values, or C2 not run yet): the
-  //    proposals failed validation, which says nothing about whether the document is relevant.
+  //    also run AND the DOCUMENT itself has no sentence matching any validator TOPIC pattern —
+  //    decided deterministically from the allowlisted text, never from model output;
+  //  - 'no_validated_terms' in every other case (empty or mis-keyed C1 output, made-up quotes,
+  //    C2 not run yet): the proposals failed, which says nothing about the document's relevance.
   if (c1.validation.accepted.length === 0 && (c2?.validation?.accepted.length ?? 0) === 0) {
-    const offTopicOnly = c1.validation.facts.every((f) => !f.ok && f.reasons.length > 0 && f.reasons.every((r) => r === 'quote_off_topic'));
     const c2Ran = c2 !== null && c2.validation !== null;
-    return { ok: false, issues: [c2Ran && offTopicOnly ? 'no_relevant_terms' : 'no_validated_terms'] };
+    return { ok: false, issues: [c2Ran && !documentHasPolicyTerms(doc.text) ? 'no_relevant_terms' : 'no_validated_terms'] };
   }
   const region = c1.validation.accepted.find((f) => f.key === 'scope.region')?.value;
   const scope = scopeFor(doc.id, now, typeof region === 'string' ? region : undefined);

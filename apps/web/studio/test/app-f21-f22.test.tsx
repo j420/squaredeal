@@ -70,6 +70,24 @@ describe('studio page: F21 irrelevant FAQ, F22 run log', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  for (const [name, c1Reply] of [
+    ['(a) C1 returns no facts', { clauseFacts: [], ambiguities: [] }],
+    ['(b) C1 cites real sentences under the wrong keys', { clauseFacts: [{ key: 'scope.region', value: 'US', quote: 'A cancellation takes effect when processing is complete.' }], ambiguities: [] }],
+  ] as const) {
+    it(`blocking review ${name} on the relevant FIT document: never "Not relevant"; neutral validator message; no export`, async () => {
+      const gen = fakeGenerator({ C1_interpretPublicPolicy: c1Reply, C2_generateTestCandidates: { scenarioCandidates: [] } });
+      await act(async () => root.render(<App cloud={ready(gen)} clock={() => Date.parse('2026-11-26T10:00:00Z')} />));
+      await click(/interpret policy/);
+      await until(() => /prompt c1-/.test(host.textContent ?? ''));
+      await click(/generate tests/);
+      await click(/Build pack/);
+      await until(() => /no_validated_terms/.test(host.textContent ?? ''));
+      expect(host.textContent).not.toContain('Not relevant');
+      expect(host.textContent).not.toContain('no_relevant_terms');
+      expect(host.querySelector('a[download$=".candidate.json"]')).toBeNull();
+    });
+  }
+
   it('run log: offered after a run, labelled fake for a non-PublicCloudModel adapter, content is the fake-adapter log', async () => {
     const gen = fakeGenerator({ C1_interpretPublicPolicy: FAKE_C1, C2_generateTestCandidates: FAKE_C2 });
     await act(async () => root.render(<App cloud={ready(gen)} clock={() => Date.parse('2026-11-26T10:00:00Z')} />));

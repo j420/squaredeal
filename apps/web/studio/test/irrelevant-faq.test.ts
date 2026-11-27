@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { PUBLIC_CORPUS } from '@sd/ai-cloud';
 import { assemblePack, packExportFile, runC1, runC2 } from '../src/logic.js';
+import { documentHasPolicyTerms } from '../src/deps.js';
 import { FAKE_C1_FAQ, FAKE_C2_FAQ, fakeGenerator } from './fake-generator.js';
 
 const FAQ = PUBLIC_CORPUS.find((d) => d.id === 'fictional-parcel-shipping-faq-v1')!;
@@ -34,6 +35,28 @@ describe('F21 irrelevant public document (fake adapter, not real inference)', ()
     const early = await assemblePack(FAQ, c1, null, NOW);
     expect(early).toEqual({ ok: false, issues: ['no_validated_terms'] });
     expect(packExportFile(early)).toEqual({ ok: false, reason: 'not_built' });
+  });
+
+  it('blocking review: FIT (a real subscription-terms doc) is never "not relevant" — (a) C1 returns no facts, (b) C1 cites real sentences under wrong keys (all quote_off_topic)', async () => {
+    expect(documentHasPolicyTerms(FIT.text)).toBe(true);
+    expect(documentHasPolicyTerms(FAQ.text)).toBe(false);
+    const cases = {
+      a: { clauseFacts: [], ambiguities: [] },
+      b: { clauseFacts: [
+        { key: 'cancellation.accessEnd', value: 'at_period_end', quote: 'Cancellation requests are processed within 72 hours of receipt.' },
+        { key: 'scope.region', value: 'US', quote: 'A cancellation takes effect when processing is complete.' },
+      ], ambiguities: [] },
+    };
+    for (const [name, c1Reply] of Object.entries(cases)) {
+      const gen = fakeGenerator({ C1_interpretPublicPolicy: c1Reply, C2_generateTestCandidates: { scenarioCandidates: [] } });
+      const c1 = await runC1(gen, 'gemini-3.5-flash-lite', FIT, clock);
+      expect(c1.validation!.accepted, name).toEqual([]);
+      if (name === 'b') expect(c1.validation!.facts.every((f) => !f.ok && f.reasons.every((r) => r === 'quote_off_topic')), name).toBe(true);
+      const c2 = await runC2(gen, 'gemini-3.5-flash-lite', FIT, [], clock);
+      const p = await assemblePack(FIT, c1, c2, NOW);
+      expect(p, name).toEqual({ ok: false, issues: ['no_validated_terms'] });
+      expect(packExportFile(p)).toEqual({ ok: false, reason: 'not_built' });
+    }
   });
 
   it('review: a RELEVANT document whose C1 quotes are made up is "no_validated_terms", never "not relevant"; no export', async () => {
