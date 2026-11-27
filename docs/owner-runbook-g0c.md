@@ -36,6 +36,7 @@
 ## 2. AI Logic
 1. Console → *AI Logic* → *Get started* → choose **Gemini Developer API**.
 2. Note the models listed as available. We pin `gemini-3.5-flash-lite` in `packages/ai-cloud`; tell me if it is not offered.
+   - *Observed in the G0c run, 27 Nov 2026:* the owner enabled AI Logic, and the console listed no models. Model availability is therefore unverified until the first studio generation. A "model not found"-style error at that point means the pinned id has to change.
 
 ## 3. App Check (required for AI Logic)
 These steps are the same under option A and option B, because the code supports only reCAPTCHA Enterprise.
