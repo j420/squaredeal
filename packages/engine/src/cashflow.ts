@@ -697,6 +697,8 @@ export function simulate(ctx: SimCtx, choices: Readonly<Record<string, string>>,
   let quantity: { kind: 'val'; value: number } | { kind: 'unk'; field: string } | null = null;
   if (intent.quantity !== undefined) {
     const q = s.read(f('quantity'), option.quantity, { naUnsupported: true });
+    // F15: the quantity verdict's own evidence (an interpretation step is emitted by read() for a reading).
+    if (q.k === 'val' && option.quantity.kind !== 'alternatives') s.step('quantity', `option quantity ${q.value}`, q.refs);
     quantity = q.k === 'val' ? { kind: 'val', value: q.value } : { kind: 'unk', field: f('quantity') };
   }
 

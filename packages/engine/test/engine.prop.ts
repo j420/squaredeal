@@ -420,4 +420,51 @@ describe('engine properties', () => {
       }
     }), runs(600));
   }, 600_000);
+  it('W1 (F01/F04): each witness is the minimum of its plan\'s enumerated violating worlds under (edits, deltaSec, worldId), also when capped', () => {
+    // Independent restatement of the metric (spec §F04): option/add-on/purchase/cancel edits vs the
+    // metric base, plus one edit per assumed (non-zero) processing delay; time distance in seconds.
+    const abs = (x: bigint) => (x < 0n ? -x : x);
+    const metric = (w: EngineDecision['worlds'][number], base: Plan): [number, bigint, string] => {
+      const p = w.plan;
+      let e = (p.optionId === base.optionId ? 0 : 1) + (p.purchaseAt === base.purchaseAt ? 0 : 1) + (p.cancelRequestAt === base.cancelRequestAt ? 0 : 1);
+      e += p.addOnIds.filter((x) => !base.addOnIds.includes(x)).length + base.addOnIds.filter((x) => !p.addOnIds.includes(x)).length;
+      let dt = abs(epochSec(p.purchaseAt) - epochSec(base.purchaseAt));
+      if (p.cancelRequestAt !== base.cancelRequestAt) dt += abs(epochSec(p.cancelRequestAt ?? p.purchaseAt) - epochSec(base.cancelRequestAt ?? base.purchaseAt));
+      if (w.processingSec !== null && w.processingSec !== '0') { e++; dt += BigInt(w.processingSec); }
+      return [e, dt, w.worldId];
+    };
+    const le = (a: [number, bigint, string], b: [number, bigint, string]) => a[0] < b[0] || (a[0] === b[0] && (a[1] < b[1] || (a[1] === b[1] && a[2] <= b[2])));
+    const check = (d: EngineDecision, baseOf: (planId: string) => Plan) => {
+      const byId = new Map(d.worlds.map((w) => [w.worldId, w]));
+      const seen = new Set<string>();
+      for (const x of d.witnesses) {
+        const w = byId.get(x.worldId);
+        expect(w).toBeDefined(); // only an enumerated world can be a witness
+        if (!w) return;
+        expect(w.constraints[x.constraintId].verdict).toBe('VIOL');
+        const key = `${w.planId}#${x.constraintId}`;
+        expect(seen.has(key)).toBe(false); // one witness per (plan, constraint)
+        seen.add(key);
+        const base = baseOf(w.planId);
+        const m = metric(w, base);
+        expect({ edits: x.metric.edits, deltaSec: x.metric.deltaSec, worldId: x.metric.worldId }).toEqual({ edits: m[0], deltaSec: m[1].toString(), worldId: m[2] });
+        for (const v of d.worlds) if (v.planId === w.planId && v.constraints[x.constraintId].verdict === 'VIOL') expect(le(m, metric(v, base))).toBe(true);
+      }
+      // Every (plan, constraint) with an enumerated violation has a witness.
+      for (const v of d.worlds) for (const c of Object.keys(v.constraints) as (keyof typeof v.constraints)[]) {
+        if (v.constraints[c].verdict === 'VIOL') expect(seen.has(`${v.planId}#${c}`)).toBe(true);
+      }
+    };
+    const limitsArb = fc.option(fc.record({ maxWorldsPerPlan: fc.integer({ min: 1, max: 6 }), maxSteps: fc.integer({ min: 1, max: 400 }) }), { nil: undefined });
+    fc.assert(fc.property(caseArb, limitsArb, ({ offer, intent, cancel }, limits) => {
+      const plan = planOf(offer, cancel);
+      check(verify(offer, intent, cancel, limits ?? {}), () => plan);
+    }), runs(800));
+    fc.assert(fc.property(caseArb, limitsArb, ({ offer, intent }, limits) => {
+      const d = planExits({ offer, intent, now: NOW, searchOptions: true, clarify: false, ...(limits ? { limits } : {}) });
+      const base = d.planSearch?.baseline;
+      if (!base) { expect(d.witnesses).toEqual([]); return; }
+      check(d, () => base);
+    }), runs(200));
+  }, 600_000);
 });
