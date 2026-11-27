@@ -25,7 +25,11 @@
  *    and says each is charged on its ship date (then the first listed series date, absolute);
  *    no cadence → fixedCharges unknown.
  *  - processing "within N hours" → { maxSec: N×3600, maxClosed: true }.
- * optionsComplete is always false: a capture never proves every option was seen.
+ * optionsComplete (F13, finite completeness signal, `optionsCompleteSignal`): true only when the
+ * capture is untruncated with no skipped frames / shadow roots, holds no select control, and its
+ * radios form ONE named group (≥2 radios, none disabled, each with a visible label, exactly one
+ * checked) whose radios map one-to-one onto the compiled options, with no option claim dropped or
+ * cut off. Anything else (including an absent shadow-root count) → false (fail closed).
  * Claims are re-checked here (cite + re-derivation); anything failing is dropped, never trusted.
  */
 import {
@@ -245,6 +249,45 @@ function trialEndOf(trial: Claims<number>, scope: readonly ScopeQuote[], idx: Ca
   return { kind: 'absolute', at, cites };
 }
 
+/** Reasons the option list is not evidenced complete (empty = complete). Pure; see the header. */
+export function optionsCompleteSignal(
+  capture: CaptureResult, idx: CaptureIndex, optionLabelIds: readonly string[], opts: { optionClaims: number; optionClaimsDropped: boolean },
+): string[] {
+  const why: string[] = [];
+  const cov = capture.coverage;
+  if (cov.truncated) why.push('capture_truncated');
+  if (cov.crossOriginFrames !== 0) why.push('frames_not_captured');
+  if (cov.shadowRootsSkipped !== 0) why.push('shadow_roots_not_evidenced');
+  if (capture.controls.some((c) => c.kind === 'select')) why.push('select_control');
+  const radios = capture.controls.filter((c) => c.kind === 'radio');
+  if (radios.length < 2) why.push('fewer_than_two_radios');
+  const groups = new Set(radios.map((r) => r.group));
+  if (groups.size !== 1 || groups.has(null) || [...groups][0] === '') why.push('not_one_named_radio_group');
+  if (radios.some((r) => r.disabled)) why.push('disabled_radio');
+  if (radios.some((r) => idx.byId.get(r.labelEvidenceId)?.snippet.visibility !== 'visible')) why.push('radio_label_not_visible');
+  if (radios.filter((r) => r.state === 'checked').length !== 1) why.push('not_exactly_one_checked');
+  const labels = radios.map((r) => r.labelEvidenceId);
+  if (new Set(labels).size !== labels.length) why.push('shared_radio_label');
+  const opt = new Set(optionLabelIds);
+  if (opt.size !== optionLabelIds.length || opt.size !== new Set(labels).size || labels.some((l) => !opt.has(l))) why.push('options_not_one_to_one_with_radios');
+  if (opts.optionClaimsDropped || opts.optionClaims !== optionLabelIds.length) why.push('option_claim_dropped');
+  return why;
+}
+
+/**
+ * F13 discount wording (finite, reviewed list). A conditional price we cannot type ("$26.99 with
+ * Subscribe & Save", "10% off when you add …") is recorded as an UNKNOWN discount dependency, so the
+ * engine never uses the conditional price as the option's price. Matching wording is never mapped to a
+ * typed dependency here (no inference of which choice the condition names).
+ */
+export const DISCOUNT_WORDING_RE = /\b(?:discount(?:ed)?|promo(?:tional)?(?: code| price)?|coupon|voucher|\d{1,2}% off|off with|member(?:ship)? price|with (?:subscribe|subscription|membership)|subscribe (?:&|and) save|when you (?:subscribe|add|choose|select|bundle))\b/i;
+
+/** Option scope quotes, or page-level text (applies to every option), mentioning a discount → unknown dependency. */
+export function discountDependencyOf(scope: readonly ScopeQuote[], pageTexts: readonly string[]): Fact<never> | undefined {
+  const hit = scope.some((q) => DISCOUNT_WORDING_RE.test(q.quote)) || pageTexts.some((t) => DISCOUNT_WORDING_RE.test(t));
+  return hit ? unknownF('discountDependency', 'the page mentions a discount or price condition that is not modelled') : undefined;
+}
+
 type AbsenceCites = ReadonlyMap<Absence, Claims<FieldValue>>;
 
 /** Whole-sentence absence statements in the given snippets (exact cite, no surrounding clause text). */
@@ -445,7 +488,9 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     };
   });
   const seenKeys = new Set<string>();
-  const uniqueOptions = options.filter((o) => (seenKeys.has(o.optionKey) ? false : (seenKeys.add(o.optionKey), true))).slice(0, 6);
+  const deduped = options.filter((o) => (seenKeys.has(o.optionKey) ? false : (seenKeys.add(o.optionKey), true)));
+  const uniqueOptions = deduped.slice(0, 6);
+  const optionClaimsDropped = options.length !== src.options.length || deduped.length !== options.length || deduped.length !== uniqueOptions.length;
   if (uniqueOptions.length === 0) throw new RangeError('no valid option to compile');
   const cc = src.cancellation;
   const cancel = {
@@ -483,7 +528,9 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
   const built = prepared.map(({ o, scope, series, trialEnd }) => {
     const own = sc.optionScope(o.labelCite.evidenceId);
     const ids = sc.radios.length === 0 ? allIds : [...(own ?? []), ...pageIds];
-    return buildOption(o, idx, unsupported, recurrenceUnparsed, absenceCites(new Set(ids), idx), series, trialEnd, scope);
+    const b = buildOption(o, idx, unsupported, recurrenceUnparsed, absenceCites(new Set(ids), idx), series, trialEnd, scope);
+    const dep = discountDependencyOf(scope, pageIds.map((ev) => idx.byId.get(ev)?.norm ?? ''));
+    return dep ? { ...b, option: { ...b.option, discountDependency: dep } } : b;
   });
 
   // selected option: the checked radio whose label is the option's label evidence.
@@ -567,7 +614,8 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     options: built.map((b) => b.option),
     addOns,
     selectedOptionId,
-    optionsComplete: false,
+    optionsComplete: optionsCompleteSignal(capture, idx, uniqueOptions.map((o) => o.labelCite.evidenceId), { optionClaims: src.options.length, optionClaimsDropped }).length === 0
+      && !unsupportedList.includes('selected_option_not_observed'),
     cancellation,
     unsupported: unsupportedList,
     evidenceIds: evidence.map((e) => e.id),
