@@ -158,6 +158,18 @@ describe('standard-check line: worded from the standard check\'s own state (revi
     expect(text).toMatch(/^conflicts with /);
     expect(text).toContain('This differs from the result above (Depends)');
     expect(text).not.toContain('undetermined');
+    // Regression guard at the RENDERED level (confirmation review of 6b77f5c): the same real hints go
+    // through packTestsInput into the PackTests component with a differing main state. If the component
+    // or packTestsInput ever falls back to the main card's state, this fails.
+    const el = await rowsFor(ACCESS);
+    const input = packTestsInput({ packId: built.pack.packId, version: built.pack.version, trust: 'bundled-reviewed', provider: built.pack.createdWith.provider, hints: h } as never);
+    expect(input?.baseline.state).toBe('VIOLATION_FOUND');
+    act(() => root!.render(<PackTests input={input} mainState={main} />));
+    const rendered = t(el.querySelector('[data-testid=pack-baseline]'));
+    expect(rendered).toContain('Standard check (from this page): conflicts with ');
+    expect(rendered).toContain('This differs from the result above (Depends)');
+    expect(rendered).not.toContain('undetermined');
+    expect(rendered).not.toContain('the same as the result above');
   });
   it('the rendered line uses the baseline state carried by packTestsInput', async () => {
     const el = await rowsFor(ACCESS);
