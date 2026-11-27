@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { checkRef, normalizeText, scopeApplies, type Evidence, type SourceScope } from '../src/index.js';
+import { checkRef, normalizeText, scopeApplies, scopeCheck, validToReached, type Evidence, type SourceScope } from '../src/index.js';
 
 const scope: SourceScope = { merchantKey: 'fictional-trials', planId: 'annual', observedAt: '2026-11-26T00:00:00Z', language: 'en' };
 const ev: Evidence = {
@@ -32,5 +32,19 @@ describe('evidence refs', () => {
     expect(scopeApplies({ ...scope, validTo: '2026-01-01T00:00:00Z' }, scope)).toBe('does_not_apply');
     const noPlan: SourceScope = { merchantKey: scope.merchantKey, observedAt: scope.observedAt, language: scope.language };
     expect(scopeApplies(scope, noPlan)).toBe('unknown');
+  });
+  it('validTo is one shared exclusive boundary (UTC epoch seconds); scopeCheck names "expired" apart from other mismatches', () => {
+    const V = '2027-11-20T00:00:00Z';
+    expect(validToReached(V, '2027-11-19T23:59:59Z')).toBe(false);
+    expect(validToReached(V, V)).toBe(true);
+    expect(validToReached(V, '2027-11-20T00:00:01Z')).toBe(true);
+    const at = (observedAt: string): SourceScope => ({ ...scope, observedAt });
+    const fact: SourceScope = { ...scope, validTo: V };
+    expect(scopeCheck(fact, at('2027-11-19T23:59:59Z')).mismatch).toBeNull();
+    expect(scopeCheck(fact, at(V))).toEqual({ applicability: 'does_not_apply', mismatch: 'expired' });
+    expect(scopeApplies(fact, at(V))).toBe('does_not_apply');
+    expect(scopeCheck({ ...fact, merchantKey: 'other' }, at(V)).mismatch).toBe('merchant');
+    expect(scopeCheck({ ...fact, planId: 'monthly' }, at(V)).mismatch).toBe('plan');
+    expect(scopeCheck({ ...scope, validFrom: '2030-01-01T00:00:00Z' }, at(V)).mismatch).toBe('not_yet_valid');
   });
 });

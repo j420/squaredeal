@@ -15,7 +15,7 @@
  * (pure); no cloud adapter is imported here.
  */
 import type { Instant, PackTrust, PolicyPack } from '@sd/domain';
-import { BUNDLED_PACK_MANIFEST, importPack, type BundledPackEntry } from '../../../../packages/extract/src/pack/index.js';
+import { BUNDLED_PACK_MANIFEST, importPack, type BundledPackEntry, type ExpiredPackIdentity } from '../../../../packages/extract/src/pack/index.js';
 import packText from './packs/pk_sd-fixture-shop-brightline.json?raw';
 
 /** Build-time constant (build.mjs): true only for the `test` variant. Undefined outside a Vite build. */
@@ -37,4 +37,20 @@ export async function loadPack(text: string, manifest: readonly BundledPackEntry
 /** The build's bundled pack, validated now; null when this build bundles none or it fails. */
 export async function loadBundledPack(now: Instant, text: string | null = BUNDLED_PACK_TEXT): Promise<LoadedPack | null> {
   return text === null ? null : loadPack(text, BUNDLED_PACK_MANIFEST, now);
+}
+
+/**
+ * F26: a bundled pack that passed EVERY check except that its validTo has passed. Only its identity
+ * and scope are kept (no clause facts, no scenario candidates), so the panel can say which pack is
+ * out of date while applying none of its tests.
+ */
+export type ExpiredPack = ExpiredPackIdentity;
+export type BundledPackStatus = { pack: LoadedPack | null; expired: ExpiredPack | null };
+
+/** Like loadBundledPack, but keeps an expired pack's identity (and only that) when staleness is the sole rejection. */
+export async function loadBundledPackStatus(now: Instant, text: string | null = BUNDLED_PACK_TEXT): Promise<BundledPackStatus> {
+  if (text === null) return { pack: null, expired: null };
+  const r = await importPack(new TextEncoder().encode(text), BUNDLED_PACK_MANIFEST, { now, source: 'bundled' });
+  if (r.ok) return { pack: { pack: r.pack, trust: r.trust, digest: r.digest }, expired: null };
+  return { pack: null, expired: r.expired ?? null };
 }

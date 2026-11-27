@@ -9,9 +9,21 @@ import type { BundledPackEntry } from './bundledPacks.js';
 import { packDigest } from './build.js';
 import { verifyPackContent } from './verify.js';
 
+/**
+ * F26: what is kept of a pack whose ONLY rejection reason is 'scope:stale' (every other check
+ * passed): its identity and scope, so the panel can say which pack is out of date. It carries no
+ * clause facts and no scenario candidates, so none of its tests can be applied (fail closed).
+ */
+export type ExpiredPackIdentity = {
+  packId: string; version: string; trust: PackTrust; digest: string;
+  scope: PolicyPack['scope'];
+  provider: PolicyPack['createdWith']['provider'];
+  tooling?: string;
+};
+
 export type ImportResult =
   | { ok: true; pack: PolicyPack; trust: PackTrust; digest: string }
-  | { ok: false; reasons: string[] };
+  | { ok: false; reasons: string[]; expired?: ExpiredPackIdentity };
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -60,8 +72,15 @@ export async function importPack(bytes: Uint8Array, bundledManifest: readonly Bu
     // e.g. lone surrogates or -0, which have no canonical form we implement: fail closed.
     return { ok: false, reasons: ['non_canonical_value'] };
   }
-  if (issues.length > 0) return { ok: false, reasons: issues };
   const reviewed = bundledManifest.some((m) => m.digest === digest && m.packId === pack.packId && m.version === pack.version);
   const trust: PackTrust = reviewed ? 'bundled-reviewed' : opts.source === 'bundled' ? 'bundled-unreviewed' : 'imported-candidate';
+  if (issues.length === 1 && issues[0] === 'scope:stale') {
+    const cw = pack.createdWith;
+    return {
+      ok: false, reasons: issues,
+      expired: { packId: pack.packId, version: pack.version, trust, digest, scope: pack.scope, provider: cw.provider, ...(cw.provider === 'developer-authored' ? { tooling: cw.tooling } : {}) },
+    };
+  }
+  if (issues.length > 0) return { ok: false, reasons: issues };
   return { ok: true, pack, trust, digest };
 }

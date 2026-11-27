@@ -24,13 +24,13 @@
  *    cleared when the result goes stale, without an intent, or when the engine cannot run.
  */
 import type { CaptureResult, Evidence, Fact, InferenceFailure, InferenceOutcome, Instant, Intent, Offer, OfferProposal, ResultSource, SelectionResult, SelectionStatus } from '@sd/domain';
-import { epochSec, scopeApplies } from '@sd/domain';
+import { epochSec, scopeCheck, validToReached, type SourceScope } from '@sd/domain';
 import type { EngineDecision, PromiseTest, TrueTotal } from '@sd/engine';
 import { evaluate, fieldDescriptors, planExits, testPromise, trueTotal } from '@sd/engine';
 import type { ClaimSet } from '@sd/extract';
 import { extractPromises } from '@sd/extract';
 import { packToEngineHints, type EngineHints } from '../../../../packages/extract/src/pack/index.js';
-import type { LoadedPack } from './bundled-pack.js';
+import type { ExpiredPack, LoadedPack } from './bundled-pack.js';
 import { combineCapture, findingText, huntTarget, judgeSelection, relabelEvidence, type AppliedSelection } from './evidence-hunter.js';
 import { exitPlanFor } from './exit-plan.js';
 
@@ -114,6 +114,11 @@ export type PanelState =
       verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null;
       /** Candidate tests from the bundled pack for THIS offer (null: no pack, no intent, or it does not apply). */
       packTests: PackTests | null;
+      /**
+       * F26: a pack for THIS merchant/plan/region that was NOT used because its validTo has passed
+       * (by the page's read time or by the controller clock). Identity only; packTests is then null.
+       */
+      packNotUsed: PackNotUsed | null;
       /** F03: one engine testPromise result per extracted promise sentence (max 3); [] = none found; null = not run. */
       promiseTests: PromiseTest[] | null;
       hunt: HuntState;
@@ -125,6 +130,8 @@ export type ControllerDeps = {
   selection?: SelectionPort | null;
   /** A pack already validated by the importer (bundled-pack.ts); its trust is the importer's. */
   pack?: LoadedPack | null;
+  /** F26: a bundled pack rejected ONLY because its validTo had passed at load: identity and scope, no tests. */
+  expiredPack?: ExpiredPack | null;
 };
 
 /** What the panel shows for pack tests: the pack identity plus packToEngineHints' own output. */
@@ -140,7 +147,10 @@ export type PackTests = {
   hints: EngineHints;
 };
 
-type Computed = { verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null; packTests: PackTests | null; cancelAt: Instant | null; promiseTests: PromiseTest[] | null };
+/** F26: an out-of-date pack that was not used. No hints: none of its tests ran. */
+export type PackNotUsed = Omit<PackTests, 'hints' | 'validTo'> & { validTo: Instant; reason: 'expired' };
+
+type Computed = { verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null; packTests: PackTests | null; packNotUsed: PackNotUsed | null; cancelAt: Instant | null; promiseTests: PromiseTest[] | null };
 
 /** Most promise sentences tested per page (each runs three engine plans); same as the web preview. */
 export const MAX_PROMISES = 3;
@@ -188,7 +198,7 @@ export class PanelController {
     const s = this.#state;
     if (s.phase === 'capturing' || s.phase === 'extracting') { this.#set({ phase: 'interrupted' }); return; }
     if ((s.phase === 'ready' || s.phase === 'stale') && s.capture.revision !== rev) {
-      this.#set({ ...s, phase: 'stale', verify: s.verify ? evaluateStale(s, this.#deps.now()) : null, plan: null, packTests: null, promiseTests: null });
+      this.#set({ ...s, phase: 'stale', verify: s.verify ? evaluateStale(s, this.#deps.now()) : null, plan: null, packTests: null, packNotUsed: null, promiseTests: null });
     }
   }
 
@@ -455,19 +465,45 @@ export class PanelController {
    * that made the whole check UNAVAILABLE). `cancelAt` returned is the request actually modeled.
    */
   #compute(offer: Offer, intent: Intent | null, capture: CaptureResult, evidence: readonly Evidence[]): Computed {
-    if (!intent) return { verify: null, plan: null, total: null, packTests: null, cancelAt: this.#cancelAt, promiseTests: null };
+    if (!intent) return { verify: null, plan: null, total: null, packTests: null, packNotUsed: null, cancelAt: this.#cancelAt, promiseTests: null };
     const now = this.#deps.now();
     const input = { offer, intent, now };
     const cancelAt = this.#cancelAt !== null && epochSec(this.#cancelAt) < epochSec(now) ? now : this.#cancelAt;
     const plan = { optionId: offer.selectedOptionId, addOnIds: offer.addOns.filter((a) => a.initiallySelected).map((a) => a.id), purchaseAt: now, cancelRequestAt: cancelAt };
-    let base: Omit<Computed, 'packTests' | 'promiseTests'>;
+    let base: Omit<Computed, 'packTests' | 'packNotUsed' | 'promiseTests'>;
     try {
       base = { verify: evaluate({ ...input, plans: [plan] }), plan: exitPlanFor(input), total: trueTotal(input), cancelAt };
     } catch {
       // EngineInputError: the compiled offer/intent is outside what the engine accepts. Fail closed (no pack tests either).
-      try { return { verify: evaluate({ ...input, unavailable: true }), plan: null, total: null, packTests: null, cancelAt, promiseTests: null }; } catch { return { verify: null, plan: null, total: null, packTests: null, cancelAt, promiseTests: null }; }
+      try { return { verify: evaluate({ ...input, unavailable: true }), plan: null, total: null, packTests: null, packNotUsed: null, cancelAt, promiseTests: null }; } catch { return { verify: null, plan: null, total: null, packTests: null, packNotUsed: null, cancelAt, promiseTests: null }; }
     }
-    return { ...base, packTests: this.#packTests(offer, intent, now), promiseTests: promiseTestsFor(offer, intent, now, capture, evidence) };
+    const notUsed = this.#packNotUsed(offer, now);
+    return { ...base, packTests: notUsed ? null : this.#packTests(offer, intent, now), packNotUsed: notUsed, promiseTests: promiseTestsFor(offer, intent, now, capture, evidence) };
+  }
+
+  /**
+   * F26: the pack (validated, or rejected at load only for staleness) is for this merchant, plan
+   * and region, but its validTo has passed — by the page's read time (offer.scope.observedAt) or by
+   * the controller clock — under the shared exclusive rule (domain validToReached). It is then shown
+   * as out of date and NONE of its tests run. Any other scope mismatch → null (no pack shown).
+   */
+  #packNotUsed(offer: Offer, now: Instant): PackNotUsed | null {
+    const p = this.#deps.pack;
+    const id = p
+      ? { packId: p.pack.packId, version: p.pack.version, trust: p.trust, digest: p.digest, scope: p.pack.scope, provider: p.pack.createdWith.provider, tooling: p.pack.createdWith.provider === 'developer-authored' ? p.pack.createdWith.tooling : undefined }
+      : this.#deps.expiredPack ?? null;
+    if (!id) return null;
+    const sc: SourceScope = id.scope;
+    if (sc.validTo === undefined) return null;
+    const { mismatch } = scopeCheck(sc, offer.scope);
+    if (mismatch === 'merchant' || mismatch === 'plan' || mismatch === 'region') return null;
+    // No validated pack means `id` is the load-time expired identity: expired by construction.
+    const expired = !p || mismatch === 'expired' || validToReached(sc.validTo, now);
+    if (!expired) return null;
+    return {
+      packId: id.packId, version: id.version, trust: id.trust, digest: id.digest, provider: id.provider, ...(id.tooling !== undefined ? { tooling: id.tooling } : {}),
+      builtAt: sc.observedAt, validTo: sc.validTo, now, reason: 'expired',
+    };
   }
 
   /**
@@ -477,7 +513,8 @@ export class PanelController {
    */
   #packTests(offer: Offer, intent: Intent, now: Instant): PackTests | null {
     const p = this.#deps.pack;
-    if (!p || scopeApplies(p.pack.scope, offer.scope) === 'does_not_apply') return null;
+    if (!p || scopeCheck(p.pack.scope, offer.scope).applicability === 'does_not_apply') return null;
+    if (p.pack.scope.validTo !== undefined && validToReached(p.pack.scope.validTo, now)) return null; // F26: never applied once expired
     try {
       const hints = packToEngineHints({ pack: p.pack, trust: p.trust, offer, intent, now, zone: 'UTC', engine: { evaluate, planExits } });
       if (hints.applicability === 'does_not_apply') return null;

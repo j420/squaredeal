@@ -3,7 +3,7 @@
  * driven only by the `source` the adapter returned (read from the SDK response); missing or
  * contradictory metadata renders "Unknown source", and a cloud source can never get the device label.
  */
-import { Temporal, type Instant, type InferenceFailure, type InferenceOutcome, type PackTrust, type ResultSource } from '@sd/domain';
+import { Temporal, validToReached, type Instant, type InferenceFailure, type InferenceOutcome, type PackTrust, type ResultSource } from '@sd/domain';
 import { shortDigest } from './format.js';
 
 export type LocalLaneInput =
@@ -60,6 +60,8 @@ export type PackInput = {
   packId: string; version: string; trust: PackTrust; digest: string; provider?: PackProvider; tooling?: string;
   /** F26: when the pack was built (its scope.observedAt), its validTo, and the clock reading to age it by. */
   builtAt?: Instant; validTo?: Instant; now?: Instant;
+  /** F26: the pack was NOT used ('expired': its validTo had passed). None of its tests were applied. */
+  notUsed?: 'expired';
 } | null | undefined;
 export type PackProvider = 'firebase-ai-logic' | 'developer-authored';
 /** age: null when builtAt/now are not supplied (never a guessed age). */
@@ -101,29 +103,39 @@ const ymd = (i: Instant): string => { try { return Temporal.Instant.from(i).toZo
 
 /**
  * F26 cache age: whole days elapsed (floor) from builtAt to now, and validity against validTo
- * (exclusive: at or after validTo the pack is stale). Missing inputs → no age, or "valid-until not
- * stated"; a builtAt after now (clock skew) → age unknown, never a negative age. Stale whenever
- * validTo has passed or the age is unknown, so an unmeasurable pack is never shown as current.
+ * under the shared domain rule `validToReached` (validTo EXCLUSIVE: out of date at exactly validTo
+ * and after it — the same rule the importer and scopeApplies use, so the label
+ * never says "out of date" for a pack whose tests were applied). Missing inputs → no age, or
+ * "valid-until not stated"; a builtAt after now (clock skew) → age unknown, never a negative age.
+ * Stale whenever validTo has passed or the age is unknown, so an unmeasurable pack is never shown
+ * as current. `notUsed: 'expired'` (the controller applied none of its tests because validTo had
+ * passed, possibly by the page's read time) always words it as out of date and not used.
  */
-export function packAge(builtAt: Instant | undefined, validTo: Instant | undefined, now: Instant | undefined): PackAge | null {
+export function packAge(builtAt: Instant | undefined, validTo: Instant | undefined, now: Instant | undefined, notUsed?: 'expired'): PackAge | null {
   if (builtAt === undefined || now === undefined) return null;
   const b = epochS(builtAt), n = epochS(now), v = validTo === undefined ? null : epochS(validTo);
+  const notUsedText = notUsed === 'expired' && validTo !== undefined && v !== null
+    ? `out of date since ${ymd(validTo)} and was not used: none of its tests were applied.` : null;
   if (b === null || n === null || (validTo !== undefined && v === null)) return { text: 'Pack age unknown (unreadable date).', stale: true, ageDays: null };
-  if (b > n) return { text: `Pack build date ${ymd(builtAt)} is after this device’s clock; its age is unknown.`, stale: true, ageDays: null };
+  if (b > n) return { text: `Pack build date ${ymd(builtAt)} is after this device’s clock; its age is unknown.${notUsedText ? ` It is ${notUsedText}` : ''}`, stale: true, ageDays: null };
   const days = Math.floor((n - b) / DAY_S);
   const built = days === 0 ? `Built less than a day ago (${ymd(builtAt)})` : `Built ${days} day${days === 1 ? '' : 's'} ago (${ymd(builtAt)})`;
   if (v === null || validTo === undefined) return { text: `${built}; no valid-until date stated, so treat it as possibly out of date.`, stale: true, ageDays: days };
-  if (n >= v) return { text: `${built}; out of date since ${ymd(validTo)} — its tests should not be relied on.`, stale: true, ageDays: days };
+  if (notUsedText) return { text: `${built}; ${notUsedText}`, stale: true, ageDays: days };
+  if (validToReached(validTo, now)) return { text: `${built}; out of date since ${ymd(validTo)} — its tests should not be relied on.`, stale: true, ageDays: days };
   return { text: `${built}; valid until ${ymd(validTo)}.`, stale: false, ageDays: days };
 }
 
 export function packLaneView(p: PackInput): PackLaneView {
   if (!p) return { label: 'No public pack', detail: 'Only the page itself was used.', tone: 'neutral', fingerprint: null, age: null };
-  const age = packAge(p.builtAt, p.validTo, p.now);
+  const age = packAge(p.builtAt, p.validTo, p.now, p.notUsed);
   return {
     label: `${p.packId} v${p.version}`,
-    detail: `${PACK_TRUST_TEXT[p.trust]}. ${packOriginText(p.provider, p.trust, p.tooling)}.${age ? ` ${age.text}` : ''}`,
-    tone: p.trust === 'bundled-reviewed' && !age?.stale ? 'neutral' : 'warning',
+    // Not used (out of date): that comes first, so it is never read as a pack whose tests ran.
+    detail: p.notUsed
+      ? `${age ? age.text : 'Out of date and not used: none of its tests were applied.'} ${PACK_TRUST_TEXT[p.trust]}. ${packOriginText(p.provider, p.trust, p.tooling)}.`
+      : `${PACK_TRUST_TEXT[p.trust]}. ${packOriginText(p.provider, p.trust, p.tooling)}.${age ? ` ${age.text}` : ''}`,
+    tone: p.trust === 'bundled-reviewed' && !age?.stale && !p.notUsed ? 'neutral' : 'warning',
     fingerprint: shortDigest(p.digest),
     age,
   };

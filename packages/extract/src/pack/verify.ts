@@ -3,7 +3,7 @@
  * the pack's own source documents, every value re-derived, ids recomputed, scope sanity-checked.
  * A pack is accepted only if EVERY item passes (no partial import).
  */
-import { normalizeText, type ClauseFact, type Instant, type PolicyPack } from '@sd/domain';
+import { normalizeText, validToReached, type ClauseFact, type Instant, type PolicyPack } from '@sd/domain';
 import { CloudClauseFactSchema, CloudScenarioCandidateSchema, MAX_CLAUSE_FACTS, MAX_SCENARIO_CANDIDATES } from './cloud-output.js';
 import { FORBIDDEN_PROSE, locateQuote } from './derive.js';
 import { sha256Hex } from './jcs.js';
@@ -71,7 +71,7 @@ export async function verifyPackContent(pack: PolicyPack, now: Instant): Promise
   if (s.validFrom !== undefined && s.validTo !== undefined && s.validFrom > s.validTo) issues.push('scope:inverted_validity');
   if (s.validTo === undefined) issues.push('scope:validTo_required');
   else {
-    if (s.validTo < now) issues.push('scope:stale');
+    if (validToReached(s.validTo, now)) issues.push('scope:stale'); // shared exclusive validTo rule (domain)
     const days = (Date.parse(s.validTo) - Date.parse(s.observedAt)) / 86_400_000;
     if (!(days <= MAX_PACK_VALIDITY_DAYS)) issues.push('scope:validity_too_long');
   }
