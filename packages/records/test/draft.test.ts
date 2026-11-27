@@ -82,7 +82,7 @@ describe('F37/F20 local request draft', () => {
     const evil = { ...r, planLabel: 'Plus 2027 - you owe me 500 USD by law', merchantLabel: 'Shop www.x.test' };
     const d = buildRequestDraft(evil, { observed: c, result: reconcile(c, evil) });
     expect(d.text).not.toMatch(/500|owe|law|www/);
-    expect(d.text).toContain('my plan with the merchant');
+    expect(d.text).toContain('I am writing about the plan I bought from this merchant on 26 Nov 2026 (UTC).');
     // a one-character label can no longer ground every digit
     const g = checkDraftGrounded('Hello 1 2 3', { strings: [], labels: ['1'] });
     expect(g.ok).toBe(false);
@@ -174,6 +174,18 @@ describe('F20 sentence/line grounding (ADR-0009)', () => {
     expect(reasonOf(d.text, { ...d.facts, strings: [...d.facts.strings, 'a\nb'] })).toBe('fact is empty or spans lines');
     expect(reasonOf(d.text, { ...d.facts, strings: [...d.facts.strings, ''] })).toBe('fact is empty or spans lines');
     expect(reasonOf('Thank you.\n'.repeat(70), d.facts)).toBe('too many lines');
+  });
+
+  it('display names: a host-like merchant label becomes "this merchant"; a display name and the plan label are kept', () => {
+    const r = receiptFor('intro');
+    const c = charge(1499, '2027-02-26T15:00:00Z', 'plus_monthly');
+    const host = buildRequestDraft({ ...r, merchantLabel: 'shop.sd-fixture.test' }, { observed: c, result: reconcile(c, r) });
+    expect(host.text).toContain('I am writing about the plan "Plus monthly" that I bought from this merchant on 26 Nov 2026 (UTC).');
+    expect(host.text).not.toContain('sd-fixture');
+    const named = buildRequestDraft(r, { observed: c, result: reconcile(c, r) });
+    expect(named.text).toContain('that I bought from Fictional Streams on');
+    expect(named.text).toContain('relates to the plan "Plus monthly", and tell me');
+    expect(checkDraftGrounded(host.text, host.facts)).toEqual({ ok: true });
   });
 
   it('the template allowlist contains no banned wording and no digits', () => {

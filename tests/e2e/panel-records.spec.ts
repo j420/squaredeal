@@ -80,6 +80,9 @@ test('save a record → user-reported charges reconciled → draft → .ics down
   const draft = rec.getByLabel('Message you can copy (Square Deal does not send it)');
   await expect(draft).toHaveValue(/It appears to match the terms I saved at purchase\./);
   await expect(draft).not.toHaveValue(/doesn't match|never|not disclosed/);
+  // The saved site name is not a merchant display name: the draft says "this merchant" and quotes the plan label.
+  await expect(draft).toHaveValue(/I am writing about the plan "[^"]+" that I bought from this merchant on /);
+  await expect(draft).not.toHaveValue(/sd-fixture/);
   const copyBtn = rec.getByRole('button', { name: 'Copy', exact: true });
   await expect(copyBtn).toBeDisabled();
   const original = await draft.inputValue();

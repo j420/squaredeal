@@ -103,7 +103,8 @@ function fillText(el: Element, value: string): void {
   act(() => { setter.call(ta, value); ta.dispatchEvent(new Event('input', { bubbles: true })); });
 }
 /** Site and plan labels as shown in "What you saw" (the draft's only label slots). */
-const shownLabels = (sec: Element): string[] => [...sec.querySelectorAll('.sd-receipt__facts dd')].slice(1, 3).map((d) => d.textContent ?? '');
+/** The draft's label slots: the plan as shown, and "this merchant" (the panel saves the site name, not a display name). */
+const shownLabels = (sec: Element): string[] => ['this merchant', sec.querySelectorAll('.sd-receipt__facts dd')[2]?.textContent ?? ''];
 const ASK = 'Ask the merchant about this charge';
 async function reportCharge(sec: Element, amount: string, day: string): Promise<void> {
   fill(sec, 'Amount (US dollars)', amount);
@@ -168,7 +169,10 @@ describe('panel step 4: saved record, user reports, reconciliation, reminder, dr
     const ta = sec.querySelector('textarea');
     if (!ta) throw new Error('no draft');
     expect(ta.value).toContain('I noticed a charge of $119.88 on 3 Dec 2026 (UTC). It appears to match the terms I saved at purchase.');
-    expect(ta.value).toContain('Could you please confirm that this charge relates to my');
+    expect(ta.value).toContain('Could you please confirm that this charge relates to the plan "Annual membership"');
+    // A bare site name is not a merchant display name: the draft says "this merchant".
+    expect(ta.value).toContain('I am writing about the plan "Annual membership" that I bought from this merchant on 26 Nov 2026 (UTC).');
+    expect(ta.value).not.toContain('store.example.test');
     expect(ta.value).not.toMatch(/doesn't match|never|not disclosed|without|unauthori[sz]ed|refund/i);
     expect(button(sec, 'Copy').disabled).toBe(true);
     fillText(sec, `${ta.value}\nYou never disclosed the renewal.`);

@@ -59,7 +59,8 @@ const CHARGE_PHRASES: readonly DraftLineTemplate[] = [
 /** Every line `buildRequestDraft` can produce. Edit together with buildRequestDraft (tests pin both). */
 export const LOCAL_DRAFT_LINES: readonly DraftLineTemplate[] = [
   ['Hello,'],
-  ['I am writing about my ', L, ' with ', L, ', purchased on ', F, '.'],
+  ['I am writing about the plan "', L, '" that I bought from ', L, ' on ', F, '.'],
+  ['I am writing about the plan I bought from ', L, ' on ', F, '.'],
   ...CHARGE_PHRASES.flatMap((c) => [
     ['I noticed ', ...c, '. It appears to match the terms I saved at purchase.'],
     ['I noticed ', ...c, ". It doesn't match what I saved when I made this purchase."],
@@ -68,7 +69,8 @@ export const LOCAL_DRAFT_LINES: readonly DraftLineTemplate[] = [
   ['The terms I saved say:'],
   ['"', F, '"'],
   ['I do not have the original wording of the terms saved.'],
-  ['Could you please confirm that this charge relates to my ', L, ', and tell me when the next charge is scheduled?'],
+  ['Could you please confirm that this charge relates to the plan "', L, '", and tell me when the next charge is scheduled?'],
+  ['Could you please confirm that this charge relates to this plan, and tell me when the next charge is scheduled?'],
   ['Could you please explain what this charge is for and which plan it relates to?'],
   ['Could you please tell me which plan or purchase this charge relates to?'],
   ['Thank you.'],
@@ -86,6 +88,11 @@ function matchLine(line: string, tpl: DraftLineTemplate, facts: DraftFacts, i = 
 
 const MAX_DRAFT_CHARS = 8000;
 const MAX_DRAFT_LINES = 64;
+
+/** A bare host or site name (no spaces, dotted labels), not a display name. */
+export function hostLike(label: string): boolean {
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(label.trim());
+}
 
 export function checkDraftGrounded(text: string, facts: DraftFacts, lines: readonly DraftLineTemplate[] = LOCAL_DRAFT_LINES): { ok: true } | { ok: false; reason: string } {
   for (const l of facts.labels) if (!labelUsable(l)) return { ok: false, reason: 'unusable label' };
@@ -130,8 +137,10 @@ export function buildRequestDraft(receipt: ReceiptRecord, rec: { observed: Obser
   const zone = receipt.decision.zone;
   // Review M-3: untrusted labels with digits, links or banned wording fall back to neutral wording.
   const m = sanitizeLabel(receipt.merchantLabel, 60), pl = sanitizeLabel(receipt.planLabel, 60);
-  const merchant = labelUsable(m) ? m : 'the merchant';
-  const plan = labelUsable(pl) ? pl : 'plan';
+  // A merchant label is used only when it reads as a display name; a bare site or host name
+  // ("shop.example.test", which is what the panel saves today) becomes "this merchant".
+  const merchant = labelUsable(m) && !hostLike(m) ? m : 'this merchant';
+  const plan = labelUsable(pl) ? pl : null;
   const purchased = formatDay(receipt.purchaseAt, zone);
   const amount = rec.observed.amount ? formatMoney(rec.observed.amount) : null;
   const when = rec.observed.at ? formatTimePoint(rec.observed.at) : null;
@@ -143,10 +152,14 @@ export function buildRequestDraft(receipt: ReceiptRecord, rec: { observed: Obser
 
   const charge = amount && when ? `a charge of ${amount} on ${when}` : amount ? `a charge of ${amount} (date not recorded)` : when ? `a charge on ${when} (amount not recorded)` : 'a charge (amount and date not recorded)';
   const quoted = quotes.length > 0 ? ['', 'The terms I saved say:', ...quotes.map((q) => `"${q}"`)] : ['', 'I do not have the original wording of the terms saved.'];
-  const lines: string[] = ['Hello,', '', `I am writing about my ${plan} with ${merchant}, purchased on ${purchased}.`, ''];
+  const lines: string[] = ['Hello,', '', plan !== null
+    ? `I am writing about the plan "${plan}" that I bought from ${merchant} on ${purchased}.`
+    : `I am writing about the plan I bought from ${merchant} on ${purchased}.`, ''];
   if (rec.result.modelConsistency === 'consistent') {
     lines.push(`I noticed ${charge}. It appears to match the terms I saved at purchase.`, ...quoted, '',
-      `Could you please confirm that this charge relates to my ${plan}, and tell me when the next charge is scheduled?`);
+      plan !== null
+        ? `Could you please confirm that this charge relates to the plan "${plan}", and tell me when the next charge is scheduled?`
+        : 'Could you please confirm that this charge relates to this plan, and tell me when the next charge is scheduled?');
   } else if (rec.result.modelConsistency === 'discrepancy') {
     lines.push(`I noticed ${charge}. It doesn't match what I saved when I made this purchase.`, ...quoted, '',
       'Could you please explain what this charge is for and which plan it relates to?');
@@ -156,7 +169,7 @@ export function buildRequestDraft(receipt: ReceiptRecord, rec: { observed: Obser
   }
   lines.push('', 'Thank you.');
   const text = lines.join('\n');
-  const facts: DraftFacts = { strings: [purchased, ...(amount ? [amount] : []), ...(when ? [when] : []), ...quotes], labels: [merchant, plan] };
+  const facts: DraftFacts = { strings: [purchased, ...(amount ? [amount] : []), ...(when ? [when] : []), ...quotes], labels: [merchant, ...(plan !== null ? [plan] : [])] };
   const g = checkDraftGrounded(text, facts);
   if (!g.ok) throw new DraftGroundingError(g.reason);
   return { text, facts, kind: rec.result.modelConsistency };

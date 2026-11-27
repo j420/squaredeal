@@ -43,7 +43,20 @@ test('case file: approve freezes a digest, an edit invalidates it, re-approve fr
   await page.getByRole('button', { name: 'Case File (synthetic)' }).click();
   await expect(page.getByText(/Cloud not configured/)).toBeVisible();
 
+  // Judge-walkthrough wording: plain field names and case kind, no internal fact ids in the visible text.
+  await expect(page.getByText('The charge matches the saved terms (for example, a renewal that was disclosed)')).toBeVisible();
+  const mainText = (await page.locator('section[aria-labelledby="cf-case"]').innerText());
+  expect(mainText).not.toMatch(/\bf_[a-z_]+\b|Case kind: consistent/);
+  // Inputs are wide enough at desktop width to show the whole value; renewal terms are a fixed choice.
+  const box = await page.getByLabel(/Purchase date/).boundingBox();
+  expect(box?.width ?? 0).toBeGreaterThan(300);
+  await expect(page.getByLabel(/Renewal terms/)).toHaveValue('renews automatically, disclosed at purchase');
+  // An ISO date (the format the hint shows) is accepted and rewritten to the payload format.
   const payload = page.getByLabel('Exact payload JSON');
+  await page.getByLabel(/Purchase date/).fill('2026-11-21');
+  await expect(payload).toContainText('"text":"21 Nov 2026 (UTC)"');
+  await page.getByLabel(/Purchase date/).fill('2026-11-20');
+  await expect(payload).toContainText('"text":"20 Nov 2026 (UTC)"');
   const send = page.getByRole('button', { name: /Send approved payload/ });
   const frozen = page.getByText(/Frozen: SHA-256 [0-9a-f]{64}/);
   await expect(send).toBeDisabled();
@@ -82,6 +95,7 @@ test('case file: approve freezes a digest, an edit invalidates it, re-approve fr
   // 5. An invalid edit cannot be approved at all.
   await page.getByLabel(/Charge date/).fill('31 Feb 2027 (UTC)');
   await expect(page.getByText(/bad_format:charge_date/)).toBeVisible();
+  await expect(page.getByText('Charge date: not in the expected format. Use a day like 20 Nov 2026 (UTC), or 2026-11-20.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Approve again' })).toBeDisabled();
   await expect(send).toBeDisabled();
 

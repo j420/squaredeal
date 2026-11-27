@@ -13,7 +13,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { InferenceOutcome, Instant } from '@sd/domain';
 import {
-  C3_REVIEW_CASE_FILE, C3_SYNTHETIC_CASES, C3_TEMPLATES, c3Document, c3DraftFacts, checkC3Payload, validateC3Choice, type C3Output, type C3Payload,
+  C3_RENEWAL_TERMS, C3_REVIEW_CASE_FILE, C3_SYNTHETIC_CASES, C3_TEMPLATES, c3Document, c3DraftFacts, checkC3Payload, parseC3Day, validateC3Choice,
+  type C3Output, type C3Payload,
 } from '@sd/ai-cloud';
 import {
   approveDraft, checkDraftGrounded, isApprovalCurrent, type DraftApproval, type DraftLineTemplate,
@@ -30,6 +31,52 @@ const ROLE_TEXT: Record<C3Payload['facts'][number]['role'], string> = {
   purchase_date: 'Purchase date', charge_amount: 'Charge amount', charge_date: 'Charge date',
   saved_recurring_amount: 'Saved recurring amount', saved_next_charge_date: 'Saved next charge date', cancel_request_date: 'Cancellation request date', renewal_terms: 'Renewal terms',
 };
+type Role = C3Payload['facts'][number]['role'];
+const DATE_ROLES: readonly Role[] = ['purchase_date', 'charge_date', 'saved_next_charge_date', 'cancel_request_date'];
+const AMOUNT_ROLES: readonly Role[] = ['charge_amount', 'saved_recurring_amount'];
+/** The format each field takes, as shown next to it and in its error. */
+export function formatHint(role: Role): string {
+  if (DATE_ROLES.includes(role)) return 'a day like 20 Nov 2026 (UTC), or 2026-11-20';
+  if (AMOUNT_ROLES.includes(role)) return 'an amount like $119.88 or EUR 34.99';
+  return 'one of the listed choices';
+}
+/** Case kinds in plain words (the kind itself is computed, never chosen by the model). */
+export const KIND_TEXT: Record<C3Payload['kind'], string> = {
+  consistent: 'The charge matches the saved terms (for example, a renewal that was disclosed)',
+  discrepancy: 'The charge differs from the saved terms',
+  unresolved: 'Not enough information to match the charge to the saved terms',
+};
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/**
+ * Accept the ISO form the hint shows ("2026-11-20") for a date field: rewritten to the payload's
+ * day format in the zone the field already uses (UTC if none). The rewritten text is what the
+ * preview shows and what is approved; impossible dates are still refused by the payload check.
+ */
+export function normalizeFactInput(role: Role, text: string, previous: string): string {
+  const m = /^\s*(\d{4})-(\d{2})-(\d{2})\s*$/.exec(text);
+  if (!DATE_ROLES.includes(role) || !m) return text;
+  const mon = MONTHS[Number(m[2]) - 1];
+  if (!mon) return text;
+  const zone = parseC3Day(previous)?.zone ?? 'UTC';
+  return `${Number(m[3])} ${mon} ${m[1]} (${zone})`;
+}
+/** A payload check reason in plain words; the code stays visible (small) for reference. */
+export function reasonText(code: string): string {
+  const bad = /^bad_format:(.+)$/.exec(code);
+  if (bad) {
+    const role = bad[1] as Role;
+    return `${ROLE_TEXT[role] ?? 'A field'}: not in the expected format. Use ${formatHint(role)}.`;
+  }
+  switch (code) {
+    case 'kind_contradicts_facts': return 'The amounts don’t fit this case: for a matching charge both amounts must be equal; for a differing charge they must differ.';
+    case 'kind_not_supported_by_facts': return 'A matching charge needs both the charge amount and the saved recurring amount.';
+    case 'mixed_currency': return 'The amounts are in different currencies; this case cannot compare them (nothing is converted).';
+    case 'mixed_zones': return 'All dates must use the same time zone.';
+    case 'charge_before_purchase': return 'The charge date is before the purchase date.';
+    case 'payload_too_large': return 'The case is too large to send.';
+    default: return 'The case is not valid.';
+  }
+}
 export const TEST_GENERATOR_LABEL = 'Test generator (not a real model)';
 export const DRAFT_FILENAME = 'case-file-draft-synthetic.txt';
 
@@ -119,7 +166,7 @@ export function CaseFile({ cloud, clock, testGenerator }: Props) {
     setCaseIdx(i); setCandidate(structuredClone(c.payload)); setApproval(null); clearOutput();
   };
   const editFact = (i: number, text: string) => {
-    setCandidate((c) => ({ ...c, facts: c.facts.map((f, j) => (j === i ? { ...f, text } : f)) }));
+    setCandidate((c) => ({ ...c, facts: c.facts.map((f, j) => (j === i ? { ...f, text: normalizeFactInput(f.role, text, f.text) } : f)) }));
     clearOutput();
   };
   const approve = async () => {
@@ -176,17 +223,29 @@ export function CaseFile({ cloud, clock, testGenerator }: Props) {
           </fieldset>
           <p className="muted">Only these typed fields are sent: dates, amounts, a renewal-terms enum and two fixed fictional labels. No page text, quotes or free text.</p>
           <ul className="cards" aria-label="Semantic fields">
-            <li className="card">Merchant label: <strong>{candidate.labels.merchant}</strong></li>
-            <li className="card">Plan label: <strong>{candidate.labels.plan}</strong></li>
-            <li className="card">Case kind: <strong>{candidate.kind}</strong></li>
+            <li className="card">Merchant (fictional): <strong>{candidate.labels.merchant}</strong></li>
+            <li className="card">Plan: <strong>{candidate.labels.plan}</strong></li>
+            <li className="card">What the local check found: <strong>{KIND_TEXT[candidate.kind]}</strong></li>
             {candidate.facts.map((f, i) => (
               <li key={f.id} className="card">
-                <label htmlFor={`cf-fact-${f.id}`}>{ROLE_TEXT[f.role]} <code>{f.id}</code></label><br />
-                <input id={`cf-fact-${f.id}`} type="text" value={f.text} disabled={busy} spellCheck={false} autoComplete="off" onChange={(e) => editFact(i, e.target.value)} />
+                <label htmlFor={`cf-fact-${f.id}`}>{ROLE_TEXT[f.role]}</label>{' '}
+                <span className="muted" id={`cf-hint-${f.id}`}>({formatHint(f.role)})</span><br />
+                {f.role === 'renewal_terms' ? (
+                  <select id={`cf-fact-${f.id}`} className="cf-fact" value={f.text} disabled={busy} aria-describedby={`cf-hint-${f.id}`} onChange={(e) => editFact(i, e.target.value)}>
+                    {C3_RENEWAL_TERMS.map((t) => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                ) : (
+                  <input id={`cf-fact-${f.id}`} className="cf-fact" type="text" value={f.text} disabled={busy} spellCheck={false} autoComplete="off" aria-describedby={`cf-hint-${f.id}`} onChange={(e) => editFact(i, e.target.value)} />
+                )}
               </li>
             ))}
           </ul>
-          {!check.ok ? <p className="fail" role="alert">✗ Payload invalid: <code>{check.reasons.join(', ')}</code>. It cannot be approved or sent.</p> : null}
+          {!check.ok ? (
+            <div className="fail" role="alert">
+              <p>✗ This case can&apos;t be approved or sent yet:</p>
+              <ul>{check.reasons.map((r) => <li key={r}>{reasonText(r)} <code className="muted">{r}</code></li>)}</ul>
+            </div>
+          ) : null}
         </section>
 
         <section aria-labelledby="cf-payload">
