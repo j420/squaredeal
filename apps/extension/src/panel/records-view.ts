@@ -90,6 +90,7 @@ const REASON_TEXT: Readonly<Record<ReconReason, string>> = {
   zone_not_evidenced_day_differs: 'the saved page didn’t state its time zone, and in some time zones the saved charge falls on a different day',
   after_reported_cancellation: 'it is dated after the cancellation confirmation you reported, so the saved charge it would match should not have happened',
   cancel_effective_time_unknown: 'you reported a cancellation confirmation without a date, so it is not known whether this charge came after it',
+  same_day_as_reported_cancellation: 'the saved charge it would match falls on the day you reported the cancellation confirmation, so it is not known which came first',
 };
 export const reasonText = (r: ReconReason): string => REASON_TEXT[r];
 

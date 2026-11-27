@@ -231,6 +231,16 @@ describe('review WP5: an effective cancellation is an input to reconciliation (F
     expect(reconcile(charge(999, '2026-11-26T12:00:00Z'), intro, new Set(), { kind: 'unknown' }).modelConsistency).toBe('consistent');
   });
 
+  it('a cancellation known only to the day: a modeled charge on that day is unresolved (order unknown), after it is not explained', () => {
+    const day = { kind: 'known' as const, at: '2027-02-26T00:00:00Z', until: '2027-02-27T00:00:00Z', provenance: 'user_report' as const };
+    const same = reconcile(charge(1499, '2027-02-26T18:30:00Z'), intro, new Set(), day);
+    expect([same.modelConsistency, same.reasons]).toEqual(['unresolved', ['same_day_as_reported_cancellation']]);
+    const before = { ...day, at: '2027-02-25T00:00:00Z', until: '2027-02-26T00:00:00Z' };
+    expect(reconcile(charge(1499, '2027-02-26T18:30:00Z'), intro, new Set(), before).reasons).toContain('after_reported_cancellation');
+    const after = { ...day, at: '2027-02-27T00:00:00Z', until: '2027-02-28T00:00:00Z' };
+    expect(reconcile(charge(1499, '2027-02-26T18:30:00Z'), intro, new Set(), after).modelConsistency).toBe('consistent');
+  });
+
   it('other amounts, currencies, merchants are unaffected by the cancellation input (still unresolved for their own reasons)', () => {
     const c = known('2027-02-20T00:00:00Z');
     expect(reconcile({ ...charge(1499, '2027-02-26T18:30:00Z'), amount: money('EUR', 1499n) }, intro, new Set(), c).reasons).toEqual(['currency_mismatch_not_converted']);

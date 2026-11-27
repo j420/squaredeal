@@ -20,7 +20,7 @@
  *    'observed' or 'user_report' (labelled) advances completion.
  *  - 'simulated' events are excluded from real receipts (and rejected by the real store).
  */
-import { ReceiptEventSchema, epochSec, type Instant, type ReceiptEvent, type ReceiptStatusFlag } from '@sd/domain';
+import { ReceiptEventSchema, Temporal, epochSec, instantFromEpochSec, type Instant, type ReceiptEvent, type ReceiptStatusFlag } from '@sd/domain';
 import { canonicalJson } from './util.js';
 import { reconcileAll, type CancelContext, type Reconciliation } from './reconcile.js';
 import type { ReceiptRecord } from './receipt.js';
@@ -85,6 +85,14 @@ export type CancelDeadline =
   };
 
 const EPOCH = '1970-01-01T00:00:00Z';
+
+/** If `i` is exactly the start of a day in `zone`, the start of the next day; else null. */
+function userDayEnd(i: Instant, zone: string): Instant | null {
+  const t = Temporal.Instant.from(i);
+  const d = t.toZonedDateTimeISO(zone).toPlainDate();
+  if (Temporal.Instant.compare(d.toZonedDateTime({ timeZone: zone }).toInstant(), t) !== 0) return null;
+  return instantFromEpochSec(d.add({ days: 1 }).toZonedDateTime({ timeZone: zone }).epochNanoseconds / 1_000_000_000n);
+}
 /** Derive the saved cancellation deadline (pure; exported for the ledger-free callers and tests). */
 export function cancelDeadline(r: ReceiptRecord, now?: Instant): CancelDeadline {
   const f = r.cancellation.cutoff;
@@ -230,7 +238,11 @@ export function deriveStatus(input: readonly unknown[], opts: DeriveOptions = {}
   if (opts.receipt) {
     const charges = active.filter((e) => e.eventType === 'CHARGE_OBSERVED');
     const provenance = effective.every((e) => e.source === 'observed') ? 'observed' : effective.some((e) => e.source === 'simulated') ? 'simulated' : 'user_report';
-    const cancel: CancelContext = effective.length === 0 ? { kind: 'none' } : cancelEffectiveAt !== null ? { kind: 'known', at: cancelEffectiveAt, provenance } : { kind: 'unknown' };
+    // A user-typed day (userReportDays) only bounds the cancellation to that day in the receipt zone.
+    const dayEnd = cancelEffectiveAt !== null && opts.userReportDays === true && effective.every((e) => e.source === 'user_report')
+      ? userDayEnd(cancelEffectiveAt, opts.receipt.decision.zone) : null;
+    const cancel: CancelContext = effective.length === 0 ? { kind: 'none' }
+      : cancelEffectiveAt !== null ? { kind: 'known', at: cancelEffectiveAt, provenance, ...(dayEnd ? { until: dayEnd } : {}) } : { kind: 'unknown' };
     for (const [id, r] of reconcileAll(charges, opts.receipt, { cancel, userReportDays: opts.userReportDays === true })) recs.set(id, r);
   }
   const discrepancies: ReceiptEvent[] = [];

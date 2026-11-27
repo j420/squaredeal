@@ -177,6 +177,15 @@ describe('review WP5: deriveStatus feeds the effective cancellation into reconci
     expect(s.flags).not.toContain('RENEWAL_OBSERVED');
   });
 
+  it('userReportDays: a cancellation reported for the renewal day itself leaves that renewal unresolved, never matched or flagged', () => {
+    const eff = ev({ eventType: 'CANCEL_EFFECTIVE_OBSERVED', occurredAt: '2027-02-26T00:00:00Z', source: 'user_report' });
+    const c = renewal({ occurredAt: '2027-02-26T00:00:00Z' });
+    const s = deriveStatus([eff, c], { receipt: intro, userReportDays: true });
+    expect(s.timeline.find((t) => t.event.id === c.id)?.reconciliation).toMatchObject({ modelConsistency: 'unresolved', reasons: ['same_day_as_reported_cancellation'] });
+    // without the day convention the stored instant (00:00) is taken literally → after the cancellation
+    expect(deriveStatus([eff, c], { receipt: intro }).timeline.find((t) => t.event.id === c.id)?.reconciliation?.reasons).toContain('after_reported_cancellation');
+  });
+
   it('a cancellation REQUEST never changes reconciliation (request received ≠ effective)', () => {
     const req = ev({ eventType: 'CANCEL_REQUEST_OBSERVED', occurredAt: '2027-02-20T00:00:00Z', source: 'user_report' });
     expect(deriveStatus([req, renewal()], { receipt: intro }).flags).toContain('RENEWAL_OBSERVED');

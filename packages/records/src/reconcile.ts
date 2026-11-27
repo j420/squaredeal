@@ -36,7 +36,7 @@ export type ReconReason =
   | 'currency_mismatch_not_converted' | 'possible_late_posting_delay_not_evidenced' | 'possible_charge_amount_unknown'
   | 'no_saved_worlds' | 'model_coverage_incomplete' | 'model_has_unknowns' | 'outside_saved_horizon'
   | 'no_modeled_charge_matches'
-  | 'zone_not_evidenced_day_differs' | 'after_reported_cancellation' | 'cancel_effective_time_unknown';
+  | 'zone_not_evidenced_day_differs' | 'after_reported_cancellation' | 'cancel_effective_time_unknown' | 'same_day_as_reported_cancellation';
 
 /**
  * The effective cancellation in effect for the receipt (from deriveStatus): none, a single known
@@ -44,7 +44,8 @@ export type ReconReason =
  */
 export type CancelContext =
   | { kind: 'none' }
-  | { kind: 'known'; at: Instant; provenance: 'observed' | 'user_report' | 'simulated' }
+  /** `until`: set when only the calendar day is known (a user-typed day) — the cancellation lies in [at, until). */
+  | { kind: 'known'; at: Instant; until?: Instant; provenance: 'observed' | 'user_report' | 'simulated' }
   | { kind: 'unknown' };
 const NO_CANCEL: CancelContext = { kind: 'none' };
 
@@ -164,7 +165,7 @@ export function reconcile(obs: ObservedCharge, receipt: ReceiptRecord, consumed:
   const sameMoney = (m: Money | null): boolean => m !== null && m.currency === amount.currency && m.minor === amount.minor;
   const matched: Match[] = [];
   const reasons = new Set<ReconReason>();
-  let lateCandidate = false, unknownAmountCandidate = false, zoneAmbiguous = false, afterCancel = false, cancelUnknown = false;
+  let lateCandidate = false, unknownAmountCandidate = false, zoneAmbiguous = false, afterCancel = false, cancelUnknown = false, cancelSameDay = false;
   /**
    * A modeled charge the reported effective cancellation rules out: modeled at/after the cancellation
    * instant (exit fees excepted: they are charged because of it) while the observed charge may itself
@@ -174,9 +175,12 @@ export function reconcile(obs: ObservedCharge, receipt: ReceiptRecord, consumed:
   const ruledOut = (at: Instant, kind: ChargeKind): boolean => {
     if (kind === 'exit_fee' || cancel.kind === 'none') return false;
     if (cancel.kind === 'unknown') { if (kind === 'due_now' || epochSec(at) <= epochSec(receipt.purchaseAt)) return false; cancelUnknown = true; return true; }
-    const tc = epochSec(cancel.at);
-    if (epochSec(at) >= tc && iv.hi > tc) { afterCancel = true; return true; }
-    return false;
+    const lo = epochSec(cancel.at), hi = cancel.until === undefined ? lo : epochSec(cancel.until);
+    if (epochSec(at) < lo || iv.hi <= lo) return false; // modeled before it, or observed surely before it
+    // Only the day of the cancellation is known and the modeled charge is on that day: either order is possible.
+    if (epochSec(at) < hi) { cancelSameDay = true; return true; }
+    afterCancel = true;
+    return true;
   };
   for (const w of worlds) {
     let best: Match | null = null;
@@ -215,6 +219,7 @@ export function reconcile(obs: ObservedCharge, receipt: ReceiptRecord, consumed:
   const intent = unexplainedIntent(obs, iv, receipt);
   if (zoneAmbiguous) reasons.add('zone_not_evidenced_day_differs');
   if (cancelUnknown) reasons.add('cancel_effective_time_unknown');
+  if (cancelSameDay) reasons.add('same_day_as_reported_cancellation');
   if (lateCandidate) reasons.add('possible_late_posting_delay_not_evidenced');
   if (unknownAmountCandidate) reasons.add('possible_charge_amount_unknown');
   if (!receipt.decision.coverageComplete) reasons.add('model_coverage_incomplete');
