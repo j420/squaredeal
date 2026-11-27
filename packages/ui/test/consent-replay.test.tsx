@@ -79,19 +79,26 @@ describe('F14 ConsentReplay component', () => {
     expect(result()).toContain(REPLAY_COPY.recordedNote);
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onConfirm.mock.calls[0]?.[0]).toMatchObject({ same: false, chosen: { optionId: 'onetime', addOnIds: ['cards'] } });
-    // The recorded choice stays visible and the inputs are read-only (not disabled, so not faded)
-    // until "Choose again": a click on another option or add-on changes nothing.
-    expect((option('onetime') as HTMLInputElement).checked).toBe(true);
-    expect(option('onetime').matches(':disabled')).toBe(false);
-    expect(option('onetime').getAttribute('aria-describedby')).toContain(screen.getByText(REPLAY_COPY.locked).id);
-    fireEvent.click(option('intro'));
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Recipe cards' }));
-    expect((option('onetime') as HTMLInputElement).checked).toBe(true);
-    expect((option('intro') as HTMLInputElement).checked).toBe(false);
-    expect((screen.getByRole('checkbox', { name: 'Recipe cards' }) as HTMLInputElement).checked).toBe(true);
-    expect(onConfirm).toHaveBeenCalledTimes(1);
+    // After confirming, the controls are replaced by a static summary of what was confirmed: no
+    // radio or checkbox is exposed (nothing looks live to assistive tech); focus is on the result.
+    expect(screen.queryAllByRole('radio')).toHaveLength(0);
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+    const done = screen.getByTestId('replay-confirmed');
+    expect(within(done).getByRole('heading', { name: REPLAY_COPY.confirmedHead })).toBeTruthy();
+    expect(done.textContent).toContain('Option: onetime');
+    expect(done.textContent).toContain('Add-on: Recipe cards');
+    expect(done.textContent).not.toContain('Gift wrap');
+    expect(done.querySelectorAll('blockquote').length).toBeGreaterThan(0);
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: REPLAY_COPY.recordedHead }));
+    // "Choose again" restores the controls with nothing selected and focuses the first one.
     fireEvent.click(screen.getByRole('button', { name: REPLAY_COPY.again }));
     expect((option('onetime') as HTMLInputElement).checked).toBe(false);
+    expect(document.activeElement).toBe(screen.getAllByRole('radio')[0]);
+    // Skip focuses "Show this again"; that restores the controls and focuses the first one.
+    fireEvent.click(screen.getByRole('button', { name: REPLAY_COPY.skip }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: REPLAY_COPY.reopen }));
+    fireEvent.click(screen.getByRole('button', { name: REPLAY_COPY.reopen }));
+    expect(document.activeElement).toBe(screen.getAllByRole('radio')[0]);
   });
 
   it('the same choice is respected', () => {
@@ -194,11 +201,11 @@ describe('F14 ConsentReplay component', () => {
   it('after confirming, "Show on page" stays enabled (no disabled fieldset around it)', () => {
     const onShowOnPage = vi.fn();
     const { region } = mount(withAddOns(), { onShowOnPage });
-    const before = within(region).queryAllByRole('button', { name: 'Show on page' });
     fireEvent.click(option('onetime'));
     confirm();
-    const after = within(region).getAllByRole('button', { name: 'Show on page' });
-    expect(after.length).toBe(before.length);
+    // The confirmed summary keeps the chosen option's quotes with their "Show on page" buttons.
+    const after = within(screen.getByTestId('replay-confirmed')).getAllByRole('button', { name: 'Show on page' });
+    expect(after.length).toBeGreaterThan(0);
     expect(region.querySelector('fieldset:disabled')).toBeNull();
     for (const b of after) expect((b as HTMLButtonElement).disabled).toBe(false);
     if (after[0]) { fireEvent.click(after[0]); expect(onShowOnPage).toHaveBeenCalledTimes(1); }

@@ -45,7 +45,13 @@ export type PackTestsInput = {
   }[];
   material: { count: number; pairs: readonly string[] };
   /** F01: the standard check's own conflict pairs and witness count on the same offer (ranked first). */
-  baseline?: { witnessCount: number; pairs: readonly string[] };
+  baseline?: {
+    witnessCount: number; pairs: readonly string[];
+    /** The standard check's own engine state (packToEngineHints `state`); wording comes from this, never from the main card. */
+    state?: DecisionState;
+    /** State of the standard check's exit-plan search (packToEngineHints `exitState`). */
+    exitState?: DecisionState;
+  };
 } | null | undefined;
 
 export type CandidateVariables = {
@@ -129,28 +135,40 @@ const pairText = (p: string): string => {
 };
 
 /**
- * The standard-check line, worded from the SAME outcome as the main card (`mainState`) so the two
- * never contradict: an undetermined main result is never described as "no conflict".
+ * The standard-check line. Its wording comes from the standard check's OWN engine state
+ * (`baselineState`, packToEngineHints' `state`), never from the main card. It says "the same as the
+ * result above" only when the two states are equal; otherwise it says they differ and why they can.
+ * Without a baseline state (older hosts) it falls back to the pairs alone.
  */
-export function baselineText(pairs: readonly string[], mainState: DecisionState | undefined): string {
+export function baselineParts(pairs: readonly string[], baselineState: DecisionState | undefined, mainState?: DecisionState | undefined, reviewed = false): { core: string; relation: string | null } {
   const named = [...new Set(pairs.map(pairText))].join(', ');
-  const word = mainState ? STATE_COPY[mainState].word : null;
-  if (mainState === 'UNRESOLVED') {
-    return pairs.length === 0
-      ? `undetermined, the same as the result above (${word}): it depends on something the page doesn’t say, so no conflict or match is claimed`
-      : `undetermined, the same as the result above (${word}); it may conflict with ${named} in some of the modeled cases`;
-  }
-  if (pairs.length > 0) {
-    return mainState === undefined || mainState === 'VIOLATION_FOUND' || mainState === 'NO_SUPPORTED_PLAN'
-      ? `conflicts with ${named}` : `may conflict with ${named}; see the result above (${word})`;
-  }
-  if (mainState === undefined || mainState === 'SUPPORTED_IN_MODEL') return 'no conflict found by the timing and access checks';
-  return `the timing and access checks found no conflict of their own; the result above (${word}) still applies`;
+  const word = (st: DecisionState): string => STATE_COPY[st].word;
+  let core: string;
+  if (baselineState === undefined) core = pairs.length > 0 ? `conflicts with ${named}` : 'no conflict found by the timing and access checks';
+  else if (baselineState === 'UNRESOLVED') {
+    core = pairs.length > 0
+      ? `undetermined (${word(baselineState)}); it may conflict with ${named} in some of the modeled cases`
+      : `undetermined (${word(baselineState)}): it depends on something the page doesn’t say, so no conflict or match is claimed`;
+  } else if (baselineState === 'VIOLATION_FOUND' || baselineState === 'NO_SUPPORTED_PLAN') {
+    core = pairs.length > 0 ? `conflicts with ${named}` : `${word(baselineState)} (the timing and access checks found no conflict of their own)`;
+  } else if (baselineState === 'SUPPORTED_IN_MODEL') {
+    core = pairs.length > 0
+      ? `${word(baselineState)} for the plan it checks, but conflicts with ${named} at some of the other cancellation times it tried`
+      : 'no conflict found by the timing and access checks';
+  } else core = word(baselineState);
+  if (baselineState === undefined || mainState === undefined) return { core, relation: null };
+  if (baselineState === mainState) return { core, relation: `It is the same as the result above (${word(mainState)})` };
+  return { core, relation: `This differs from the result above (${word(mainState)}), which checks only the cancellation time you chose (or no cancellation)${reviewed ? ' and uses this page’s facts only' : ''}; the standard check uses its own set of cancellation times${reviewed ? ' and the reviewed pack’s facts' : ''}` };
+}
+/** The line without the count: core, then the relation to the main card as its own sentence. */
+export function baselineText(pairs: readonly string[], baselineState: DecisionState | undefined, mainState?: DecisionState | undefined, reviewed = false): string {
+  const b = baselineParts(pairs, baselineState, mainState, reviewed);
+  return b.relation ? `${b.core}. ${b.relation}` : b.core;
 }
 
-/** What the witness count counts (it is not the number of modeled cases in the card's footer). */
+/** What the witness count counts (distinct failures; not the number of modeled cases in the card's footer). */
 export function witnessCountText(n: number): string {
-  return `${n} failed ${n === 1 ? 'requirement' : 'requirements'} found across the modeled cases and the cancellation times tried; each requirement is counted once per case, so this is not the number of cases checked`;
+  return `${n} failed ${n === 1 ? 'requirement' : 'requirements'} found; each is counted once per modeled case (one cancellation time under one reading of the terms), across all the cancellation times the standard check tried`;
 }
 
 export function PackTests({ input, mainState }: { input: PackTestsInput; mainState?: DecisionState | undefined }): ReactNode {
@@ -160,6 +178,7 @@ export function PackTests({ input, mainState }: { input: PackTestsInput; mainSta
     : input.trust === 'bundled-unreviewed' ? 'Extra tests from a bundled test pack (not yet reviewed by the owner)'
       : 'Extra tests from an imported pack (candidate only)';
   const tested = input.candidates.filter((c) => c.status === 'tested').length;
+  const bp = input.baseline ? baselineParts(input.baseline.pairs, input.baseline.state, mainState, input.trust === 'bundled-reviewed') : null;
   return (
     <section className="sd-pack-tests" aria-labelledby={`${id}-t`}>
       <h4 className="sd-subhead" id={`${id}-t`}>{heading}</h4>
@@ -170,11 +189,11 @@ export function PackTests({ input, mainState }: { input: PackTestsInput; mainSta
       <p className="sd-pack-tests__count">
         {tested} of {input.candidates.length} tests ran. New conflicts the standard check did not already find: <strong>{input.material.count}</strong>.
       </p>
-      {input.baseline ? (
+      {input.baseline && bp ? (
         <p className="sd-pack-baseline" data-testid="pack-baseline">
           <strong>Standard check (from this page):</strong>{' '}
-          {baselineText(input.baseline.pairs, mainState)}
-          {' '}({witnessCountText(input.baseline.witnessCount)}). The pack&rsquo;s tests below are ranked against it.
+          {bp.core}
+          {' '}({witnessCountText(input.baseline.witnessCount)}).{bp.relation ? ` ${bp.relation}.` : null} The pack&rsquo;s tests below are ranked against it.
         </p>
       ) : null}
       <ul className="sd-list">

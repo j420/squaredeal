@@ -84,8 +84,13 @@ export const REPLAY_COPY = {
   confirm: 'Confirm my choice',
   skip: 'Skip this',
   again: 'Choose again',
-  /** Shown while a confirmed choice is on screen: the controls stay readable but no longer change. */
-  locked: 'Your confirmed choice is shown below. To change it, use “Choose again”.',
+  /** After confirming, the controls are replaced by this static summary (with each item's quotes). */
+  confirmedHead: 'What you confirmed',
+  confirmedOption: 'Option:',
+  confirmedAddOn: 'Add-on:',
+  confirmedAddOns: 'Add-ons:',
+  confirmedNoAddOns: 'none ticked',
+  confirmedNone: 'none',
   reopen: 'Show this again',
   skipped: 'Skipped. Nothing was recorded.',
   needOption: 'Choose one option, or skip this.',

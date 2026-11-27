@@ -186,7 +186,9 @@ export function packToEngineHints(inp: PackToEngineHintsInput): EngineHints {
     candidateFacts: canMerge ? [] : pack.clauseFacts.map((f) => `${f.key}=${String(f.value)}`),
     state: verify.state,
     exitState: exits.state,
-    baseline: { witnessCount: verify.witnesses.length + exits.witnesses.length, pairs: [...baselinePairs].sort() },
+    // Distinct (modeled case, requirement) failures: the verify and exit-plan runs share plans (e.g.
+    // "never cancel"), so the same world can appear in both and must be counted once.
+    baseline: { witnessCount: new Set([...verify.witnesses, ...exits.witnesses].map((w) => `${w.worldId}|${w.constraintId}`)).size, pairs: [...baselinePairs].sort() },
     candidates: [],
     material: { count: 0, pairs: [] },
   };

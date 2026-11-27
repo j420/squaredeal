@@ -43,16 +43,19 @@ const pad2 = (n: string | number): string => String(n).padStart(2, '0');
 export function parseExactUtc(text: string): Instant | null {
   const t = text.trim().replace(/\s+/g, ' ');
   let iso: string | null = null;
-  const a = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:\d{2})?(?: ?(?:Z|UTC))?$/i.exec(t);
+  const a = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:[0-5]\d)?(?: ?(?:Z|UTC))?$/i.exec(t);
   if (a) iso = `${a[1] ?? ''}T${a[2] ?? ''}${a[3] ?? ':00'}Z`;
-  const b = /^(\d{1,2}) ([A-Za-z]{3}) (\d{4}),? (\d{2}:\d{2})(:\d{2})?(?: UTC)?$/i.exec(t);
+  const b = /^(\d{1,2}) ([A-Za-z]{3}) (\d{4}),? (\d{2}:\d{2})(:[0-5]\d)?(?: UTC)?$/i.exec(t);
   if (!iso && b) {
     const m = MONTH_INDEX[(b[2] ?? '').toLowerCase()];
     if (m !== undefined) iso = `${b[3] ?? ''}-${pad2(m)}-${pad2(b[1] ?? '')}T${b[4] ?? ''}${b[5] ?? ':00'}Z`;
   }
   if (!iso) return null;
   const parsed = InstantSchema.safeParse(iso);
-  return parsed.success ? parsed.data : null;
+  if (!parsed.success) return null;
+  // Must name exactly one real instant: anything the epoch round trip would move (e.g. a leap
+  // second ":60" normalised to the next minute) is refused, never silently shifted.
+  return instantFromEpochSec(epochSec(parsed.data)) === parsed.data ? parsed.data : null;
 }
 
 export function FutureLab(p: FutureLabProps): ReactNode {

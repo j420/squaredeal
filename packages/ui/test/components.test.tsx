@@ -194,6 +194,18 @@ describe('FutureLab (F02)', () => {
     expect(exact.value).toBe('');
   });
 
+  it('a ":60" second in the box shows the format error and leaves the modeled time unchanged', () => {
+    const onChange = vi.fn();
+    render(<FutureLab purchaseAt={B_NOW} horizonEnd="2027-12-01T00:00:00Z" value="2026-12-02T12:00:00Z" onChange={onChange} />);
+    const exact = screen.getByLabelText('Exact time (UTC)');
+    for (const v of ['2026-12-02T12:00:60Z', '2026-12-02 12:00:60 UTC', '2 Dec 2026, 12:00:60 UTC']) {
+      fireEvent.change(exact, { target: { value: v } });
+      fireEvent.click(screen.getByRole('button', { name: 'Set time' }));
+      expect(screen.getByRole('alert').textContent).toContain('Enter a date and time in UTC like');
+    }
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('parseExactUtc: ISO (with or without Z) and the "2 Dec 2026, 12:00 UTC" form shown in the result line; no other zone', () => {
     expect(parseExactUtc('2026-12-02T12:00:00Z')).toBe('2026-12-02T12:00:00Z');
     expect(parseExactUtc('2026-12-02T12:00')).toBe('2026-12-02T12:00:00Z');
@@ -205,6 +217,13 @@ describe('FutureLab (F02)', () => {
     expect(parseExactUtc('2 Dec 2026, 12:00')).toBe('2026-12-02T12:00:00Z'); // the field is labelled UTC: never read as local time
     expect(parseExactUtc('2026-12-02T12:00:00+05:30')).toBeNull();
     expect(parseExactUtc('tomorrow')).toBeNull();
+    // Seconds must be 00–59 in every accepted form: a ":60" is refused, never shifted to another time.
+    expect(parseExactUtc('2026-12-02T12:00:60Z')).toBeNull();
+    expect(parseExactUtc('2026-12-02 12:00:60 UTC')).toBeNull();
+    expect(parseExactUtc('2 Dec 2026, 12:00:60 UTC')).toBeNull();
+    expect(parseExactUtc('2026-12-02T12:59:59Z')).toBe('2026-12-02T12:59:59Z');
+    expect(parseExactUtc('2026-12-02T24:00:00Z')).toBeNull();
+    expect(parseExactUtc('2026-12-02T12:60:00Z')).toBeNull();
   });
 });
 

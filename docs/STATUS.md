@@ -133,6 +133,12 @@ Proof: `evidence/ux-polish/` (before/after screenshots at deviceScaleFactor 2, s
 - D1 /hybrid/ and the studio: build-variable names are no longer shown. The pages say "Cloud AI isn't set up for this copy of the site", and the names go to `console.info`. In /hybrid/, policy codes, ISO timestamps and on_device/in_cloud in body text are replaced with plain words; the SDK term stays in small print on the source badge.
 - Panel: every top-level block shares one 16 px edge (before, scan, prominence, ledger, escape and pack disclosure sat at 0 px). The import label is now "Use a policy pack file (optional)" in both the panel and the preview.
 - Store: the controls column is 28rem, so the scenario select shows the full name. The demo clock shows the UTC value next to the box.
+- Review of 7fd495e (1 blocking, 4 non-blocking; all fixed with tests):
+  - (blocking) The standard-check line is now worded from the standard check's OWN engine state (`hints.state`, carried through `packTestsInput`), never from the main card. "It is the same as the result above" appears only when the two states are equal. Otherwise the line says they differ and why: the main card checks only the chosen cancellation time. REAL test: with cancelAt 1 Dec, the main card is Depends while the baseline is Conflicts, and the line stays "conflicts with …".
+  - The baseline count de-duplicates (modeled case, requirement) pairs shared by the verify and exit-plan runs. On the fitness fixture it shows 6, where the old sum gave 8. Each failure is counted once per modeled case: one cancellation time under one reading of the terms.
+  - The FutureLab parser refuses second 60 in every form and refuses anything the epoch round trip would move.
+  - After confirming, Consent Replay replaces its controls with a static "What you confirmed" list. The chosen items keep their quotes and Show on page; the Playwright AX snapshot has no radio or checkbox.
+  - Focus moves to the result heading after "Confirm my choice", to the first radio after "Choose again" or "Show this again", to "Show this again" after "Skip this", and to the "What you want" heading after "Change requirements". Covered by jsdom and Playwright keyboard tests.
 
 ## ADR and blockers
 
