@@ -1,5 +1,6 @@
 /**
- * "My subscriptions" (F38) with the cross-receipt deadline and total view (F46). E tier.
+ * "My subscriptions" (F38) with the cross-receipt deadline and total view (F46) and, at the end,
+ * "Compare saved offers" (F45, ComparePanel.tsx). E tier.
  * Mounted in App.tsx under the saved-records section, over the panel's (in-memory) RecordStore.
  *
  * A thin view over @sd/records (loadLedger + buildPortfolio): every figure is computed there. This
@@ -19,6 +20,7 @@ import {
   type ObservedUnknown, type Portfolio, type RecordStore,
 } from '@sd/records';
 import { TimeText } from '@sd/ui';
+import { ComparePanel } from './ComparePanel.js';
 
 // ── Words (pure; exported for tests) ──────────────────────────────────────────────────────────
 export const UNKNOWN = 'unknown';
@@ -304,6 +306,7 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
           </ul>
         </section>
       ))}
+      <ComparePanel records={records} clock={clock} reloadKey={`${version}:${tick}`} />
     </section>
   );
 }
