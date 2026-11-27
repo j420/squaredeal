@@ -28,6 +28,8 @@ beforeEach(() => { host = document.createElement('div'); document.body.append(ho
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); fetchSpy.mockReset(); });
 
 const clock = () => Date.parse('2026-11-26T10:00:00Z');
+/** F45: the viewer's "same thing" confirmation checkbox. */
+const SAME = /^ ?I checked: the selected offers give me the same thing/;
 const section = (name: RegExp) => [...host.querySelectorAll('section')].find((s) => name.test(s.querySelector('h2')?.textContent ?? ''));
 const check = async (label: RegExp) => {
   const l = [...host.querySelectorAll('label')].find((x) => label.test(x.textContent ?? ''));
@@ -80,6 +82,10 @@ describe('F45 Compare view', () => {
     const text = host.textContent ?? '';
     expect(text).toContain('Ranked by your selected criteria under modeled assumptions.');
     expect(host.querySelector('textarea, input[type="text"], [contenteditable]')).toBeNull();
+    // F45: two different memberships are not ranked against each other until the viewer confirms they give the same thing.
+    expect(section(/^Comparable offers$/)?.querySelectorAll('li[data-entry]').length).toBe(0);
+    expect([...(section(/^Not comparable$/)?.querySelectorAll('[data-entry="demo_fitness/annual"] [data-reason]') ?? [])].map((r) => r.getAttribute('data-reason'))).toEqual(['entitlement_unconfirmed']);
+    await check(SAME);
     const ranked = [...(section(/^Comparable offers$/)?.querySelectorAll('li[data-entry]') ?? [])];
     expect(ranked.map((li) => li.getAttribute('data-entry'))).toEqual(['demo_fitness_basic/annual', 'demo_fitness/annual']);
     expect(ranked[0]?.textContent).toContain('Position 1');
@@ -104,6 +110,7 @@ describe('F45 Compare view', () => {
 
   it("every evidence quote shown occurs in its own offer's page text; each total's quotes are not in the other offer's", async () => {
     await act(async () => root.render(<Compare clock={clock} />));
+    await check(SAME);
     const ranked = [...(section(/^Comparable offers$/)?.querySelectorAll('li[data-entry]') ?? [])];
     expect(ranked.map((li) => li.getAttribute('data-entry'))).toEqual(['demo_fitness_basic/annual', 'demo_fitness/annual']);
     // All footnotes (total, due now, quantity, billing) for both ranked offers.
@@ -140,6 +147,7 @@ describe('F45 Compare view', () => {
 
   it('judge copy: human names only (no slugs), no "page" wording, h2 under the h1', async () => {
     await act(async () => root.render(<Compare clock={clock} />));
+    await check(SAME);
     const t = host.textContent ?? '';
     expect(t).not.toMatch(/fictional-[a-z]/);
     expect(t).toContain('Fictional Fitness Plus — Annual membership');
@@ -173,7 +181,7 @@ describe('F45 Compare view', () => {
       changes: 0 as number | null, changeRefs: [], searchComplete: true, noPlanReason: null as 'none_meets_intent' | 'search_incomplete' | null, state: 'SUPPORTED_IN_MODEL' as const,
     });
     const result: ComparisonResult = {
-      basis: { currency: 'USD', purchaseAt: '2026-11-26T10:00:00Z', horizonEnd: '2027-02-24T10:00:00Z', quantity: 1, billing: 'one-time' },
+      basis: { currency: 'USD', purchaseAt: '2026-11-26T10:00:00Z', horizonEnd: '2027-02-24T10:00:00Z', quantity: 1, billing: 'one-time', region: 'not_stated' },
       order: ['worst_total', 'changes'],
       ranked: [row('a', 2450n, 1, false), row('b', 2450n, 1, true), row('c', 2699n, 3, false)],
       notComparable: [{ entryId: 'eu/box', offerId: 'eu', offerRevision: 'r', optionId: 'box', merchantKey: 'fictional-eu', optionLabel: 'Box', state: null,
@@ -185,9 +193,14 @@ describe('F45 Compare view', () => {
     expect(t).toContain('Position 1');
     expect(t).toContain('Tied at position 1');
     expect(t).toContain('Position 3');
+    // Region basis (review): not stated → says so; a stated region is named.
+    expect(t).toContain('region not stated by any offer compared together (not checked)');
     expect(t).toContain('Different currency: Amounts are in EUR, not USD; no conversion is made. (the price due today)');
     expect(expectFiguresLinked().length).toBe(12);
     expect(bannedIn(t)).toEqual([]);
+    await act(async () => root.render(<ComparisonView result={{ ...result, basis: { ...result.basis, region: 'GB' } }} />));
+    expect(host.textContent ?? '').toContain('region GB.');
+    expect(host.textContent ?? '').not.toContain('not checked)');
   });
 
   it('ComparisonView: "search cut short" and "no plan meets your intent" read differently', async () => {
@@ -199,7 +212,7 @@ describe('F45 Compare view', () => {
       changes: null, changeRefs: [], state: 'UNRESOLVED' as const,
     };
     const result: ComparisonResult = {
-      basis: { currency: 'USD', purchaseAt: '2026-11-26T10:00:00Z', horizonEnd: '2027-02-24T10:00:00Z', quantity: 1, billing: 'one-time' },
+      basis: { currency: 'USD', purchaseAt: '2026-11-26T10:00:00Z', horizonEnd: '2027-02-24T10:00:00Z', quantity: 1, billing: 'one-time', region: 'not_stated' },
       order: ['worst_total', 'changes'],
       ranked: [
         { ...base, entryId: 'a/box', offerId: 'a', merchantKey: 'fictional-a', rank: 1, searchComplete: false, noPlanReason: 'search_incomplete' },

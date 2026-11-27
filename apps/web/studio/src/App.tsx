@@ -243,7 +243,7 @@ export function App({ cloud, clock }: Props) {
                 <summary>Details</summary>
                 <dl>
                   <dt>Pack</dt><dd><code>{pack.pack.packId}@{pack.pack.version}</code></dd>
-                  <dt>Fingerprint</dt><dd><code className="digest" title={pack.pack.digest}>{packFingerprint(pack.pack.digest)}</code> (first characters of its RFC 8785 JCS SHA-256 digest)</dd>
+                  <dt>Fingerprint</dt><dd><code className="digest" title={pack.pack.digest}>{packFingerprint(pack.pack.digest)}</code> (first characters of its RFC 8785 JCS SHA-256 digest). It identifies this pack version; it doesn&rsquo;t prove who wrote it.</dd>
                 </dl>
               </details>
               <p className="note">Imported packs stay candidates in the extension. Only a digest added to the bundled manifest after human review becomes “bundled-reviewed”.</p>

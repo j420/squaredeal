@@ -4,10 +4,12 @@
  * metrics the read-only capture measured. No score, grade or verdict: neutral measurements only,
  * each with an explicit "not measured" state (docs/prominence-rubric.md). Pure display: no
  * messages, no storage, no network; the content is rendered only once the user opens it.
- * The N6 cropped-image (vision) part of F41 is not implemented.
+ * The N6 cropped-image (vision) verdict of F41 is not implemented: the card only states whether the
+ * device reports a picture-capable local model (availability probe, no model object, no image), and the
+ * measured rows are identical whatever the answer.
  */
-import { useId, useMemo, useState, type ReactNode } from 'react';
-import type { CaptureResult, Offer } from '@sd/domain';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { CaptureResult, LocalCapability, Offer } from '@sd/domain';
 import { compareProminence, prominencePair, type ProminenceComparison, type ProminenceSide, type Tri } from '@sd/extract';
 
 export const PROMINENCE_SUMMARY = 'How prominent was the renewal price compared with the headline price?';
@@ -33,6 +35,23 @@ export function sizeSentence(ratio: number): string {
 }
 /** Plain lead for the size row; the CSS/px detail follows in a short technical note. */
 export const SIZE_LEAD = 'Text size the page’s styles set';
+/** Declared font weight / family rows: their own components, never merged into the size figure. */
+export const WEIGHT_LEAD = 'Font weight the page’s styles set';
+export const FAMILY_LEAD = 'Font family the page’s styles name';
+const WEIGHT_NAMES: Readonly<Record<number, string>> = { 100: 'thin', 200: 'extra-light', 300: 'light', 400: 'normal', 500: 'medium', 600: 'semi-bold', 700: 'bold', 800: 'extra-bold', 900: 'black' };
+/** "300 (light)"; a non-standard number is shown as the number only. */
+export const weightWords = (w: number): string => (WEIGHT_NAMES[w] ? `${w} (${WEIGHT_NAMES[w]})` : String(w));
+
+/** Explicit availability of the N6 picture check. The verdict itself is not built: nothing is ever sent to a model here. */
+export type PictureCheck = 'checking' | LocalCapability['state'];
+export const PICTURE_UNAVAILABLE = 'Picture check unavailable on this device';
+export const PICTURE_NOT_BUILT = 'Picture check: not part of this version';
+const pictureWords = (p: PictureCheck): string =>
+  p === 'checking' ? 'Picture check: checking whether this device supports it…'
+    // 'downloadable'/'downloading': the device may support it once a model is fetched, so "unavailable
+    // on this device" would be untrue; what is true in every non-refused state is that it isn't built.
+    : p === 'available' || p === 'downloadable' || p === 'downloading' ? `${PICTURE_NOT_BUILT}. Only the measurements above are shown.`
+      : `${PICTURE_UNAVAILABLE}. Only the measurements above are shown.`;
 
 const vpWords = (t: Tri): string => (t === 'yes' ? 'on the first screen of the page' : t === 'no' ? 'outside the first screen of the page' : 'not measured');
 const missingWords = (m: readonly ('headline' | 'subordinate')[]): string => m.map((x) => (x === 'headline' ? 'the headline price' : 'the renewal terms')).join(' and ');
@@ -48,6 +67,22 @@ function Rows({ c }: { c: ProminenceComparison }): ReactNode {
         {c.size.kind === 'known'
           ? <>{SIZE_LEAD}: {sizeSentence(c.size.ratio)}. <span className="sd-muted sd-prominence__tech">Technical detail: CSS font size {fmtPx(c.size.subordinatePx)} for the renewal terms, {fmtPx(c.size.headlinePx)} for the headline price.</span></>
           : <>{SIZE_LEAD}: not measured for {missingWords(c.size.missing)} (mixed sizes, scaled or zoomed text, adjusted web fonts, or a size that could not be read).</>}
+      </li>
+      <li data-testid="prominence-weight">
+        {WEIGHT_LEAD}:{' '}
+        {c.weight.kind === 'known'
+          ? <>renewal terms {weightWords(c.weight.subordinate)}, headline price {weightWords(c.weight.headline)}. </>
+          : <>not measured for {missingWords(c.weight.missing)} (mixed weights, variable or adjusted fonts, outlined text, or a web font without that weight, which the browser imitates). </>}
+        <span className="sd-muted sd-prominence__tech">It is not part of the size figure above; what is drawn may differ (not checked).</span>
+      </li>
+      <li data-testid="prominence-family">
+        {FAMILY_LEAD}:{' '}
+        {c.family.kind === 'known'
+          ? c.family.same
+            ? <>the same list for both, <q>{c.family.headline}</q>. </>
+            : <>renewal terms <q>{c.family.subordinate}</q>, headline price <q>{c.family.headline}</q>. </>
+          : <>not measured for {missingWords(c.family.missing)}. </>}
+        <span className="sd-muted sd-prominence__tech">Which of these fonts this device actually drew was not checked; fonts of the same CSS size can look larger or smaller.</span>
       </li>
       <li data-testid="prominence-contrast">
         {CONTRAST_LABEL}: renewal terms {contrastWords(u)}, headline price {contrastWords(h)}.
@@ -69,9 +104,22 @@ function Rows({ c }: { c: ProminenceComparison }): ReactNode {
   );
 }
 
-export function Prominence({ capture, offer, stale }: { capture: CaptureResult; offer: Offer; stale: boolean }): ReactNode {
+export function Prominence({ capture, offer, stale, pictureCapability }: {
+  capture: CaptureResult; offer: Offer; stale: boolean;
+  /** Availability probe only (ai-local checkImageCapability); absent = no local AI wiring = unavailable. Called once, after the user opens the card. */
+  pictureCapability?: (() => Promise<LocalCapability>) | undefined;
+}): ReactNode {
   const id = useId();
   const [open, setOpen] = useState(false);
+  const [picture, setPicture] = useState<PictureCheck>('checking');
+  const probed = useRef(false);
+  useEffect(() => {
+    if (!open || probed.current) return;
+    probed.current = true;
+    if (!pictureCapability) { setPicture('api_missing'); return; }
+    // Once per mount: a re-render with another probe function does not re-probe or drop the answer.
+    pictureCapability().then((c) => setPicture(c.state), () => setPicture('error'));
+  }, [open, pictureCapability]);
   const view = useMemo(() => {
     const pair = prominencePair(offer);
     return pair.ok ? compareProminence(capture.snippets, pair.headlineId, pair.subordinateId) : pair;
@@ -96,7 +144,8 @@ export function Prominence({ capture, offer, stale }: { capture: CaptureResult; 
                     : 'The text for this comparison is not in this capture.'}
             </p>
           )}
-          <p className="sd-muted"><strong>This is a measurement, not a judgement.</strong> It compares text size, how the text colour contrasts with its background, position, and whether the text was on the first screen, as the page&rsquo;s styles set them, read on this device, not from what is drawn: a page&rsquo;s styles can make what you see differ. It does not say whether the page is fair or lawful, and it cannot see images, animation, or how the page looks on other screens.</p>
+          <p className="sd-muted" data-testid="prominence-picture" role="status">{pictureWords(picture)}</p>
+          <p className="sd-muted"><strong>This is a measurement, not a judgement.</strong> It compares text size, font weight and family, how the text colour contrasts with its background, position, and whether the text was on the first screen, as the page&rsquo;s styles set them, read on this device, not from what is drawn: a page&rsquo;s styles can make what you see differ. It does not say whether the page is fair or lawful, and it cannot see images, animation, or how the page looks on other screens.</p>
           <p className="sd-muted sd-prominence__tech">Technical note: sizes are CSS font sizes and distances are CSS pixels (px); contrast is the WCAG 2 contrast ratio of the colours the styles declare.</p>
         </div>
       ) : null}

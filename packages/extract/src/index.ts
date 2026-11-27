@@ -31,3 +31,7 @@ export {
   compareProminence, prominencePair, relativeLuminance, trunc2, wcagContrast,
   type DistanceComponent, type ProminenceComparison, type ProminencePair, type ProminenceResult, type ProminenceSide, type ProminenceUnavailable, type SizeComponent, type Tri,
 } from './prominence.js';
+export {
+  N7_CLASSIFY_PROMPT, N7_MAX_INPUT_CHARS, N7_MAX_CUES, N7ProposalSchema, buildN7Payload, n7Applicable, validateN7,
+  type N7Payload, type N7Proposal, type N7Record, type N7RefusalReason, type N7Suggestion,
+} from './cancel-step-n7.js';

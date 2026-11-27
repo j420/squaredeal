@@ -31,6 +31,10 @@ const REASON_TEXT: Record<NotComparableCode, string> = {
   coverage_incomplete: 'Total rests on terms that are not evidenced',
   quantity_differs: 'Different quantity',
   billing_differs: 'Different billing structure',
+  region_differs: 'Different region',
+  region_unknown: 'Region not stated',
+  entitlement_unconfirmed: 'May not give you the same thing',
+  assumptions_differ: 'Figures rest on different assumptions',
 };
 
 /** Plain words for the terms an offer leaves unknown (never the engine's field ids). */
@@ -121,7 +125,8 @@ export function ComparisonView({ result, note }: { result: ComparisonResult; not
         <p className="muted">
           Compared on: {b.currency} · bought {formatInstantUTC(b.purchaseAt)} · horizon to {formatInstantUTC(b.horizonEnd)} (end exclusive) ·
           quantity {b.quantity === null ? 'not settled (selected offers differ)' : b.quantity === 'not_applicable' ? 'not applicable' : String(b.quantity)} ·
-          billing {b.billing ?? 'not settled (selected offers differ)'}.
+          billing {b.billing ?? 'not settled (selected offers differ)'} ·
+          region {b.region === 'not_stated' ? 'not stated by any offer compared together (not checked)' : b.region ?? 'not settled (selected offers differ)'}.
         </p>
         {result.ranked.length === 0 ? <><p>No selected offers share one comparable basis, so nothing is ranked.</p>{note ? <p className="note" data-note="tie">{note}</p> : null}</> : (
           <ol className="cards" aria-label="Comparable offers, in order">
@@ -179,6 +184,8 @@ export function Compare({ clock }: Props) {
   const [orderId, setOrderId] = useState<string>(ORDERS[0]?.id ?? '');
   /** 'auto' (default): the billing structure most selected offers share; '': all must agree; else a pin. */
   const [billing, setBilling] = useState<string>('auto');
+  /** F45: the viewer's own statement that the selected offers give the same thing (never inferred from text). */
+  const [sameThing, setSameThing] = useState(false);
   const intent = intents.find((i) => i.key === intentKey)?.intent;
   const order: CompareCriterion[] = ORDERS.find((o) => o.id === orderId)?.order ?? ['worst_total', 'changes'];
   const chosen = useMemo(() => entries.filter((e) => selected.has(e.key)), [entries, selected]);
@@ -202,10 +209,10 @@ export function Compare({ clock }: Props) {
 
   const result = useMemo(() => (intent ? compareOffers({
     offers: chosen.map((e) => e.input), intent, now,
-    criteria: { order, ...(pinned ? { basis: { billing: pinned } } : {}) },
-  }) : null), [chosen, intent, now, order, pinned]);
+    criteria: { order, sameEntitlement: sameThing, ...(pinned ? { basis: { billing: pinned } } : {}) },
+  }) : null), [chosen, intent, now, order, pinned, sameThing]);
 
-  const toggle = (k: string) => setSelected((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  const toggle = (k: string) => { setSameThing(false); setSelected((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; }); };
 
   return (
     <div className="studio compare">
@@ -232,6 +239,8 @@ export function Compare({ clock }: Props) {
               {ORDERS.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
             </select>
           </label>
+          <label className="radio"><input type="checkbox" checked={sameThing} onChange={(e) => setSameThing(e.target.checked)} /> I checked: the selected offers give me the same thing (same plan features and included extras)</label>
+          <p className="muted">The engine can’t tell from the pages whether different merchants’ plans include the same things, so offers from different merchants, plans or add-ons are ranked together only if you tick this.</p>
           <label className="radio">Billing structure to compare{' '}
             <select value={billing === 'auto' || billings.includes(billing) ? billing : ''} onChange={(e) => setBilling(e.target.value)}>
               <option value="auto">Most common among selected offers{mostCommon ? ` (${mostCommon})` : ' (none: tied)'}</option>

@@ -85,7 +85,7 @@ export function billingCounts(selected: readonly SavedOffer[], intent: Intent, n
  * Compare the selected saved offers under `intent` as if each started at `now`. Each offer is keyed
  * by its record id (two records of the same page are two entries, never merged or dropped).
  */
-export function compareSaved(selected: readonly SavedOffer[], intent: Intent, now: Instant, order: readonly CompareCriterion[], billing: BillingChoice = 'auto'): SavedComparison {
+export function compareSaved(selected: readonly SavedOffer[], intent: Intent, now: Instant, order: readonly CompareCriterion[], billing: BillingChoice = 'auto', sameEntitlement = false): SavedComparison {
   if (selected.length < 2) return { ok: false, reason: 'too_few' };
   if (selected.length > MAX_COMPARE_OFFERS) return { ok: false, reason: 'too_many' };
   if (Date.parse(intent.horizonEnd) <= Date.parse(now)) return { ok: false, reason: 'period_ended' };
@@ -103,7 +103,7 @@ export function compareSaved(selected: readonly SavedOffer[], intent: Intent, no
       if (leaders.length === 1) pin = leaders[0] ?? null;
       else if (leaders.length > 1) billingNote = `The selected offers are split evenly between billing structures (${leaders.join('; ')}), so none is ranked. Choose one under “Billing structure to compare”.`;
     } else if (billing !== 'all') pin = billing.pin;
-    const criteria = { order, ...(pin !== null ? { basis: { billing: pin } } : {}) };
+    const criteria = { order, sameEntitlement, ...(pin !== null ? { basis: { billing: pin } } : {}) };
     return { ok: true, result: compareOffers({ offers, intent, now, criteria }), labels, now, billing, billingNote };
   } catch (e) {
     if (e instanceof EngineInputError) return { ok: false, reason: 'invalid' };
@@ -123,6 +123,10 @@ export const REASON_TEXT: Readonly<Record<NotComparableCode, string>> = {
   coverage_incomplete: 'The total rests on terms the page did not state',
   quantity_differs: 'Different quantity',
   billing_differs: 'Different billing structure',
+  region_differs: 'Different region',
+  region_unknown: 'Region not stated',
+  entitlement_unconfirmed: 'May not give you the same thing',
+  assumptions_differ: 'Figures rest on different assumptions',
 };
 const FIELD_TEXT: Readonly<Record<string, string>> = {
   dueNow: 'the price due today', extraFees: 'shipping or tax', fixedCharges: 'the payments scheduled after the first',
@@ -182,6 +186,7 @@ export function ComparisonResultView({ c }: { c: Extract<SavedComparison, { ok: 
     <div className="sd-compare__result">
       <p className="sd-muted">
         Compared in {b.currency} only (nothing is converted), as if each started at <TimeText at={b.purchaseAt} />, for charges up to <TimeText at={b.horizonEnd} />.
+        {b.region === 'not_stated' ? ' None of the offers compared together states a region, so region was not checked.' : b.region !== null ? ` Region: ${b.region}.` : ''}
         {b.billing !== null ? ` Only offers billed as “${b.billing}” are ranked.`
           : result.notComparable.some((x) => x.reasons.some((r) => r.code === 'billing_differs')) ? ' The selected offers bill differently, so none is ranked.' : null}
       </p>
@@ -236,6 +241,8 @@ export function ComparePanel({ records, clock, reloadKey }: ComparePanelProps): 
   /** 'auto', 'all' or 'pin:<structure>'. */
   const [billingKey, setBillingKey] = useState<string>('auto');
   const [outcome, setOutcome] = useState<SavedComparison | null>(null);
+  /** F45: the user's own statement that the selected offers give them the same thing (never inferred). */
+  const [sameThing, setSameThing] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -271,12 +278,13 @@ export function ComparePanel({ records, clock, reloadKey }: ComparePanelProps): 
   const toggle = (rid: string): void => {
     setOutcome(null);
     setSelected((cur) => { const n = new Set(cur); if (n.has(rid)) n.delete(rid); else n.add(rid); return n; });
+    setSameThing(false); // a confirmation covers only the selection it was given for
   };
   const run = (): void => {
     if (!intentRecord) { setOutcome({ ok: false, reason: 'too_few' }); return; }
     const order = ORDERS.find((o) => o.id === orderId)?.order ?? ['worst_total', 'changes'];
     const billing: BillingChoice = effectiveBillingKey === 'auto' || effectiveBillingKey === 'all' ? effectiveBillingKey : { pin: effectiveBillingKey.slice(4) };
-    setOutcome(compareSaved(chosen, intentRecord.intent, clock(), order, billing));
+    setOutcome(compareSaved(chosen, intentRecord.intent, clock(), order, billing, sameThing));
   };
 
   const title = <h3 className="sd-receipt__h" id={`${id}-h`}>Compare saved offers</h3>;
@@ -322,6 +330,11 @@ export function ComparePanel({ records, clock, reloadKey }: ComparePanelProps): 
               {billings.map((b) => <option key={b} value={`pin:${b}`}>{b}</option>)}
             </select>
           </div>
+          <div className="sd-field sd-field--inline">
+            <input id={`${id}-same`} type="checkbox" checked={sameThing} onChange={(e) => { setOutcome(null); setSameThing(e.currentTarget.checked); }} />
+            <label htmlFor={`${id}-same`}>I checked: the selected offers give me the same thing (same plan features and included extras)</label>
+          </div>
+          <p className="sd-muted">Square Deal can’t tell from the pages whether different merchants’ plans include the same things. Offers from different merchants, plans or add-ons are ranked together only if you tick this.</p>
           <button type="button" className="sd-button" onClick={run}>Compare selected</button>
         </>
       )}

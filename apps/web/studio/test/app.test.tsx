@@ -57,6 +57,11 @@ describe('Policy Studio page', () => {
     await until(() => /sha256:[0-9a-f]{64}/.test(host.querySelector('code.digest')?.getAttribute('title') ?? ''));
     expect(host.querySelector('code.digest')?.getAttribute('title')).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(host.querySelector('code.digest')?.textContent).not.toMatch(/[0-9a-f]{64}/);
+    // F25: the fingerprint identifies a version; it is never presented as authentication.
+    const fpRow = host.querySelector('code.digest')?.closest('dd')?.textContent ?? '';
+    expect(fpRow).toContain('It identifies this pack version; it doesn’t prove who wrote it.');
+    // ('verified' does appear elsewhere on the page, about the pinned model id — not about the pack.)
+    expect(host.querySelector('code.digest')?.closest('section')?.textContent).not.toMatch(/\b(verif\w*|authentic\w*|signed|signature|certif\w*|genuine)\b/i);
     expect(host.textContent).toContain('Unreviewed (candidate)');
     expect(host.textContent).not.toContain('imported-candidate');
     expect(host.querySelector('a[download]')?.getAttribute('href')).toBe('blob:test-pack');

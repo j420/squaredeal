@@ -47,7 +47,9 @@ export async function collect(panel: Page): Promise<Omit<Observation, 'key' | 's
       if (!root) return [];
       const h = [...root.querySelectorAll('h4.sd-subhead')].find((x) => heading.test(t(x)));
       const ul = h?.nextElementSibling;
-      return ul ? [...ul.querySelectorAll(':scope > li')].map((li) => t(li)) : [];
+      // The line's own sentence only: F25's nested "See the wording" (details.sd-wording) is read separately.
+      const lineText = (li: Element): string => { const c = li.cloneNode(true) as Element; for (const d of c.querySelectorAll('details.sd-wording')) d.remove(); return t(c); };
+      return ul ? [...ul.querySelectorAll(':scope > li')].map(lineText) : [];
     };
     const total = document.querySelector('.sd-total');
     const exit = document.querySelector('.sd-exit');
@@ -76,7 +78,7 @@ export async function collect(panel: Page): Promise<Omit<Observation, 'key' | 's
         latestText: cl.text, latestAt: cl.at,
         chips: all(crash, '.sd-chip'),
         breakpoint: t(crash?.querySelector('.sd-breakpoint')),
-        expectations: all(crash, '.sd-expectation'),
+        expectations: all(crash, '.sd-expectation > .sd-expectation__line'), // the row's own line (its quotes sit in a details below)
       },
       total: {
         present: total !== null,

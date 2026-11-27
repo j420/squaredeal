@@ -458,7 +458,7 @@ describe('F15 expectation rows', () => {
     const offer = caseBOffer({ effectiveOn: obs('completion') }, { recurring: unk('renewal terms') });
     const intent = caseBIntent();
     const d = evaluate({ offer, intent, now: B_NOW, plans: [caseBPlan()] });
-    const rows = expectationsView(reconcileExpectations(d), intent, d.state);
+    const rows = expectationsView(reconcileExpectations(d), intent, d.state, registryFor(offer));
     const r = rows.find((x) => x.key === 'recurrence');
     expect(r?.word).toBe('Unclear');
     expect(r?.status).toBe('uncertain');

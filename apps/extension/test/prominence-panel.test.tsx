@@ -6,9 +6,9 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { CaptureResultSchema, type CaptureResult, type Offer, type SnippetMetrics } from '@sd/domain';
+import { CaptureResultSchema, type CaptureResult, type LocalCapability, type Offer, type SnippetMetrics } from '@sd/domain';
 import { compileOffer, rulesClaims } from '@sd/extract';
-import { CONTRAST_LABEL, PROMINENCE_SUMMARY, Prominence, sizeSentence, sizeWords } from '../src/panel/Prominence.js';
+import { CONTRAST_LABEL, FAMILY_LEAD, PICTURE_NOT_BUILT, PICTURE_UNAVAILABLE, PROMINENCE_SUMMARY, Prominence, WEIGHT_LEAD, sizeSentence, sizeWords, weightWords } from '../src/panel/Prominence.js';
 
 const NOW = '2026-11-26T00:00:00Z';
 /** Copy bans (same lists as packages/ui/test/cases.ts / studio compare.test.tsx) plus F41 judgement words. */
@@ -37,13 +37,13 @@ let root: Root | null = null;
 let host: HTMLElement | null = null;
 afterEach(() => { act(() => root?.unmount()); host?.remove(); root = null; host = null; });
 
-async function render(c: CaptureResult, stale = false): Promise<HTMLElement> {
+async function render(c: CaptureResult, stale = false, pictureCapability?: () => Promise<LocalCapability>): Promise<HTMLElement> {
   const { offer } = await compileOffer(rulesClaims(c)!, c, { now: NOW, merchantKey: 'fictional-store', zone: 'UTC' });
   host = document.createElement('main');
   document.body.append(host);
   const r = createRoot(host);
   root = r;
-  act(() => r.render(<Prominence capture={c} offer={offer as Offer} stale={stale} />));
+  act(() => r.render(<Prominence capture={c} offer={offer as Offer} stale={stale} pictureCapability={pictureCapability} />));
   return host;
 }
 function open(el: HTMLElement): void {
@@ -132,5 +132,84 @@ describe('Prominence card', () => {
     expect(t).not.toContain('headline price to');
     expect(t).not.toMatch(/drawn at/i);
     expect(bannedIn(t)).toEqual([]);
+  });
+});
+
+describe('F41 declared font weight and family rows', () => {
+  it('reports both weights and the family list as their own rows; the size row is unchanged by weight', async () => {
+    const el = await render(cap(
+      { fontPx: 20, fontWeight: 300, fontFamily: '"Fictional Sans", sans-serif' },
+      { fontPx: 20, fontWeight: 700, fontFamily: '"Fictional Sans", sans-serif' },
+    ));
+    open(el);
+    expect(el.querySelector('[data-testid="prominence-size"]')?.textContent).toBe('Text size the page’s styles set: the renewal terms are about the same size as the headline price. Technical detail: CSS font size 20 px for the renewal terms, 20 px for the headline price.');
+    expect(el.querySelector('[data-testid="prominence-weight"]')?.textContent).toBe(`${WEIGHT_LEAD}: renewal terms 300 (light), headline price 700 (bold). It is not part of the size figure above; what is drawn may differ (not checked).`);
+    expect(el.querySelector('[data-testid="prominence-family"]')?.textContent).toBe(`${FAMILY_LEAD}: the same list for both, "Fictional Sans", sans-serif. Which of these fonts this device actually drew was not checked; fonts of the same CSS size can look larger or smaller.`);
+    expect(bannedIn(el.textContent ?? '')).toEqual([]);
+  });
+
+  it('different family lists are both quoted; a missing weight says "not measured", never 0 or 400', async () => {
+    const el = await render(cap({ fontPx: 20, fontFamily: 'Georgia, serif' }, { fontPx: 20, fontWeight: 400, fontFamily: 'Arial, sans-serif' }));
+    open(el);
+    const w = el.querySelector('[data-testid="prominence-weight"]')?.textContent ?? '';
+    expect(w).toContain(`${WEIGHT_LEAD}: not measured for the renewal terms (`);
+    expect(w).not.toMatch(/\b400\b|\b0\b/);
+    expect(el.querySelector('[data-testid="prominence-family"]')?.textContent).toContain('renewal terms Georgia, serif, headline price Arial, sans-serif.'); // each list inside its own <q>
+  });
+
+  it('weightWords: CSS keyword names for the standard weights, the number alone otherwise', () => {
+    expect(weightWords(400)).toBe('400 (normal)');
+    expect(weightWords(700)).toBe('700 (bold)');
+    expect(weightWords(450)).toBe('450');
+  });
+});
+
+describe('F41 picture check availability (CI fake probe; the N6 verdict is NOT built)', () => {
+  const measured = { fontPx: 11, fontWeight: 300, color: { r: 153, g: 153, b: 153 }, background: W } as const;
+  const headline = { fontPx: 32, fontWeight: 700, color: { r: 0, g: 0, b: 0 }, background: W } as const;
+  async function openWith(probe: (() => Promise<LocalCapability>) | undefined): Promise<{ rows: string; picture: string; calls: number }> {
+    let calls = 0;
+    const counted = probe ? () => { calls++; return probe(); } : undefined;
+    const el = await render(cap(measured, headline), false, counted);
+    expect(calls).toBe(0); // nothing probed until the user opens the card
+    open(el);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const out = { rows: el.querySelector('[data-testid="prominence-components"]')?.outerHTML ?? '', picture: el.querySelector('[data-testid="prominence-picture"]')?.textContent ?? '', calls };
+    act(() => root?.unmount()); host?.remove(); root = null; host = null;
+    return out;
+  }
+
+  it('unavailable / api_missing / error / rejected / no probe → "unavailable on this device"; measured rows byte-identical', async () => {
+    const states: ((() => Promise<LocalCapability>) | undefined)[] = [
+      async () => ({ state: 'unavailable' }), async () => ({ state: 'api_missing' }), async () => ({ state: 'error', message: 'NotSupportedError' }),
+      () => Promise.reject(new Error('boom')), undefined,
+    ];
+    const results: { rows: string; picture: string; calls: number }[] = [];
+    for (const p of states) results.push(await openWith(p));
+    for (const r of results) {
+      expect(r.picture).toBe(`${PICTURE_UNAVAILABLE}. Only the measurements above are shown.`);
+      expect(r.rows).toBe(results[0]!.rows);
+      expect(r.rows).toContain('prominence-weight');
+    }
+    expect(results.slice(0, 4).every((r) => r.calls === 1)).toBe(true);
+  });
+
+  it('downloadable / downloading → "not part of this version" (never "unavailable on this device", which would be untrue); rows identical', async () => {
+    const u = await openWith(async () => ({ state: 'unavailable' }));
+    for (const st of ['downloadable', 'downloading'] as const) {
+      const r = await openWith(async () => ({ state: st }));
+      expect(r.picture).toBe(`${PICTURE_NOT_BUILT}. Only the measurements above are shown.`);
+      expect(r.picture).not.toContain(PICTURE_UNAVAILABLE);
+      expect(r.rows).toBe(u.rows);
+      expect(r.calls).toBe(1);
+    }
+  });
+
+  it('available → says the picture check is not part of this version (never a verdict); rows identical to unavailable', async () => {
+    const a = await openWith(async () => ({ state: 'available' }));
+    const u = await openWith(async () => ({ state: 'unavailable' }));
+    expect(a.picture).toBe(`${PICTURE_NOT_BUILT}. Only the measurements above are shown.`);
+    expect(a.rows).toBe(u.rows);
+    expect(a.picture).not.toMatch(/prominent|visible|hard to see|clear/i);
   });
 });

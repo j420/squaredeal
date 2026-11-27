@@ -37,9 +37,10 @@ export function ExitPlan({ decision, offer, registry }: { decision: EngineDecisi
       {v.candidates.length > 0 ? (
         <details className="sd-details">
           <summary>Every plan we checked ({v.candidates.length})</summary>
+          <p className="sd-muted">Fewest changes from what the page shows first; then plans that work in every modeled case; then the lower worst modeled total.</p>
           <table className="sd-table">
-            <thead><tr><th scope="col">Plan</th><th scope="col">Result</th><th scope="col">Worst modeled total</th></tr></thead>
-            <tbody>{v.candidates.map((c) => <tr key={c.key}><th scope="row">{c.text}</th><td>{c.result}</td><td>{c.worst}</td></tr>)}</tbody>
+            <thead><tr><th scope="col">Plan</th><th scope="col">Result</th><th scope="col">Worst modeled total</th><th scope="col">Changes from the page</th></tr></thead>
+            <tbody>{v.candidates.map((c) => <tr key={c.key}><th scope="row">{c.text}</th><td>{c.result}</td><td>{c.worst}</td><td>{c.changes}</td></tr>)}</tbody>
           </table>
         </details>
       ) : null}

@@ -15,6 +15,8 @@ export const SnippetRoleSchema = z.enum(['heading', 'price', 'total', 'terms', '
 /** Bounds for F41 style metrics (CSS px). Anything outside is not a plausible rendered page. */
 export const MAX_METRIC_FONT_PX = 2000;
 export const MAX_METRIC_COORD_PX = 1_000_000;
+/** F41: a declared font-family list longer than this is not reported (bounded page-controlled text). */
+export const MAX_METRIC_FONT_FAMILY_CHARS = 200;
 /** An opaque sRGB colour, 8 bits per channel. */
 export const MetricColorSchema = z.strictObject({
   r: z.number().int().min(0).max(255),
@@ -31,6 +33,15 @@ export type MetricColor = z.infer<typeof MetricColorSchema>;
 export const SnippetMetricsSchema = z.strictObject({
   /** Computed font-size (px), present only when EVERY text run of the snippet has it and none is transformed/zoomed. */
   fontPx: z.number().positive().max(MAX_METRIC_FONT_PX).optional(),
+  /**
+   * Computed (DECLARED) numeric font-weight, 1..1000, present only when every run agrees and nothing known makes the drawn weight
+   * differ: no font-variation-settings, no variable FontFace on the page, no ::first-line/::first-letter restyle, no text stroke,
+   * and for a web-font family a loaded face of exactly that weight (otherwise the browser synthesises or substitutes it).
+   * Separate from fontPx: never folded into the size figure.
+   */
+  fontWeight: z.number().int().min(1).max(1000).optional(),
+  /** Computed (DECLARED) font-family list, whitespace-normalised; which installed font was drawn is NOT known. Present only when every run agrees. */
+  fontFamily: z.string().min(1).max(MAX_METRIC_FONT_FAMILY_CHARS).regex(/^[\x20-\x7e]+$/).optional(),
   /** Text colour composited over `background` (opaque sRGB); present only when every run agrees. */
   color: MetricColorSchema.optional(),
   /** Opaque composited background; absent when runs differ, an image/gradient/unparseable colour intervenes, or other elements may paint the backdrop. */

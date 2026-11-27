@@ -17,7 +17,7 @@ import type { CaptureResult, EvidenceRef, Instant, Intent, LocalCapability } fro
 import { scanPage } from '@sd/extract';
 import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, type CaptureStatus, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
 import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
-import type { PanelController, PanelState } from './controller.js';
+import type { LocalModelPort, PanelController, PanelState, SelectionCheck } from './controller.js';
 import { observeRecords } from './observed-records.js';
 import { localLane, modelNote } from './lane.js';
 import { packInput, packTestsInput } from './pack-view.js';
@@ -51,6 +51,8 @@ export type LocalAi = {
   refreshCapability(): Promise<LocalCapability>;
   /** Must be called from a user gesture. */
   arm(onProgress: (fraction: number) => void): Promise<LocalCapability>;
+  /** F41: image-input availability probe only (no model object, no image, no content). Optional. */
+  pictureCapability?: () => Promise<LocalCapability>;
 };
 
 /**
@@ -119,6 +121,8 @@ export type AppProps = {
   disarm?: DisarmApi | null;
   /** F25 "Show on page"; omitted → no "Show on page" buttons render. */
   showOnPage?: ShowOnPageApi | null;
+  /** F36 × N7: the guarded on-device port for the cancel-step prompt; omitted → the Escape Hatch is rules only. */
+  cancelStepLocal?: LocalModelPort | null;
 };
 
 const CAP_TEXT: Record<LocalCapability['state'], string> = {
@@ -136,7 +140,8 @@ function captureStatus(s: PanelState): CaptureStatus {
     case 'capturing': case 'extracting': return { kind: 'capturing' };
     case 'error': return { kind: 'failed', reason: s.message };
     case 'interrupted': return { kind: 'failed', reason: 'the page changed while it was being checked. Check it again.' };
-    case 'ready': return { kind: 'captured', title: s.capture.title || 'Untitled page', capturedAt: s.capture.capturedAt };
+    // F19 (WP8b): a kept result whose page was left is never shown as plainly current.
+    case 'ready': return { kind: s.unobserved === true ? 'unwatched' : 'captured', title: s.capture.title || 'Untitled page', capturedAt: s.capture.capturedAt };
     case 'stale': return { kind: 'changed', title: s.capture.title || 'Untitled page', capturedAt: s.capture.capturedAt };
   }
 }
@@ -199,6 +204,29 @@ function LocalAiCard({ local }: { local: LocalAi | null }): ReactNode {
   );
 }
 
+/**
+ * F13/F32: what this check observed as selected — never what Square Deal did (it changes nothing on
+ * the page). A suggested switch counts as done only when the page shows it selected at a different
+ * revision than the one the suggestion was made at.
+ */
+export function selectionText(sel: SelectionCheck): string | null {
+  if (sel.status === 'confirmed' && sel.suggested) return `Selected on the page in this check: ${sel.suggested.label}, the option suggested before. Square Deal didn’t change anything; it only read the page.`;
+  if (sel.status === 'not_observed' && sel.suggested) {
+    return sel.observed
+      ? `The suggested option (${sel.suggested.label}) is not shown as selected on the page in this check; ${sel.observed.label} is.`
+      : `The suggested option (${sel.suggested.label}) is not shown as selected on the page in this check: no single selected option was seen.`;
+  }
+  if (sel.status === 'changed') {
+    return sel.observed ? `Selected on the page in this check: ${sel.observed.label}${sel.previous?.label ? ` (it was ${sel.previous.label} in the previous check)` : ''}.`
+      : 'No single selected option was seen on the page in this check.';
+  }
+  return null;
+}
+function SelectionNote({ sel }: { sel: SelectionCheck }): ReactNode {
+  const t = selectionText(sel);
+  return t ? <p className="sd-muted sd-panel__note" role="status" data-testid="selection-check" data-status={sel.status ?? ''}>{t}</p> : null;
+}
+
 function TabPicker({ target, onPick }: { target: TabTargetApi; onPick: () => void }): ReactNode {
   const [tabs, setTabs] = useState<TabChoice[] | null>(null);
   const [picked, setPicked] = useState<number | null>(target.picked);
@@ -227,7 +255,7 @@ export { packInput, packTestsInput } from './pack-view.js';
 
 type SaveState = { kind: 'idle' } | { kind: 'saved'; count: number } | { kind: 'failed'; reason: string };
 
-export function App({ controller, local, privacy, target, records: inner, clock, disarm = null, showOnPage = null }: AppProps): ReactNode {
+export function App({ controller, local, privacy, target, records: inner, clock, disarm = null, showOnPage = null, cancelStepLocal = null }: AppProps): ReactNode {
   const s = useController(controller);
   const events = useSyncExternalStore(privacy.subscribe, privacy.snapshot);
   const [intent, setIntent] = useState<Intent | null>(null);
@@ -259,7 +287,8 @@ export function App({ controller, local, privacy, target, records: inner, clock,
   useEffect(() => { setSave({ kind: 'idle' }); }, [result?.capture.revision]);
 
   // F25: offered only while the shown result is current (phase ready, the page still at its revision).
-  const liveRevision = s.phase === 'ready' && controller.currentRevision === s.capture.revision ? s.capture.revision : null;
+  // F19 (WP8b): not once the checked page was left (nothing there can answer for this revision).
+  const liveRevision = s.phase === 'ready' && s.unobserved !== true && controller.currentRevision === s.capture.revision ? s.capture.revision : null;
   const [showStatus, setShowStatus] = useState<string | null>(null);
   const showSeq = useRef(0);
   useEffect(() => { showSeq.current++; setShowStatus(null); }, [liveRevision]);
@@ -319,6 +348,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
       {target.mode === 'full_tab' ? <TabPicker target={target} onPick={() => setPickTick((n) => n + 1)} /> : null}
       {note ? <p className="sd-muted sd-panel__note" data-testid="model-note">On-device AI: {note}</p> : null}
       {showOnPage ? <p className="sd-muted sd-panel__note" role="status" data-testid="show-on-page-status">{showStatus ?? ''}</p> : null}
+      {result ? <SelectionNote sel={result.selection} /> : null}
       <DecisionFlow
         capture={captureStatus(s)}
         offer={result?.offer ?? null}
@@ -357,7 +387,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
       {result && hasExitTerms(result.offer) ? (
         <ReversibilityMap offer={result.offer} intent={result.intent} now={result.verify?.computedAt ?? clock()} stale={s.phase === 'stale'} />
       ) : null}
-      {result ? <Prominence capture={result.capture} offer={result.offer} stale={s.phase === 'stale'} /> : null}
+      {result ? <Prominence capture={result.capture} offer={result.offer} stale={s.phase === 'stale'} pictureCapability={local?.pictureCapability} /> : null}
       {disarm && result ? <DisarmCard capture={result.capture} currentRevision={controller.currentRevision} api={disarm} /> : null}
       {result && result.verify ? <EvidenceHunter result={result} onUse={() => { void controller.previewSelection(); }} onConfirm={() => { void controller.applySelection(); }} onCancel={() => controller.cancelSelection()} /> : null}
       <section className="sd-card sd-panel__records" aria-label="Saved records">
@@ -370,7 +400,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
       </section>
       {receiptId ? <ReceiptPanel key={receiptId} records={records} receiptId={receiptId} clock={clock} recheck={() => controller.recheck()} /> : null}
       <SubscriptionsLedger records={records} clock={clock} zone="UTC" version={recordsVersion} />
-      <details className="sd-card sd-details sd-panel__escape"><summary>Cancelling? See what this screen appears to be</summary><EscapeHatch key={receiptId ?? 'none'} reader={escapeHatchReader(target)} records={records} receiptId={receiptId} clock={clock} /></details>
+      <details className="sd-card sd-details sd-panel__escape"><summary>Cancelling? See what this screen appears to be</summary><EscapeHatch key={receiptId ?? 'none'} reader={escapeHatchReader(target)} records={records} receiptId={receiptId} clock={clock} localClassify={cancelStepLocal ? (p) => cancelStepLocal.generate(p) : null} /></details>
     </div>
   );
 }

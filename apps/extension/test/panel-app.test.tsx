@@ -42,7 +42,7 @@ let root: Root | null = null;
 let host: HTMLElement | null = null;
 afterEach(() => { act(() => root?.unmount()); host?.remove(); root = null; host = null; });
 
-function setup(snips: S[] = TRIAL) {
+function setup(snips: S[] = TRIAL, mode: TabTargetApi['mode'] = 'side_panel') {
   let revCb: (n: { tabId: number; revision: string }) => void = () => undefined;
   const page = capture(snips, REV1);
   const orchestrator = {
@@ -53,7 +53,7 @@ function setup(snips: S[] = TRIAL) {
   // Real guarded adapter; `global: {}` has no LanguageModel → guard refuses before model creation.
   const model = new GuardedLocalModel({ firebaseConfig: { apiKey: 'test-not-a-real-key', projectId: 'sd-ci-synthetic', appId: '1:0:web:0' }, global: {}, onEvent: privacy.push });
   const local: LocalAi = { get capability() { return model.capability; }, refreshCapability: () => model.refreshCapability(), arm: (p) => model.arm(N1_EXTRACT_PROMPT, p) };
-  const target: TabTargetApi = { mode: 'side_panel', picked: null, listTabs: async () => [] };
+  const target: TabTargetApi = { mode, picked: null, listTabs: async () => [] };
   const controller = new PanelController({
     capture: capturePort(orchestrator, async () => 7), extract: extractPort, local: localModelPort(model),
     now: () => NOW, merchantKeyFor,
@@ -102,6 +102,27 @@ async function confirmIntent(el: HTMLElement): Promise<void> {
 }
 
 describe('panel App (real extract + engine + guarded adapter; fake capture)', () => {
+  it('F35: in side-panel mode (the checkout tab itself, no tab picker) the decision summary renders beside the checkout after Check this page', async () => {
+    const { el, controller } = setup(TRIAL, 'side_panel');
+    // The side panel checks the active tab — the checkout the user is on — so no tab picker is shown.
+    expect(el.querySelector('select[aria-label="Tab to check"], [aria-label="Tab to check"]')).toBeNull();
+    expect(text(el)).not.toContain('Refresh tab list');
+    expect(el.querySelector('.sd-before')).toBeNull(); // nothing before the user asks
+    await checkPage(el, controller);
+    await confirmIntent(el);
+    await flush();
+    const card = el.querySelector<HTMLElement>('.sd-before');
+    expect(card).not.toBeNull();
+    expect(card?.querySelectorAll('.sd-statements > li').length).toBe(3);
+    expect(card?.querySelector('.sd-cost')).not.toBeNull();
+    // No Pay interception: the card has no form controls of its own and never submits anything.
+    expect(card?.querySelectorAll('form, input, select, textarea').length).toBe(0);
+    // Control: the full-tab build needs a tab picker to know which page to read.
+    act(() => root?.unmount()); host?.remove(); root = null; host = null;
+    const full = setup(TRIAL, 'full_tab');
+    expect(text(full.el)).toContain('Refresh tab list');
+  });
+
   it('provenance shows Rules only when on-device AI is unavailable; the guard refusal is logged; never the device label', async () => {
     const { el, controller } = setup();
     await flush();

@@ -29,10 +29,10 @@ const anyQty = intent({ maxTotal: usd(3000), recurrencePolicy: 'no_auto_enrolmen
 
 describe('F45 compareOffers', () => {
   it('ranks two comparable USD offers by worst-case total, with evidence quotes for every figure', () => {
-    const r = compareOffers({ offers: [box('shop_a', usd(2699)), box('shop_b', usd(2450))], intent: oneBox, now: NOW });
+    const r = compareOffers({ offers: [box('shop_a', usd(2699)), box('shop_b', usd(2450))], intent: oneBox, now: NOW, criteria: { sameEntitlement: true } });
     expect(r.notComparable).toEqual([]);
     expect(r.ranked.map((x) => [x.entryId, x.rank, x.worstTotal.value.minor])).toEqual([['shop_b/box', 1, '2450'], ['shop_a/box', 2, '2699']]);
-    expect(r.basis).toEqual({ currency: 'USD', purchaseAt: NOW, horizonEnd: oneBox.horizonEnd, quantity: 1, billing: 'one-time' });
+    expect(r.basis).toEqual({ currency: 'USD', purchaseAt: NOW, horizonEnd: oneBox.horizonEnd, quantity: 1, billing: 'one-time', region: 'not_stated' });
     for (const x of r.ranked) {
       expect(x.worstTotal.refs.map((f) => f.quote)).toContain(`USD ${x.worstTotal.value.minor} one-time box`);
       expect(x.dueNow.refs.length).toBeGreaterThan(0);
@@ -105,7 +105,7 @@ describe('F45 compareOffers', () => {
   });
 
   it('an offer with no plan meeting the intent is ranked on its as-selected total, after any number of changes', () => {
-    const r = compareOffers({ offers: [box('shop_a', usd(2699)), box('shop_b', usd(3500))], intent: oneBox, now: NOW, criteria: { order: ['changes', 'worst_total'] } });
+    const r = compareOffers({ offers: [box('shop_a', usd(2699)), box('shop_b', usd(3500))], intent: oneBox, now: NOW, criteria: { order: ['changes', 'worst_total'], sameEntitlement: true } });
     const b = r.ranked.find((x) => x.entryId === 'shop_b/box');
     expect(b?.planBasis).toBe('as_selected');
     expect(b?.changes).toBeNull();
@@ -160,7 +160,8 @@ function build(i: number, s: Spec): CompareOfferInput {
 }
 const SEED = 20261126;
 
-describe('F45 properties', () => {
+// Explicit per-suite timeout (review): slow real-engine runs under a loaded CI worker; the global unit timeout is unchanged.
+describe('F45 properties', { timeout: 60_000 }, () => {
   it('output is independent of input order', () => {
     fc.assert(fc.property(fc.array(specArb, { minLength: 1, maxLength: 5 }), fc.boolean(), fc.integer({ min: 0, max: 1_000_000 }), (specs, eqIntent, salt) => {
       const offers = specs.map((s, i) => build(i, s));

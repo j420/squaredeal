@@ -8,7 +8,8 @@
  *
  * There is deliberately NO single score, grade or verdict. This is a heuristic measurement of
  * presentation, not a judgement of fairness, intent or legality. The rubric is documented in
- * docs/prominence-rubric.md. The N6 cropped-image (vision) part of F41 is NOT implemented here.
+ * docs/prominence-rubric.md. Declared font weight and family are their own components and never change
+ * the size ratio. The N6 cropped-image (vision) verdict of F41 is NOT implemented here.
  */
 import type { MetricColor, Offer, Snippet } from '@sd/domain';
 
@@ -20,6 +21,10 @@ export type ProminenceSide = {
   /** The capture's own visibility verdict for the snippet ('suspicious' = not confirmed perceivable). */
   visibility: Snippet['visibility'];
   fontPx: number | null;
+  /** Declared (computed) numeric font-weight; null = not measured. Never folded into the size ratio. */
+  fontWeight: number | null;
+  /** Declared (computed) font-family list; null = not measured. Which installed font was drawn is not known. */
+  fontFamily: string | null;
   /**
    * WCAG 2.x contrast ratio of the page's STYLED text and background colours, truncated to 2 dp;
    * null = unknown. Not a pixel measurement: what is drawn on screen may differ.
@@ -31,6 +36,10 @@ export type ProminenceSide = {
 };
 
 export type SizeComponent = { kind: 'known'; headlinePx: number; subordinatePx: number; ratio: number } | { kind: 'unknown'; missing: ('headline' | 'subordinate')[] };
+/** Declared font weights (CSS 1..1000), reported next to the size ratio and never combined with it. */
+export type WeightComponent = { kind: 'known'; headline: number; subordinate: number } | { kind: 'unknown'; missing: ('headline' | 'subordinate')[] };
+/** Declared font-family lists; `same` = identical lists (not a claim about which font was drawn). */
+export type FamilyComponent = { kind: 'known'; same: boolean; headline: string; subordinate: string } | { kind: 'unknown'; missing: ('headline' | 'subordinate')[] };
 export type DistanceComponent =
   | { kind: 'known'; px: number; direction: 'below' | 'above' | 'overlapping' }
   | { kind: 'unknown'; missing: ('headline' | 'subordinate')[] };
@@ -41,6 +50,10 @@ export type ProminenceComparison = {
   subordinate: ProminenceSide;
   /** subordinate font size ÷ headline font size (2 dp). */
   size: SizeComponent;
+  /** Declared font weight of each text: its own component, the size ratio does not include it. */
+  weight: WeightComponent;
+  /** Declared font-family list of each text: its own component. */
+  family: FamilyComponent;
   /** Vertical gap in CSS px between the two text boxes (document coordinates). */
   distance: DistanceComponent;
 };
@@ -72,6 +85,8 @@ function side(s: Snippet): ProminenceSide {
     quote: s.text,
     visibility: s.visibility,
     fontPx: m?.fontPx ?? null,
+    fontWeight: m?.fontWeight ?? null,
+    fontFamily: m?.fontFamily ?? null,
     contrast: m?.color && m.background ? trunc2(wcagContrast(m.color, m.background)) : null,
     opacity: m?.opacity ?? null,
     inInitialViewport: m?.inInitialViewport === undefined ? 'unknown' : m.inInitialViewport ? 'yes' : 'no',
@@ -99,7 +114,14 @@ export function compareProminence(snippets: readonly Snippet[], headlineId: stri
     else distance = { kind: 'known', px: 0, direction: 'overlapping' };
   } else distance = { kind: 'unknown', missing: [...(hb ? [] : ['headline' as const]), ...(ub ? [] : ['subordinate' as const])] };
 
-  return { ok: true, headline: hs, subordinate: us, size, distance };
+  const missing = (k: 'fontWeight' | 'fontFamily'): ('headline' | 'subordinate')[] =>
+    [...(hs[k] === null ? ['headline' as const] : []), ...(us[k] === null ? ['subordinate' as const] : [])];
+  const weight: WeightComponent = hs.fontWeight !== null && us.fontWeight !== null
+    ? { kind: 'known', headline: hs.fontWeight, subordinate: us.fontWeight } : { kind: 'unknown', missing: missing('fontWeight') };
+  const family: FamilyComponent = hs.fontFamily !== null && us.fontFamily !== null
+    ? { kind: 'known', same: hs.fontFamily === us.fontFamily, headline: hs.fontFamily, subordinate: us.fontFamily } : { kind: 'unknown', missing: missing('fontFamily') };
+
+  return { ok: true, headline: hs, subordinate: us, size, weight, family, distance };
 }
 
 export type ProminencePair = { ok: true; headlineId: string; subordinateId: string } | { ok: false; reason: 'no_headline' | 'no_renewal' | 'same_evidence' };
