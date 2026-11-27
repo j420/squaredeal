@@ -181,6 +181,13 @@ type Computed = { verify: EngineDecision | null; plan: EngineDecision | null; to
 export const MAX_PROMISES = 3;
 
 type Answer = { fieldId: string; value: unknown; evidence: Evidence };
+
+/**
+ * ADR-006: N1 is English-only in H (the session is created with expectedInputs languages ['en']).
+ * A BCP 47 tag whose primary subtag is 'en' (en, en-GB, en-US); anything else, including 'und'
+ * (no usable lang attribute), never reaches the model.
+ */
+export const isEnglishTag = (tag: string): boolean => /^en(?:-|$)/i.test(tag);
 const RULES_ONLY: ExtractionSummary = { source: 'rules', modelOutcome: 'not_attempted', modelFailure: null, rejectedModelFields: 0, local: null };
 
 function refsOf(f: Fact<unknown>): string[] {
@@ -304,7 +311,7 @@ export class PanelController {
     const rules = ex.validate(ex.rules(capture), capture).proposal;
     let model: OfferProposal | null = null;
     const extraction: ExtractionSummary = { source: 'rules', modelOutcome: 'not_attempted', modelFailure: null, rejectedModelFields: 0, local: null };
-    if (this.#deps.local && capture.language !== 'en') {
+    if (this.#deps.local && !isEnglishTag(capture.language)) {
       extraction.modelFailure = 'language_not_supported'; // ADR-006: N1 is English-only in H
     } else if (this.#deps.local) {
       const out = await this.#deps.local.generate(ex.modelPayload(capture));

@@ -126,7 +126,15 @@ export class GuardedLocalModel {
         return this.#capability;
       }
     }
-    return this.refreshCapability();
+    const after = await this.refreshCapability();
+    // initializeDeviceModel() resolves when Chrome's create() resolved, i.e. the model is ready. If
+    // Chrome still reports it as not downloaded, the download did not complete (@firebase/ai 3.1.0
+    // also loses a create() rejection that happens before it awaits the download): report an
+    // error, never readiness. generate() refuses either way (it requires 'available').
+    if (before.state !== 'available' && (after.state === 'downloadable' || after.state === 'downloading')) {
+      this.#capability = { state: 'error', message: 'download_incomplete' };
+    }
+    return this.#capability;
   }
 
   async generate<T>(p: PromptSpec<T>, payload: unknown): Promise<InferenceOutcome<T>> {

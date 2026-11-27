@@ -15,11 +15,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CaptureResult, EvidenceRef, Instant, Intent, LocalCapability } from '@sd/domain';
 import { scanPatterns } from '@sd/extract';
-import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
+import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, type CaptureStatus, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
 import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
 import type { PanelController, PanelState } from './controller.js';
 import { observeRecords } from './observed-records.js';
-import { localLane } from './lane.js';
+import { localLane, modelNote } from './lane.js';
 import { packInput, packTestsInput } from './pack-view.js';
 import { SubscriptionsLedger } from './SubscriptionsLedger.js';
 import { ReceiptPanel } from './ReceiptPanel.js';
@@ -127,7 +127,7 @@ const CAP_TEXT: Record<LocalCapability['state'], string> = {
   downloadable: 'The on-device model can be downloaded by Chrome. Until then Square Deal uses rules only.',
   downloading: 'Chrome is downloading the on-device model. Until it is ready Square Deal uses rules only.',
   available: 'On-device AI is ready. Page text is read on this device; results are still checked by fixed rules.',
-  error: 'On-device AI reported an error. Square Deal will use rules only.',
+  error: 'On-device AI reported an error or its set-up didn’t finish. Square Deal will use rules only.',
 };
 
 function captureStatus(s: PanelState): CaptureStatus {
@@ -150,12 +150,27 @@ function useController(c: PanelController): PanelState {
   return s;
 }
 
+/**
+ * F26: how many times the user may start on-device AI set-up in one panel session. Each attempt is
+ * a click (never an automatic loop) on the same ONLY_ON_DEVICE route; there is no other route.
+ */
+export const MAX_LOCAL_SETUP_ATTEMPTS = 3;
+
 function LocalAiCard({ local }: { local: LocalAi | null }): ReactNode {
   const [cap, setCap] = useState<LocalCapability>(local?.capability ?? { state: 'api_missing' });
   const [progress, setProgress] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const [attempts, setAttempts] = useState(0);
   useEffect(() => { if (local) void local.refreshCapability().then(setCap); }, [local]);
-  const canArm = local !== null && (cap.state === 'downloadable' || cap.state === 'downloading');
+  const left = attempts < MAX_LOCAL_SETUP_ATTEMPTS;
+  const canArm = local !== null && left && (cap.state === 'downloadable' || cap.state === 'downloading');
+  // F26: after a failed set-up (or an availability error) the user may try again: the capability is
+  // re-read first, and set-up runs again only if Chrome then permits it. Bounded by MAX attempts.
+  const canRetry = local !== null && left && cap.state === 'error';
+  const arm = (l: LocalAi): Promise<void> => {
+    setAttempts((n) => n + 1);
+    return l.arm((p) => setProgress(p)).then(setCap, () => setCap({ state: 'error', message: 'arm_failed' }));
+  };
   return (
     <section className="sd-card sd-panel__settings" aria-label="On-device AI status">
       <p>{CAP_TEXT[cap.state]}</p>
@@ -163,9 +178,22 @@ function LocalAiCard({ local }: { local: LocalAi | null }): ReactNode {
       {canArm ? (
         <button type="button" className="sd-button" disabled={busy} onClick={() => {
           setBusy(true);
-          void local.arm((p) => setProgress(p)).then(setCap, () => setCap({ state: 'error', message: 'arm_failed' })).finally(() => setBusy(false));
+          void arm(local).finally(() => setBusy(false));
         }}>Set up on-device AI</button>
       ) : null}
+      {canRetry ? (
+        <button type="button" className="sd-button sd-button--secondary" disabled={busy} onClick={() => {
+          setBusy(true);
+          void (async () => {
+            let now: LocalCapability;
+            try { now = await local.refreshCapability(); } catch { now = { state: 'error', message: 'availability_failed' }; }
+            if (now.state === 'downloadable' || now.state === 'downloading') await arm(local);
+            else setCap(now);
+          })().finally(() => setBusy(false));
+        }}>Try again</button>
+      ) : null}
+      {busy ? <p className="sd-muted" role="status">Setting up on-device AI… If the download stops (for example, you go offline), Square Deal keeps using rules only and you can try again.</p> : null}
+      {!left && cap.state !== 'available' ? <p className="sd-muted" role="status">Set-up was tried {MAX_LOCAL_SETUP_ATTEMPTS} times in this panel session and didn&rsquo;t finish. Square Deal uses rules only; close and reopen the panel to try again.</p> : null}
       {canArm ? <p className="sd-muted">Setting it up asks Chrome to download its built-in model; Chrome, not Square Deal, contacts Google for that. Square Deal&rsquo;s own pages are blocked from sending network requests.</p> : null}
     </section>
   );
@@ -255,9 +283,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
   const importApplied = imported && result?.intent && s.phase === 'ready'
     ? result.packTests?.digest === imported.digest || result.packNotUsed?.digest === imported.digest
     : null;
-  const modelNote = result && result.extraction.modelOutcome === 'failed' && result.extraction.local && !result.extraction.local.ok
-    ? localLaneView({ kind: 'inference', outcome: { ok: false, source: result.extraction.local.source, ...(result.extraction.local.reason ? { reason: result.extraction.local.reason } : {}) } }).detail
-    : null;
+  const note = modelNote(s);
 
   const onSaveRecord = (): void => {
     if (!result || s.phase !== 'ready' || !result.verify || !result.intent) return;
@@ -291,7 +317,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
         <PackImport api={controller} applied={importApplied} onChange={() => setPackTick((n) => n + 1)} />
       </details>
       {target.mode === 'full_tab' ? <TabPicker target={target} onPick={() => setPickTick((n) => n + 1)} /> : null}
-      {modelNote ? <p className="sd-muted sd-panel__note">On-device AI: {modelNote}</p> : null}
+      {note ? <p className="sd-muted sd-panel__note" data-testid="model-note">On-device AI: {note}</p> : null}
       {showOnPage ? <p className="sd-muted sd-panel__note" role="status" data-testid="show-on-page-status">{showStatus ?? ''}</p> : null}
       <DecisionFlow
         capture={captureStatus(s)}

@@ -44,6 +44,14 @@ The UI shows fixed copy chosen from `provider` and `trust`, never the pack's fre
 ### Fixture packs are test-build only
 The fictional-shop fixture pack is compiled only into the `test` extension variant (`__SD_BUNDLE_TEST_PACKS__` in build.mjs). `scripts/verify-release.mjs` fails if its markers appear in the release or control build.
 
+### Store policy is a separate approval (not obtained)
+Pack import is user-initiated, finite, validated DATA only: the importer re-checks size before parsing,
+strict schema, digest and every quote, and the extension runs no logic from a pack. That design is meant
+to stay within Manifest V3 remote-code rules, but it has **not** been reviewed by the Chrome Web Store, and
+no store submission or policy review has been requested. The H build is loaded unpacked for evaluation;
+that is not a store listing or an approval claim. A store release needs that review first, or must drop
+import and bundle owner-reviewed packs with the release (see docs/known-limitations.md, "Release and hosting").
+
 ## Consequences
 - The panel's "Extra tests" list is honest at every trust level. It always shows the count of new conflicts, including 0.
 - The owner can promote a specific pack version by adding one manifest entry (runbook §6). No code change is needed beyond updating the tests that pin the unreviewed state.
