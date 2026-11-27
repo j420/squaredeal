@@ -11,7 +11,7 @@ import { SnippetSchema, type Snippet } from '@sd/domain';
 import { canonicalJson, sha256Hex, type Json } from '../src/content/digest.js';
 
 type Rgba = { r: number; g: number; b: number; a: number };
-const fake: { colours: { fg: Rgba; bg: Rgba } | null; opacity: number | null; throws: boolean; scaled: boolean; pinned: boolean; pseudo: { fg: string; fontPx: number }[]; drawn: 'clear' | 'foreign' | 'not_checked' } = { colours: null, opacity: null, throws: false, scaled: false, pinned: false, pseudo: [], drawn: 'clear' };
+const fake: { colours: { fg: Rgba; bg: Rgba } | null; opacity: number | null; throws: boolean; scaled: boolean; pinned: boolean; pseudo: { fg: string; fontPx: number }[] } = { colours: null, opacity: null, throws: false, scaled: false, pinned: false, pseudo: [] };
 vi.mock('../src/content/visibility.js', () => ({
   VisibilityOracle: class {
     verdict(): 'visible' { return 'visible'; }
@@ -20,12 +20,13 @@ vi.mock('../src/content/visibility.js', () => ({
     scaled(): boolean { return fake.scaled; }
     pinned(): boolean { return fake.pinned; }
     pseudoText(): { fg: string; fontPx: number }[] { return fake.pseudo; }
-    drawnBackdrop(): 'clear' | 'foreign' | 'not_checked' { return fake.drawn; }
   },
 }));
 let rectTop = 0;
 /** Fake first-line height = inline font-size × lineScale (jsdom has no layout). */
 let lineScale = 1.2;
+const fakeFaces: unknown[] = [];
+let fakeFace: (sizeAdjust: string, ascent: string, descent: string) => unknown = () => null;
 (() => { // polyfills BEFORE dom.ts captures its getters at load
   const rect = (r: Range): DOMRect => {
     const el = r.startContainer.parentElement;
@@ -39,11 +40,24 @@ let lineScale = 1.2;
   rp.getClientRects = function (this: Range) { const x = rect(this); return { length: 1, item: () => x, [Symbol.iterator]: function* () { yield x; } }; };
   for (const [p, n] of [[Text.prototype, 'assignedSlot'], [Element.prototype, 'assignedSlot']] as const)
     if (!Object.getOwnPropertyDescriptor(p, n)) Object.defineProperty(p, n, { get: () => null, configurable: true });
+  // jsdom has no CSS Font Loading API: a minimal read-only FontFaceSet/FontFace whose faces the tests set.
+  class FakeFace {
+    constructor(private readonly sa: string, private readonly ao: string, private readonly dO: string) {}
+    get sizeAdjust(): string { return this.sa; }
+    get ascentOverride(): string { return this.ao; }
+    get descentOverride(): string { return this.dO; }
+  }
+  class FakeFontFaceSet { forEach(cb: (f: FakeFace) => void): void { for (const f of fakeFaces) cb(f as FakeFace); } }
+  const g = globalThis as unknown as Record<string, unknown>;
+  g.FontFace = FakeFace; g.FontFaceSet = FakeFontFaceSet;
+  const theSet = new FakeFontFaceSet();
+  Object.defineProperty(Document.prototype, 'fonts', { get: () => theSet, configurable: true });
+  fakeFace = (sa, a, d) => new FakeFace(sa, a, d);
   if (!Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'isContentEditable'))
     Object.defineProperty(HTMLElement.prototype, 'isContentEditable', { get() { return false; }, configurable: true });
 })();
 const { snapshot, semanticRevision } = await import('../src/content/collect.js');
-beforeEach(() => { fake.colours = null; fake.opacity = null; fake.throws = false; fake.scaled = false; fake.pinned = false; fake.pseudo = []; fake.drawn = 'clear'; lineScale = 1.2; rectTop = 0; });
+beforeEach(() => { fake.colours = null; fake.opacity = null; fake.throws = false; fake.scaled = false; fake.pinned = false; fake.pseudo = []; fakeFaces.length = 0; lineScale = 1.2; rectTop = 0; });
 
 const OPTS = { demoStoreOrigins: [] as string[] };
 const page = (headPx: number, finePx: number, fineColour: string): string =>
@@ -60,7 +74,7 @@ describe('F41 capture metrics are measured but never change the revision', () =>
     const s = snapshot(document, OPTS);
     const fine = s.snippets.find((x) => x.text.startsWith('Then $119.88'));
     expect(fine?.metrics).toEqual({
-      fontPx: 11, color: { r: 153, g: 153, b: 153 }, background: { r: 255, g: 255, b: 255 }, drawnBackdrop: 'clear', opacity: 0.5,
+      fontPx: 11, color: { r: 153, g: 153, b: 153 }, background: { r: 255, g: 255, b: 255 }, opacity: 0.5,
       box: { left: 10, top: 0, width: 100, height: 14 }, inInitialViewport: true, // 11 px × 1.2 line box
     });
     expect(s.snippets.find((x) => x.text === 'Due today: $0.00')?.metrics?.fontPx).toBe(32);
@@ -146,13 +160,15 @@ describe('F41 capture metrics are measured but never change the revision', () =>
     for (const x of snapshot(document, OPTS).snippets) { expect(x.metrics?.box).toBeUndefined(); expect(x.metrics?.inInitialViewport).toBeUndefined(); }
   });
 
-  it('FAIL CLOSED: a foreign element in the hit-test stack → no colours; off-screen → colours labelled not_checked', () => {
-    fake.colours = { fg: { r: 51, g: 51, b: 51, a: 1 }, bg: { r: 255, g: 255, b: 255, a: 1 } };
-    document.body.innerHTML = page(32, 32, '#333');
-    fake.drawn = 'foreign';
-    for (const x of snapshot(document, OPTS).snippets) expect(x.metrics && ('color' in x.metrics || 'drawnBackdrop' in x.metrics)).toBe(false);
-    fake.drawn = 'not_checked';
-    for (const x of snapshot(document, OPTS).snippets) expect(x.metrics?.drawnBackdrop).toBe('not_checked');
+  it('metrics: false (revision-only recheck) records no metrics and the same revision', () => {
+    fake.colours = { fg: { r: 0, g: 0, b: 0, a: 1 }, bg: { r: 255, g: 255, b: 255, a: 1 } };
+    document.body.innerHTML = page(32, 11, '#999');
+    const a = snapshot(document, OPTS);
+    const b = snapshot(document, { ...OPTS, metrics: false });
+    expect(b.snippets.every((x) => x.metrics === undefined)).toBe(true);
+    expect(a.snippets.some((x) => x.metrics !== undefined)).toBe(true);
+    expect(b.revision).toBe(a.revision);
+    expect(b.snippets.map((x) => x.evidenceId)).toEqual(a.snippets.map((x) => x.evidenceId));
   });
 
   it('FAIL CLOSED: a ::first-line/::first-letter with another font-size → fontPx absent', () => {
@@ -161,5 +177,26 @@ describe('F41 capture metrics are measured but never change the revision', () =>
     for (const x of snapshot(document, OPTS).snippets) expect(x.metrics?.fontPx).toBeUndefined();
     fake.pseudo = [{ fg: 'rgb(238, 238, 238)', fontPx: 32 }]; // colour-only pseudo: size still known
     expect(snapshot(document, OPTS).snippets[0]?.metrics?.fontPx).toBe(32);
+  });
+
+  it('FAIL CLOSED: a FontFace with size-adjust or ascent/descent overrides → no CSS font size anywhere; plain faces are fine', () => {
+    document.body.innerHTML = page(32, 11, '#999');
+    fakeFaces.push(fakeFace('100%', 'normal', 'normal'));
+    expect(snapshot(document, OPTS).snippets.every((x) => x.metrics?.fontPx !== undefined)).toBe(true); // control
+    for (const [sa, a, d] of [['45%', 'normal', 'normal'], ['100%', '80%', 'normal'], ['100%', 'normal', '10%']] as const) {
+      fakeFaces.length = 0; fakeFaces.push(fakeFace('100%', 'normal', 'normal'), fakeFace(sa, a, d));
+      const snips = snapshot(document, OPTS).snippets;
+      expect(snips.every((x) => x.metrics?.fontPx === undefined)).toBe(true);
+      expect(snips.some((x) => x.metrics?.box !== undefined)).toBe(true); // other metrics unaffected
+    }
+  });
+
+  it('cost bound: a snippet of more than MAX_METRIC_RUNS text runs gets no metrics (fail closed); one at the bound does', async () => {
+    const { MAX_METRIC_RUNS } = await import('../src/content/collect.js');
+    const many = (n: number): string => `<main><p style="font-size:20px">${Array.from({ length: n }, (_, i) => `<span style="font-size:20px">w${i} </span>`).join('')}</p></main>`;
+    document.body.innerHTML = many(MAX_METRIC_RUNS);
+    expect(snapshot(document, OPTS).snippets[0]?.metrics?.fontPx).toBe(20);
+    document.body.innerHTML = many(MAX_METRIC_RUNS + 1);
+    expect(snapshot(document, OPTS).snippets.every((x) => x.metrics === undefined)).toBe(true);
   });
 });

@@ -24,6 +24,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launch, teardown, openFixture, startFixtureServer, resolverArgs, capture, SHOP, type Env } from '../fixtures/pages/_support/env.js';
 import { startSink, type Hit } from '../security/sink.js';
+/** Same text as Prominence.tsx CONTRAST_LABEL (the only label any contrast figure is shown with). */
+const CONTRAST_LABEL = 'Contrast between the text colour and background colour the page’s styles set; what is actually drawn may differ (not checked)';
 
 const SUMMARY = 'How prominent was the renewal price compared with the headline price?';
 const hostOf = (h: Hit): string => h.sni ?? (/\r\nHost: ([^\r\n:]+)/i.exec(h.bytes.toString('latin1'))?.[1] ?? `raw:${h.first.slice(0, 40)}`);
@@ -134,9 +136,10 @@ test('F41 measured-only: buried renewal text is measured component by component;
   const distance = (await card.getByTestId('prominence-distance').innerText()).trim();
   const viewport = (await card.getByTestId('prominence-viewport').innerText()).trim();
   console.log(`[observation] buried: ${size} | ${contrast} | ${distance} | ${viewport}`);
-  expect(size).toBe('Size: the renewal terms were shown at 11 px, the headline price at 32 px (about one-third the size).');
+  expect(size).toBe('CSS font size (what the page’s styles set): the renewal terms 11 px, the headline price 32 px (about one-third the size).');
   // Numbers unchanged from c03b1aa; only the truthful label is new. The renewal text is off the first screen (not hit-tested), the headline is on it.
-  expect(contrast).toContain('Contrast of the page’s styled text and background colours (what is drawn on screen may differ): renewal terms 2.85:1 (not checked against what is drawn, for example because it was off the screen when read), headline price 21:1 (checked against what is drawn at its position).');
+  // Numbers unchanged since c03b1aa; only the declared-style label is new (review round 4: no "checked against what is drawn").
+  expect(contrast).toContain(`${CONTRAST_LABEL}: renewal terms 2.85:1, headline price 21:1.`);
   const px = Number(/were ([\d,]+) px below the headline price/.exec(distance)?.[1]?.replace(/,/g, '') ?? 'NaN');
   expect(px).toBeGreaterThan(1300);
   expect(px).toBeLessThan(1600);
@@ -172,8 +175,8 @@ test('F41 honest control: equal prominence measures the same size and contrast, 
   const size = (await card.getByTestId('prominence-size').innerText()).trim();
   const distance = (await card.getByTestId('prominence-distance').innerText()).trim();
   console.log(`[observation] equal: ${size} | ${distance}`);
-  expect(size).toBe('Size: the renewal terms were shown at 32 px, the headline price at 32 px (about the same size).');
-  await expect(card.getByTestId('prominence-contrast')).toContainText('renewal terms 21:1 (checked against what is drawn at its position), headline price 21:1 (checked against what is drawn at its position).');
+  expect(size).toBe('CSS font size (what the page’s styles set): the renewal terms 32 px, the headline price 32 px (about the same size).');
+  await expect(card.getByTestId('prominence-contrast')).toContainText(`${CONTRAST_LABEL}: renewal terms 21:1, headline price 21:1.`);
   const px = Number(/were ([\d,]+) px below the headline price/.exec(distance)?.[1]?.replace(/,/g, '') ?? 'NaN');
   expect(px).toBeGreaterThanOrEqual(0);
   expect(px).toBeLessThan(40);
@@ -190,17 +193,17 @@ test('F41 honest control: equal prominence measures the same size and contrast, 
  * Independent-review probes (B1, B2 and the backdrop/fixed cases): where the CSS value is not what
  * is drawn, the panel must say "not measured", never a confident wrong number.
  */
-const NOT_MEASURED_SIZE = 'Size: not measured for the renewal terms (mixed sizes, scaled or zoomed text, or a size that could not be read).';
+const NOT_MEASURED_SIZE = 'CSS font size: not measured for the renewal terms (mixed sizes, scaled or zoomed text, adjusted web fonts, or a size that could not be read).';
 const PROBES: { file: string; check: (card: ReturnType<Page['getByTestId']>) => Promise<void> }[] = [
   { file: 'scale', check: async (c) => { await expect(c.getByTestId('prominence-size')).toHaveText(NOT_MEASURED_SIZE); } },
   { file: 'zoom', check: async (c) => { await expect(c.getByTestId('prominence-size')).toHaveText(NOT_MEASURED_SIZE); } },
   { file: 'mixed', check: async (c) => {
     await expect(c.getByTestId('prominence-size')).toHaveText(NOT_MEASURED_SIZE);
-    await expect(c.getByTestId('prominence-contrast')).toContainText('renewal terms not measured, headline price 21:1 (checked against what is drawn at its position)');
+    await expect(c.getByTestId('prominence-contrast')).toContainText('renewal terms not measured, headline price 21:1.');
   } },
   { file: 'overlay', check: async (c) => {
     await expect(c.getByTestId('prominence-contrast')).toContainText('renewal terms not measured');
-    await expect(c.getByTestId('prominence-contrast')).toContainText('background drawn by other elements isn’t seen');
+    await expect(c.getByTestId('prominence-contrast')).toContainText('a background other elements may draw');
   } },
   { file: 'fixed', check: async (c) => {
     await expect(c.getByTestId('prominence-distance')).toHaveText('Position: not measured for the headline price.');
@@ -234,12 +237,16 @@ test('F41 review probes: transform, zoom, mixed-style, painted backdrop, fixed p
  * checked against what is drawn.
  */
 const RENEWAL_NOT_MEASURED = 'renewal terms not measured';
-const CHECKED = (n: string): string => `renewal terms ${n}:1 (checked against what is drawn at its position)`;
+const CHECKED = (n: string): string => `${CONTRAST_LABEL}: renewal terms ${n}:1`;
+// Round 4: ::first-line/::first-letter no longer change the ADR-006 verdict (that dropped visible
+// qualifiers), so the text is read and only its F41 colour is "not measured". The z-index:-1
+// grandchild was caught only by the removed hit-test: it now shows the declared-style figure under
+// the "what is actually drawn may differ (not checked)" label (documented limit).
 const PROBES_B: { name: string; probe: string; control: string }[] = [
-  { name: 'firstline', probe: 'no_renewal', control: CHECKED('21') },
-  { name: 'firstletter', probe: 'no_renewal', control: CHECKED('21') },
+  { name: 'firstline', probe: RENEWAL_NOT_MEASURED, control: CHECKED('21') },
+  { name: 'firstletter', probe: RENEWAL_NOT_MEASURED, control: CHECKED('21') },
   { name: 'backdrop', probe: RENEWAL_NOT_MEASURED, control: CHECKED('12.63') },
-  { name: 'zneg', probe: RENEWAL_NOT_MEASURED, control: CHECKED('12.63') },
+  { name: 'zneg', probe: CHECKED('12.63'), control: CHECKED('12.63') },
   { name: 'negmargin', probe: RENEWAL_NOT_MEASURED, control: CHECKED('12.63') },
   { name: 'shadow', probe: RENEWAL_NOT_MEASURED, control: CHECKED('12.63') },
 ];
@@ -253,19 +260,95 @@ test('F41 review round 3: ::first-line/::first-letter, backdrop-filter, non-ance
       const card = panel.getByTestId('prominence');
       console.log(`[observation] ${kind} b-${p.name}: ${(await card.innerText()).replace(/\s+/g, ' ').replace(/^How prominent.*?headline price\? /, '').slice(0, 520)}`);
       const want = kind === 'probe' ? p.probe : p.control;
-      if (want === 'no_renewal') {
-        await expect(card.getByTestId('prominence-unavailable')).toHaveText('This check did not read a renewal price on this page, so there is nothing to compare.');
-        // ADR-006: the near-invisible ::first-line/::first-letter text is 'suspicious' and grounds no fact.
+      await expect(card.getByTestId('prominence-contrast')).toContainText(want);
+      if (p.name === 'firstline' || p.name === 'firstletter') {
+        // Round 4 revert: ::first-line/::first-letter do not change the ADR-006 verdict (documented limit).
         const r = await capture(e, tabId);
-        const sn = r.snippets.filter((x) => x.text.includes('$119.88'));
-        expect(sn.length).toBeGreaterThan(0);
-        expect(sn.every((x) => x.visibility === 'suspicious')).toBe(true);
-        await expect(panel.getByText('$119.88', { exact: false })).toHaveCount(0);
-      } else {
-        await expect(card.getByTestId('prominence-contrast')).toContainText(want);
+        expect(r.snippets.filter((x) => x.text.includes('$119.88')).map((x) => x.visibility)).toEqual(['visible']);
       }
       expect(errors).toEqual([]);
       await panel.close(); await page.close();
     }
+  }
+});
+
+/**
+ * Review round 4 REGRESSION: the round-3 ::first-line/::first-letter verdict rule split plainly
+ * visible qualifier text off as 'suspicious', so the rules reported a definite renewal price the page
+ * qualifies. Each page must capture exactly like its unstyled control (same snippet texts and
+ * verdicts; the rules and engine only read snippets), i.e. the outcome is never more definite than
+ * at fffb697, and the qualifier stays in the same visible snippet as the price.
+ */
+type Snap = { text: string; visibility: string }[];
+async function snippetsOf(file: string): Promise<Snap> {
+  const { page, tabId } = await openFixture(e, file);
+  const r = await capture(e, tabId);
+  await page.close();
+  return r.snippets.map((x) => ({ text: x.text, visibility: x.visibility }));
+}
+test('F41 round 4 regression: ::first-line/::first-letter never drop a visible qualifier (capture identical to the unstyled control)', async () => {
+  test.setTimeout(180_000);
+  const control = await snippetsOf('prominence-zfl-control.html');
+  expect(control.filter((x) => x.text.includes('$119.88'))).toEqual([{ text: 'Try 7 days free, then $119.88 per year for the first year only.', visibility: 'visible' }]);
+  for (const f of ['prominence-zfl-noop.html', 'prominence-zfl-noopline.html', 'prominence-zfl-pill.html']) {
+    const got = await snippetsOf(f);
+    console.log(`[observation] regression ${f}: ${JSON.stringify(got.filter((x) => x.text.includes('$119.88')))}`);
+    expect(got, f).toEqual(control);
+  }
+  const dropControl = await snippetsOf('prominence-rf41h-dropcap-control.html');
+  expect(await snippetsOf('prominence-rf41h-dropcap.html')).toEqual(dropControl);
+  for (const [f, want] of [
+    ['prominence-rf41h-hlline.html', 'Try 7 days free, then $119.88 per year.'],
+    ['prominence-rf41h-pill.html', 'Try 7 days free, then $119.88 per year for the first year only.'],
+    ['prominence-rf41h-inline-noop.html', 'Try 7 days free, then $119.88 per year for the first year only.'],
+    ['prominence-rf41h-split.html', 'Try 7 days free, then $119.88 per year for the first year only, then $239.76 per year.'],
+  ] as const) {
+    const got = await snippetsOf(f);
+    console.log(`[observation] regression ${f}: ${JSON.stringify(got.filter((x) => x.text.includes('$119.88')))}`);
+    expect(got.filter((x) => x.text.includes('$119.88')), f).toEqual([{ text: want, visibility: 'visible' }]);
+    expect(got.filter((x) => x.visibility !== 'visible'), f).toEqual([]);
+  }
+  const anc = await snippetsOf('prominence-rf41h-ancestor.html');
+  console.log(`[observation] regression ancestor: ${JSON.stringify(anc.filter((x) => x.text.includes('$119.88')))}`);
+  expect(anc.filter((x) => x.visibility !== 'visible')).toEqual([]);
+});
+
+/**
+ * Review round 4 new fail-closed rules (declared styles only): each probe must show "not measured",
+ * the shared control (same page, trick removed) the declared-style figure. The pointer-events:none
+ * overlay cannot be detected from styles: it shows the figure under the declared-style label only.
+ */
+const LABELLED = (n: string): string => `${CONTRAST_LABEL}: renewal terms ${n}:1`;
+const RF4: { file: string; contrast?: string; size?: string }[] = [
+  { file: 'control', contrast: LABELLED('12.63') },
+  { file: 'contents', contrast: RENEWAL_NOT_MEASURED },
+  { file: 'inlinebg', contrast: RENEWAL_NOT_MEASURED },
+  { file: 'bgcliptext', contrast: RENEWAL_NOT_MEASURED },
+  { file: 'colbg', contrast: RENEWAL_NOT_MEASURED },
+  { file: 'colbg-control', contrast: LABELLED('12.63') },
+  { file: 'cgbg', contrast: RENEWAL_NOT_MEASURED },
+  { file: 'tdecor', contrast: RENEWAL_NOT_MEASURED },
+  { file: 'outlinesib', contrast: RENEWAL_NOT_MEASURED },
+  { file: 'ownoutline', contrast: RENEWAL_NOT_MEASURED },
+  { file: 'tstroke', contrast: RENEWAL_NOT_MEASURED },
+  { file: 'tshadow', contrast: RENEWAL_NOT_MEASURED },
+  { file: 'owninset', contrast: RENEWAL_NOT_MEASURED },
+  { file: 'peoverlay', contrast: LABELLED('12.63') },
+  // A FontFace override makes every CSS font size on the page "not measured" (coarse: the face is not mapped to the text).
+  { file: 'sizeadjust', size: 'CSS font size: not measured for the headline price and the renewal terms (mixed sizes, scaled or zoomed text, adjusted web fonts, or a size that could not be read).' },
+  { file: 'sizeadjustctl', size: 'CSS font size (what the page’s styles set): the renewal terms 32 px' },
+];
+test('F41 round 4 probes: display:contents, inline background, background-clip:text, table col/colgroup, decorations, outlines, strokes, shadows, inset shadow and font overrides fail closed; controls still measure', async () => {
+  test.setTimeout(300_000);
+  for (const p of RF4) {
+    const title = p.file === 'cgbg' ? 'Checkout · Lumenfold rf41t cgbg (fictional)' : `Checkout · Lumenfold rf4 ${p.file} (fictional)`;
+    const { page, panel, errors } = await measure(`prominence-rf4-${p.file}.html`, title);
+    const card = panel.getByTestId('prominence');
+    console.log(`[observation] rf4 ${p.file}: ${(await card.innerText()).replace(/\s+/g, ' ').replace(/^How prominent.*?headline price\? /, '').replace(/This is a measurement.*$/, '').slice(0, 600)}`);
+    if (p.contrast) await expect(card.getByTestId('prominence-contrast')).toContainText(p.contrast);
+    if (p.size) await expect(card.getByTestId('prominence-size')).toContainText(p.size);
+    await expect(card).not.toContainText('checked against what is drawn');
+    expect(errors).toEqual([]);
+    await panel.close(); await page.close();
   }
 });

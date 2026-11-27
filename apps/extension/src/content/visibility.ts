@@ -23,8 +23,6 @@
  *  - clipped to ≤ 1px² by an ancestor with overflow≠visible or a legacy `clip`;
  *  - foreground/background contrast < 2:1 (colours normalised to sRGB via a detached
  *    OffscreenCanvas, so oklch()/color()/color-mix() are compared, not skipped);
- *  - a ::first-line / ::first-letter in the chain restyles the text with a colour/fill that is
- *    unparseable or < 2:1 against the background, or a font-size < 8px (review F41b);
  *  - occluded: when the text's first line box centre is inside the viewport, the top hit-test
  *    element there is neither the text's element nor one of its ancestors.
  *
@@ -32,7 +30,7 @@
  * script never scrolls); an overlay with pointer-events:none is invisible to hit-testing;
  * partial occlusion away from the first line's centre is not detected.
  */
-import { childNodesOf, closest, docLevel, elementsAt, flatParent, nodeType, pseudoStyle, rectOf, style, viewport, contains } from './dom.js';
+import { childNodesOf, closest, docLevel, elementsAt, flatParent, nodeType, pseudoStyle, qsaEl, rectOf, style, tagName, viewport, contains } from './dom.js';
 
 export const MIN_OPACITY = 0.1;
 export const MIN_FONT_PX = 8;
@@ -104,6 +102,9 @@ export class VisibilityOracle {
   private readonly backdropMemo = new Map<Element, boolean>();
   private readonly pseudoMemo = new Map<Element, { fg: string; fontPx: number }[]>();
   private readonly backdropFilterMemo = new Map<Element, boolean>();
+  private readonly declaredMemo = new Map<Element, boolean>();
+  private readonly declaredMemoB = new Map<Element, boolean>();
+  private readonly tableMemo = new Map<Element, boolean>();
   private readonly scaledMemo = new Map<Element, boolean>();
   private readonly pinnedMemo = new Map<Element, boolean>();
   constructor(private readonly doc: Document, private readonly docBox: Box, private readonly roots: ReadonlySet<Element>) {}
@@ -152,9 +153,11 @@ export class VisibilityOracle {
   }
 
   /**
-   * F41 measurement (read-only): the text colour composited over its opaque ancestor background,
-   * and that background. null = not establishable: an image/gradient background, an unparseable
-   * colour, or a backdrop that other elements may draw (see backdropUnknown). Never throws.
+   * F41 measurement (read-only): the DECLARED text colour composited over the declared opaque
+   * ancestor background, and that background: what the page's styles set, not pixels. null = not
+   * establishable: an image/gradient background, an unparseable colour, a backdrop other elements
+   * may draw (backdropUnknown), a backdrop-filter, ::first-line/::first-letter restyling, or a
+   * construct that paints over or instead of those colours (declaredUnknown). Never throws.
    */
   textColours(el: Element): { fg: Rgba; bg: Rgba } | null {
     try {
@@ -162,7 +165,7 @@ export class VisibilityOracle {
       const fill = cs.getPropertyValue('-webkit-text-fill-color');
       const fg = parseColor(fill && fill !== cs.color ? fill : cs.color);
       const bg = this.background(el);
-      if (!fg || bg === UNKNOWN || this.backdropUnknown(el) || this.backdropFiltered(el) || this.pseudoText(el).length > 0) return null;
+      if (!fg || bg === UNKNOWN || this.backdropUnknown(el) || this.backdropFiltered(el) || this.pseudoText(el).length > 0 || this.declaredUnknown(el, false)) return null;
       return { fg: over(fg, bg), bg };
     } catch { return null; }
   }
@@ -189,7 +192,7 @@ export class VisibilityOracle {
       if (nodeType(n) !== Node.ELEMENT_NODE) continue;
       const c = style(n as Element);
       // Positioned, shadowed or negatively-margined children can paint outside their own box (over the text's backdrop).
-      if (c.position !== 'static' || (c.boxShadow !== '' && c.boxShadow !== 'none')
+      if (c.position !== 'static' || (c.boxShadow !== '' && c.boxShadow !== 'none') || (c.outlineStyle !== '' && c.outlineStyle !== 'none')
         || [c.marginTop, c.marginRight, c.marginBottom, c.marginLeft].some((m) => Number.parseFloat(m) < 0)) { v = true; break; }
     }
     if (!v) { const own = parseColor(cs.backgroundColor); if (!own || own.a < 1 || cs.backgroundImage !== 'none') v = this.backdropUnknown(flatParent(el)); }
@@ -200,8 +203,8 @@ export class VisibilityOracle {
   /**
    * ::first-line / ::first-letter styles in the flattened chain whose colour, -webkit-text-fill-color
    * or font-size differ from their element's own (they restyle part of the text without changing the
-   * element's computed style). [] = none. Memoised. Used by F41 (colour/size unknown) and by the
-   * ADR-006 verdict (the pseudo text must itself be perceivable).
+   * element's computed style). [] = none. Memoised. F41 only (colour/size "not measured"); it does
+   * NOT affect the ADR-006 verdict (review round 4: a verdict change dropped visible qualifiers).
    */
   pseudoText(el: Element | null): { fg: string; fontPx: number }[] {
     if (!el) return [];
@@ -238,26 +241,55 @@ export class VisibilityOracle {
   }
 
   /**
-   * F41: hit-test (document.elementsFromPoint, a read) at three points across the text's first line
-   * box. 'foreign': some element in the stack at any point is neither the text's own element nor one
-   * of its ancestors (a backdrop or overlay painted by another element: negative z-index, negative
-   * margins, siblings…); 'clear': every point was hit-tested and only those were found;
-   * 'not_checked': some point is outside the capture-time viewport (the script never scrolls).
-   * Limits: box-shadows, outlines and pointer-events:none layers are not hit-tested.
+   * F41, fail-closed (review round 4): true when some element in the flattened chain has a style
+   * that paints over or instead of the declared text/background colours: background-clip text,
+   * a text-decoration line, -webkit-text-stroke, text-shadow, its own outline, an inset
+   * box-shadow, a display:contents element with a background (it paints none), an inline element
+   * with a background over a block-level descendant on the path (its background does not cover
+   * the block), or a table cell whose table has col/colgroup/row/row-group backgrounds. Any read
+   * failure counts as true. `belowBlock`: some element below on the path is block-level. Memoised.
    */
-  drawnBackdrop(textParent: Element, line: DOMRect | null): 'clear' | 'foreign' | 'not_checked' {
-    if (!line || !(line.width > 0) || !(line.height > 0)) return 'not_checked';
-    const vp = viewport();
-    const y = line.top + line.height / 2;
-    const rep = docLevel(textParent);
-    for (const f of [0.15, 0.5, 0.85]) {
-      const x = line.left + line.width * f;
-      if (!(x >= 0 && y >= 0 && x < vp.w && y < vp.h)) return 'not_checked';
-      const stack = elementsAt(this.doc, x, y);
-      if (stack.length === 0) return 'foreign';
-      if (stack.some((e) => !(e === rep || contains(e, rep)))) return 'foreign';
-    }
-    return 'clear';
+  private declaredUnknown(el: Element | null, belowBlock: boolean): boolean {
+    if (!el) return false;
+    const memo = belowBlock ? this.declaredMemoB : this.declaredMemo;
+    const hit = memo.get(el);
+    if (hit !== undefined) return hit;
+    let v: boolean;
+    try {
+      const cs = style(el);
+      const has = (x: string): boolean => x !== '' && x !== 'none';
+      const bgc = parseColor(cs.backgroundColor);
+      const hasBg = !bgc || bgc.a > 0 || has(cs.backgroundImage);
+      const clip = `${cs.getPropertyValue('background-clip')} ${cs.getPropertyValue('-webkit-background-clip')}`;
+      const display = cs.display;
+      const tag = tagName(el).toUpperCase();
+      v = /\btext\b/.test(clip)
+        || has(cs.getPropertyValue('text-decoration-line'))
+        || !(Number.parseFloat(cs.getPropertyValue('-webkit-text-stroke-width') || '0') <= 0)
+        || has(cs.textShadow)
+        || has(cs.outlineStyle)
+        || /\binset\b/.test(cs.boxShadow)
+        || (display === 'contents' && hasBg)
+        || (display === 'inline' && hasBg && belowBlock)
+        || ((display === 'table-cell' || tag === 'TD' || tag === 'TH') && this.tableBackgrounds(el));
+      if (!v) v = this.declaredUnknown(flatParent(el), belowBlock || !(display.startsWith('inline') || display === 'contents'));
+    } catch { v = true; }
+    memo.set(el, v);
+    return v;
+  }
+
+  /** The cell's table has a col, colgroup, row or row group with a background (painted under the cell, outside the ancestor composite's model). */
+  private tableBackgrounds(cell: Element): boolean {
+    const table = closest(cell, 'table');
+    if (!table) return true; // a cell outside a table element (display:table-cell): unknown
+    const hit = this.tableMemo.get(table);
+    if (hit !== undefined) return hit;
+    const v = qsaEl(table, 'col, colgroup, tr, tbody, thead, tfoot').some((e) => {
+      const cs = style(e); const c = parseColor(cs.backgroundColor);
+      return !c || c.a > 0 || (cs.backgroundImage !== '' && cs.backgroundImage !== 'none');
+    });
+    this.tableMemo.set(table, v);
+    return v;
   }
 
   /** F41, fail-closed: some element in the flattened chain is transformed, scaled, rotated or zoomed (CSS px ≠ rendered size). Memoised. */
@@ -308,14 +340,6 @@ export class VisibilityOracle {
       const bg = this.background(el);
       if (!fg || bg === UNKNOWN) ok = false;
       else if (contrastRatio(over(fg, bg), bg) < MIN_CONTRAST) ok = false;
-      else {
-        // ::first-line / ::first-letter restyle part of the text without changing the element's own
-        // computed style: that part must be perceivable too (review F41b), or the text is suspicious.
-        for (const p of this.pseudoText(el)) {
-          const pf = parseColor(p.fg);
-          if (!pf || !(p.fontPx >= MIN_FONT_PX) || contrastRatio(over(pf, bg), bg) < MIN_CONTRAST) { ok = false; break; }
-        }
-      }
     }
     this.elementMemo.set(el, ok);
     return ok;

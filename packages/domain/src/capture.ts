@@ -35,12 +35,6 @@ export const SnippetMetricsSchema = z.strictObject({
   color: MetricColorSchema.optional(),
   /** Opaque composited background; absent when runs differ, an image/gradient/unparseable colour intervenes, or other elements may paint the backdrop. */
   background: MetricColorSchema.optional(),
-  /**
-   * Present with color/background only. 'clear': every text run was hit-tested at its first line
-   * and only the text's own element and its ancestors were found there; 'not_checked': some run was
-   * outside the capture-time viewport, so the colours were not checked against what is drawn.
-   */
-  drawnBackdrop: z.enum(['clear', 'not_checked']).optional(),
   /** Effective opacity (product over the flattened ancestor chain), 0..1; present only when every run agrees. */
   opacity: z.number().min(0).max(1).optional(),
   /** Union of the snippet's text boxes in DOCUMENT coordinates (CSS px, integer, width/height ≥ 1); absent in a fixed/sticky chain. */

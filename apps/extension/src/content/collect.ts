@@ -29,9 +29,10 @@
  * F41 measured metrics (Snippet.metrics, optional): font size, composited text/background colour,
  * effective opacity, document-coordinate box and first-screen overlap of each snippet, from the
  * style parents and text/line boxes this walk already reads for the visibility verdict plus a few
- * memoised getComputedStyle reads per style parent (see metricsOf). No DOM writes, no listeners,
- * no extra geometry reads. Fail closed: a metric the runs disagree on, or that transforms/zoom,
- * other painted backdrops or fixed/sticky positioning make unreliable, is absent, never 0. They
+ * memoised getComputedStyle reads per style parent and one document.fonts read (see metricsOf).
+ * No DOM writes, no listeners, no hit-tests beyond the visibility verdict's own. DECLARED styles
+ * only, not pixels: adversarial CSS can make what is drawn differ. Fail closed: a metric the runs
+ * disagree on, or that a known construct makes unreliable, is absent, never 0. They
  * are NOT in the evidence ids or the semantic revision (semanticRevision strips them).
  *
  * Deterministic: same DOM + layout → same snippets, ids, order and revision.
@@ -46,6 +47,7 @@ import {
 import { VisibilityOracle, type Rgba, type Verdict } from './visibility.js';
 import { addCounts, redact, zeroCounts, type RedactionCounts } from './redact.js';
 import { canonicalJson, sha256Hex, type Json } from './digest.js';
+import { lazyGetter } from './lazy.js';
 
 export const MAX_TEXT_NODES = 20_000;
 export const MAX_SUSPICIOUS = 40;
@@ -87,9 +89,9 @@ const ROLE_RANK: Record<Snippet['role'], number> = { total: 0, price: 1, control
  * `sp`/`rect`/`line`: the run's style parent, text box and first line box, already read for the
  * visibility verdict and kept only so F41 metrics reuse them (no extra geometry reads).
  */
-type Run = { text: string; vis: Verdict; item?: Element; sp?: Element; tp?: Element; rect?: DOMRect; line?: DOMRect | null };
+type Run = { text: string; vis: Verdict; item?: Element; sp?: Element; rect?: DOMRect; line?: DOMRect | null };
 /** `anchor`: the element whose DOM position attributes the snippet to a control (block, link or control). */
-type Cand = { key: [number, number]; role: Snippet['role']; text: string; vis: Verdict; block: Element | null; anchor: Element | null; forced?: boolean; metrics?: SnippetMetrics | undefined };
+type Cand = { key: [number, number]; role: Snippet['role']; text: string; vis: Verdict; block: Element | null; anchor: Element | null; forced?: boolean; mruns?: readonly Run[] };
 type CtlDraft = { el: Element; kind: ControlObs['kind']; label: Cand; state: string; disabled: boolean; group: string | null };
 /** Ancestors at which the "exactly one control" attribution walk stops (page-level containers). */
 const ATTRIBUTION_STOP = new Set(['BODY', 'HTML', 'MAIN', 'FORM']);
@@ -148,36 +150,63 @@ const rgb = (c: Rgba): { r: number; g: number; b: number } => ({
 const inCoord = (v: number): boolean => Number.isFinite(v) && Math.abs(v) <= MAX_METRIC_COORD_PX;
 
 /** Rendered first-line height ÷ computed font size outside this range: the CSS px value is not what is drawn (F41, fail closed). */
+/** A snippet made of more text runs than this gets no F41 metrics at all (cost bound; such long mixed blocks are not measured). */
+export const MAX_METRIC_RUNS = 64;
 export const LINE_TO_FONT_MIN = 0.9;
 export const LINE_TO_FONT_MAX = 2.0;
 const sameRgb = (a: { r: number; g: number; b: number }, b: { r: number; g: number; b: number }): boolean => a.r === b.r && a.g === b.g && a.b === b.b;
 
 /**
- * F41 measured style metrics for the runs of one snippet. Read-only and FAIL-CLOSED: a metric is
- * reported only when EVERY run of the snippet agrees on it and it is what is rendered; otherwise it
- * is ABSENT, never 0 and never one run standing for the others.
- *  - fontPx: every run's computed font-size is equal, no element in any run's flattened chain is
- *    transformed/scaled/rotated/zoomed, and every run's first line box is LINE_TO_FONT_MIN..MAX
- *    times that size (catches scaling the style chain does not show).
- *  - color/background: every run has an establishable composite (no image, unparseable colour,
- *    backdrop-filter, ::first-line/::first-letter recolouring, or backdrop other elements may paint:
- *    positioned/shadowed/negative-margin children of the chain, painted pseudo-elements, blend
- *    modes), all runs are equal, and no run's hit-test finds a foreign element in the stack.
- *    drawnBackdrop says whether every run was hit-tested ('clear') or some was off-screen.
+ * Read-only, fail-closed check of document.fonts (F41 size): true when any loaded or declared
+ * FontFace has size-adjust ≠ 100% or ascent/descent-override ≠ normal (glyphs then render at
+ * another size than the CSS font size), or when the set cannot be read. Prototype accessors are
+ * resolved lazily (content/lazy.ts) so a page cannot clobber them by named access.
+ */
+const docFonts = lazyGetter<Document, FontFaceSet>(() => Document.prototype, 'fonts');
+const faceSizeAdjust = lazyGetter<FontFace, string>(() => globalThis.FontFace?.prototype, 'sizeAdjust');
+const faceAscent = lazyGetter<FontFace, string>(() => globalThis.FontFace?.prototype, 'ascentOverride');
+const faceDescent = lazyGetter<FontFace, string>(() => globalThis.FontFace?.prototype, 'descentOverride');
+export function fontMetricsOverridden(doc: Document): boolean {
+  try {
+    const set = docFonts(doc);
+    const forEach = (globalThis.FontFaceSet?.prototype as { forEach?: (this: FontFaceSet, cb: (f: FontFace) => void) => void } | undefined)?.forEach;
+    if (!forEach) return true;
+    let any = false;
+    forEach.call(set, (f: FontFace) => {
+      if (any) return;
+      const sa = faceSizeAdjust(f).trim(), a = faceAscent(f).trim(), d = faceDescent(f).trim();
+      if (!(sa === '100%' || sa === '') || !(a === 'normal' || a === '') || !(d === 'normal' || d === '')) any = true;
+    });
+    return any;
+  } catch { return true; }
+}
+
+/**
+ * F41 measured style metrics for the runs of one snippet: DECLARED styles (what the page's CSS
+ * sets), not pixels. Read-only and FAIL-CLOSED: a metric is reported only when EVERY run of the
+ * snippet agrees on it and no known construct makes it differ from what is drawn; otherwise it is
+ * ABSENT, never 0 and never one run standing for the others. Adversarial CSS can still make the
+ * rendered page differ (no pixel check; the N6 vision part is not built).
+ *  - fontPx (CSS font size): every run's computed font-size is equal, no element in any run's
+ *    flattened chain is transformed/scaled/rotated/zoomed, no ::first-line/::first-letter resizes it,
+ *    no FontFace overrides size-adjust/ascent/descent (`fontsOverridden`), and every run's first
+ *    line box is LINE_TO_FONT_MIN..MAX times that size.
+ *  - color/background: every run has an establishable declared composite (see
+ *    VisibilityOracle.textColours for the fail-closed constructs) and all runs are equal.
  *  - opacity: every run equal.
  *  - box/inInitialViewport: union of the run boxes; absent when any run is in a fixed/sticky chain.
- * Reads: the style parents, text boxes and first line boxes the walk already read, plus a few
- * getComputedStyle reads per run's style parent (font size, transform/zoom, position, its
- * ::before/::after/::first-line/::first-letter, its ancestors and their children up to the opaque
- * background), memoised per element, and up to three elementsFromPoint hit-tests per run inside
- * the viewport. No DOM writes.
+ * Reads: the style parents, text boxes and first line boxes the walk already read, plus memoised
+ * getComputedStyle reads of each run's style parent, its pseudo-elements, its ancestors, their
+ * children up to the opaque background and, for table cells, the table's col/colgroup/row
+ * elements; one read of document.fonts per snapshot. No other geometry reads, no hit-tests, no
+ * DOM writes.
  */
-function metricsOf(runs: readonly Run[], oracle: VisibilityOracle, scroll: { x: number; y: number }, vp: { w: number; h: number } | null): SnippetMetrics | undefined {
+function metricsOf(runs: readonly Run[], oracle: VisibilityOracle, scroll: { x: number; y: number }, vp: { w: number; h: number } | null, fontsOverridden: boolean): SnippetMetrics | undefined {
   const out: SnippetMetrics = {};
   const measured = runs.filter((r) => r.sp !== undefined && normalize(r.text) !== '');
   if (measured.length > 0 && measured.length === runs.filter((r) => normalize(r.text) !== '').length) {
     const fonts: number[] = [];
-    let fontOk = true;
+    let fontOk = !fontsOverridden;
     for (const r of measured) {
       const sp = r.sp as Element;
       let f = Number.NaN;
@@ -195,20 +224,15 @@ function metricsOf(runs: readonly Run[], oracle: VisibilityOracle, scroll: { x: 
 
     let colours: { color: { r: number; g: number; b: number }; background: { r: number; g: number; b: number } } | null = null;
     let colourOk = true;
-    let drawn: 'clear' | 'not_checked' = 'clear';
     for (const r of measured) {
       let c: ReturnType<VisibilityOracle['textColours']>;
       try { c = oracle.textColours(r.sp as Element); } catch { c = null; }
       if (!c) { colourOk = false; break; }
-      let d: 'clear' | 'foreign' | 'not_checked' = 'foreign';
-      try { d = oracle.drawnBackdrop(r.tp ?? (r.sp as Element), r.line ?? null); } catch { /* unknown: fail closed */ }
-      if (d === 'foreign') { colourOk = false; break; }
-      if (d === 'not_checked') drawn = 'not_checked';
       const x = { color: rgb(c.fg), background: rgb(c.bg) };
       if (colours && (!sameRgb(colours.color, x.color) || !sameRgb(colours.background, x.background))) { colourOk = false; break; }
       colours = x;
     }
-    if (colourOk && colours) { out.color = colours.color; out.background = colours.background; out.drawnBackdrop = drawn; }
+    if (colourOk && colours) { out.color = colours.color; out.background = colours.background; }
 
     const ops = measured.map((r) => { try { return oracle.opacity(r.sp as Element); } catch { return null; } });
     if (ops.every((o) => o !== null && o === ops[0])) out.opacity = Math.round((ops[0] as number) * 1000) / 1000;
@@ -293,7 +317,8 @@ function isSensitiveField(el: Element): boolean {
  * on every other origin the attribute is ignored, so a real page cannot use it to hide text.
  */
 export const DEMO_CONTROLS_ATTR = 'data-sd-demo-controls';
-export type SnapshotOptions = { demoStoreOrigins: readonly string[] };
+/** `metrics: false` skips the F41 metrics (e.g. revision-only rechecks; they never change the revision). Default true. */
+export type SnapshotOptions = { demoStoreOrigins: readonly string[]; metrics?: boolean };
 
 /** True when `node` lies inside the demo-store harness UI that this build excludes on this origin. */
 export function isExcludedDemoNode(doc: Document, node: Node, opts: SnapshotOptions): boolean {
@@ -334,7 +359,19 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   const scroll = scrollOffsets();
   let vp: { w: number; h: number } | null = null;
   try { const v = viewport(); if (Number.isFinite(v.w) && Number.isFinite(v.h)) vp = v; } catch { /* inInitialViewport absent */ }
-  const measure = (runs: readonly Run[]): SnippetMetrics | undefined => { try { return metricsOf(runs, oracle, scroll, vp); } catch { return undefined; } };
+  const withMetrics = opts.metrics !== false;
+  const fontsOverridden = withMetrics ? fontMetricsOverridden(doc) : true;
+  // Memoised per run list: the chunks of one long block share the same runs (and metrics).
+  const measured = new Map<readonly Run[], SnippetMetrics | undefined>();
+  const measure = (runs: readonly Run[]): SnippetMetrics | undefined => {
+    if (!withMetrics) return undefined;
+    if (runs.length > MAX_METRIC_RUNS) return undefined; // cost bound, fail closed: not measured
+    if (measured.has(runs)) return measured.get(runs);
+    let m: SnippetMetrics | undefined;
+    try { m = metricsOf(runs, oracle, scroll, vp, fontsOverridden); } catch { m = undefined; }
+    measured.set(runs, m);
+    return m;
+  };
 
   // ---- 1. walk rendered text ------------------------------------------------------------
   // Line containers (SP-1, see header): memoised items, or null when `el` is not one.
@@ -440,7 +477,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       const rect = textRect(doc, t);
       const line = firstLineRect(doc, t);
       const vis = oracle.verdict(styleParent, parent, rect, line, scroll);
-      const run: Run = { text: pendingBreak ? ` ${textData(t)}` : textData(t), vis, sp: styleParent, tp: parent, rect, line };
+      const run: Run = { text: pendingBreak ? ` ${textData(t)}` : textData(t), vis, sp: styleParent, rect, line };
       pendingBreak = false;
       const b = nearestBlock(parent);
       const items = b ? lineItems(b) : null;
@@ -473,8 +510,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       let s = firstSub;
       if (line) {
         const role = roleOf(block, line);
-        const metrics = measure(runs);
-        for (const c of chunk(red(line))) cands.push({ key: [key, s++], role, text: c, vis: 'visible', block, anchor: block, metrics });
+        for (const c of chunk(red(line))) cands.push({ key: [key, s++], role, text: c, vis: 'visible', block, anchor: block, mruns: runs });
       }
       return s;
     }
@@ -490,8 +526,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       if (!text) continue;
       // Role from the visible text of the block (suspicious runs never set a block's role).
       const role = roleOf(block, g.vis === 'visible' ? whole : text);
-      const metrics = measure(g.members);
-      for (const c of chunk(red(text))) cands.push({ key: [key, sub++], role, text: c, vis: g.vis, block, anchor: block, metrics });
+      for (const c of chunk(red(text))) cands.push({ key: [key, sub++], role, text: c, vis: g.vis, block, anchor: block, mruns: g.members });
     }
     return sub;
   };
@@ -508,7 +543,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       if (u.protocol === 'http:' || u.protocol === 'https:') path = sanitizePath(u.pathname, red).slice(0, 120);
     } catch { /* unparsable href: text only */ }
     const text = normalize(path ? `${red(visible)} (link: ${path})` : red(visible)).slice(0, MAX_SNIPPET_CHARS);
-    cands.push({ key: [l.key, 0], role: 'policy_link', text, vis: 'visible', block: null, anchor: a, metrics: measure(l.runs.filter((r) => r.vis === 'visible')) });
+    cands.push({ key: [l.key, 0], role: 'policy_link', text, vis: 'visible', block: null, anchor: a, mruns: l.runs.filter((r) => r.vis === 'visible') });
   }
 
   // ---- 3. controls (state + label; never values) -----------------------------------------
@@ -624,7 +659,9 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
     const s: Snippet = { evidenceId: idOf.get(c) as string, role: c.role, text: c.text, visibility: c.vis, order: Math.min(orderOf(c), 100000) };
     const owner = ownerOf(c.anchor);
     if (owner) s.controlId = owner;
-    if (c.metrics) s.metrics = c.metrics;
+    // F41 metrics only for the snippets actually kept (after the MAX_SNIPPETS cut), never in rechecks.
+    const metrics = c.mruns ? measure(c.mruns) : undefined;
+    if (metrics) s.metrics = metrics;
     return s;
   });
 

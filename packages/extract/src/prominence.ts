@@ -25,8 +25,6 @@ export type ProminenceSide = {
    * null = unknown. Not a pixel measurement: what is drawn on screen may differ.
    */
   contrast: number | null;
-  /** Whether those colours were hit-tested against what is drawn at the text ('clear') or not ('not_checked'); null with no contrast. */
-  drawn: 'clear' | 'not_checked' | null;
   /** Effective opacity 0..1; null = unknown. Contrast does NOT include it (reported separately). */
   opacity: number | null;
   inInitialViewport: Tri;
@@ -70,7 +68,6 @@ function side(s: Snippet): ProminenceSide {
     visibility: s.visibility,
     fontPx: m?.fontPx ?? null,
     contrast: m?.color && m.background ? round2(wcagContrast(m.color, m.background)) : null,
-    drawn: m?.color && m.background ? m.drawnBackdrop ?? 'not_checked' : null,
     opacity: m?.opacity ?? null,
     inInitialViewport: m?.inInitialViewport === undefined ? 'unknown' : m.inInitialViewport ? 'yes' : 'no',
   };

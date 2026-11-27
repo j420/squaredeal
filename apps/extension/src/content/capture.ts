@@ -74,7 +74,7 @@ function install(): void {
     timer = null; firstPending = 0;
     if (lastRevision === null) return;
     const t0 = performance.now();
-    const rev = snapshot(document, SNAPSHOT_OPTS).revision;
+    const rev = snapshot(document, { ...SNAPSHOT_OPTS, metrics: false }).revision; // revision only: F41 metrics never change it
     lastRun = performance.now();
     const changed = rev !== lastRevision;
     interval = changed ? MIN_INTERVAL_MS : Math.min(MAX_INTERVAL_MS, interval * 2);

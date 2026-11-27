@@ -8,7 +8,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { CaptureResultSchema, type CaptureResult, type Offer, type SnippetMetrics } from '@sd/domain';
 import { compileOffer, rulesClaims } from '@sd/extract';
-import { PROMINENCE_SUMMARY, Prominence, sizeWords } from '../src/panel/Prominence.js';
+import { CONTRAST_LABEL, PROMINENCE_SUMMARY, Prominence, sizeWords } from '../src/panel/Prominence.js';
 
 const NOW = '2026-11-26T00:00:00Z';
 /** Copy bans (same lists as packages/ui/test/cases.ts / studio compare.test.tsx) plus F41 judgement words. */
@@ -65,9 +65,11 @@ describe('Prominence card', () => {
     ));
     open(el);
     const t = el.textContent ?? '';
-    expect(el.querySelector('[data-testid="prominence-size"]')?.textContent).toBe('Size: the renewal terms were shown at 11 px, the headline price at 32 px (about one-third the size).');
-    expect(t).toContain('Contrast of the page’s styled text and background colours (what is drawn on screen may differ): renewal terms 2.85:1 (not checked against what is drawn, for example because it was off the screen when read), headline price 21:1 (not checked against what is drawn, for example because it was off the screen when read).');
-    expect(t).not.toMatch(/(^|[^’s] )contrast: /i); // never plain "contrast"
+    expect(el.querySelector('[data-testid="prominence-size"]')?.textContent).toBe('CSS font size (what the page’s styles set): the renewal terms 11 px, the headline price 32 px (about one-third the size).');
+    expect(t).toContain(`${CONTRAST_LABEL}: renewal terms 2.85:1, headline price 21:1.`);
+    // Every contrast figure carries the declared-style label; no "checked against what is drawn" claim anywhere.
+    expect(t.split(/\d:1/).length - 1).toBe(2 + 1); // two figures + the WCAG reference
+    expect(t).not.toMatch(/checked against what is drawn|hit-test/i);
     expect(t).toContain('the renewal terms were 1,400 px below the headline price');
     expect(t).toContain('Renewal terms: outside the first screen of the page. Headline price: on the first screen of the page.');
     expect(t).toContain('Renewal terms: “Try 7 days free, then $119.88 per year.”'.replace(/[“”]/g, ''));
@@ -76,27 +78,15 @@ describe('Prominence card', () => {
     expect(el.querySelector('[data-testid="prominence-components"]')?.textContent).not.toMatch(/score|unfair|deceptive|illegal|\bfair\b|lawful|compliant/i);
   });
 
-  it('hit-tested colours say so, with the limit of the check', async () => {
-    const el = await render(cap(
-      { fontPx: 11, color: { r: 153, g: 153, b: 153 }, background: W, drawnBackdrop: 'clear' },
-      { fontPx: 32, color: { r: 0, g: 0, b: 0 }, background: W, drawnBackdrop: 'not_checked' },
-    ));
-    open(el);
-    const t = el.textContent ?? '';
-    expect(t).toContain('renewal terms 2.85:1 (checked against what is drawn at its position), headline price 21:1 (not checked against what is drawn, for example because it was off the screen when read).');
-    expect(t).toContain('shadows and click-through layers are not seen');
-    expect(bannedIn(t)).toEqual([]);
-  });
-
   it('missing metrics say "not measured", never 0', async () => {
     const el = await render(cap(undefined, { fontPx: 32 }));
     open(el);
     const t = el.textContent ?? '';
-    expect(t).toContain('Size: not measured for the renewal terms (mixed sizes, scaled or zoomed text, or a size that could not be read).');
+    expect(t).toContain('CSS font size: not measured for the renewal terms (mixed sizes, scaled or zoomed text, adjusted web fonts, or a size that could not be read).');
     expect(t).toContain('renewal terms not measured, headline price not measured');
     expect(t).toContain('Renewal terms: not measured. Headline price: not measured.');
     expect(t).not.toContain('0 px');
-    expect(t).toContain('background drawn by other elements isn’t seen');
+    expect(t).toContain('Not measured means the page’s styles alone could not say which colours are drawn there');
     expect(bannedIn(t)).toEqual([]);
   });
 
