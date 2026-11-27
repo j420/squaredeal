@@ -12,6 +12,7 @@ import {
   factSchema, type Intent, type Offer,
 } from '@sd/domain';
 import { validateInput, type EngineDecision } from '@sd/engine';
+import { canonicalJson } from './util.js';
 
 export const RECEIPT_DATA_VERSION = 1 as const;
 
@@ -115,8 +116,11 @@ const ReceiptRecordBase = z.strictObject({
    * the engine's own input validation, match the decision's offer revision and stay within size.
    */
   offer: z.custom<Offer>((v) => typeof v === 'object' && v !== null && !Array.isArray(v), { message: 'offer must be an object' }).optional(),
+  /** Set when the checked offer was valid but larger than MAX_SAVED_OFFER_CHARS, so no snapshot was kept (record not comparable). */
+  offerOmitted: z.literal('too_large').optional(),
 });
 export const ReceiptRecordSchema = ReceiptRecordBase.superRefine((r, ctx) => {
+  if (r.offer !== undefined && r.offerOmitted !== undefined) ctx.addIssue({ code: 'custom', path: ['offerOmitted'], message: 'offerOmitted set while an offer snapshot is present' });
   if (r.offer === undefined) return;
   let size: number;
   try { size = JSON.stringify(r.offer).length; } catch { ctx.addIssue({ code: 'custom', path: ['offer'], message: 'offer is not plain data' }); return; }
@@ -200,8 +204,39 @@ export function createReceiptRecord(input: CreateReceiptInput): ReceiptRecord {
     postingDelay: input.postingDelay ?? { kind: 'unknown' },
     intent,
     decision: snapshotDecision(decision, zone, evidencedZone !== null),
-    offer: structuredClone(offer),
+    // A valid offer too large to keep is saved without a snapshot (the record is then not comparable), never a failed save.
+    ...(offerFits(offer) ? { offer: structuredClone(offer) } : { offerOmitted: 'too_large' as const }),
   });
   if (!parsed.success) throw new ReceiptInputError(parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`));
   return parsed.data;
+}
+
+function offerFits(offer: Offer): boolean {
+  try { return JSON.stringify(offer).length <= MAX_SAVED_OFFER_CHARS; } catch { return false; }
+}
+
+export type SavedOfferStatus =
+  | { ok: true; offer: Offer }
+  | { ok: false; reason: 'not_saved' | 'too_large' | 'mismatch' };
+
+/**
+ * Whether a record's saved offer snapshot can be used to compare it (F45). The snapshot must agree
+ * with the receipt's own locked terms, scope and cancellation facts (same option, same evidenced
+ * price facts and refs, same merchant/plan scope, same cancellation facts); any disagreement is
+ * reported as `mismatch` and the record is not comparable. Never throws on stored data.
+ */
+export function savedOfferStatus(r: ReceiptRecord): SavedOfferStatus {
+  if (r.offer === undefined) return { ok: false, reason: r.offerOmitted === 'too_large' ? 'too_large' : 'not_saved' };
+  const o = r.offer;
+  const same = (a: unknown, b: unknown): boolean => { try { return canonicalJson(a) === canonicalJson(b); } catch { return false; } };
+  try {
+    const opt = Array.isArray(o.options) ? o.options.find((x) => x?.id === r.terms.optionId) : undefined;
+    const ok = opt !== undefined
+      && same(opt.dueNow, r.terms.dueNow) && same(opt.fixedCharges, r.terms.fixedCharges) && same(opt.recurring, r.terms.recurring)
+      && same(o.cancellation?.effectiveOn, r.cancellation.effectiveOn) && same(o.cancellation?.processing, r.cancellation.processing)
+      && same(o.cancellation?.cutoff, r.cancellation.cutoff) && same(o.cancellation?.inclusivity, r.cancellation.inclusivity)
+      && o.scope?.merchantKey === r.scope.merchantKey && (o.scope.planId ?? opt.id) === r.scope.planId
+      && o.revision === r.decision.offerRevision;
+    return ok ? { ok: true, offer: o } : { ok: false, reason: 'mismatch' };
+  } catch { return { ok: false, reason: 'mismatch' }; }
 }

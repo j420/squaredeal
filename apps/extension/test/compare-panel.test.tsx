@@ -222,3 +222,39 @@ describe('ComparePanel (F45)', () => {
     expect(await s.listReceiptIds()).toEqual([CHEAP, FEES].sort());
   });
 });
+
+describe('review follow-ups (F45)', () => {
+  it('no hidden billing pin: a pin whose offer is deselected falls back to "auto" in the selector AND in the comparison', async () => {
+    const el = await render(await store(recs.cheap(), recs.dear(), recs.once()));
+    for (const l of ['Fictional Streams', 'Fictional Cinema', 'Fictional Films']) await check(el, l);
+    const billing = [...el.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === 'pin:one-time')) as HTMLSelectElement;
+    await act(async () => { billing.value = 'pin:one-time'; billing.dispatchEvent(new Event('change', { bubbles: true })); });
+    await flush();
+    await check(el, 'Fictional Films'); // deselect the only one-time offer
+    const after = [...el.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === 'auto')) as HTMLSelectElement;
+    expect(after.value).toBe('auto');
+    await click(button(el, 'Compare selected'));
+    expect(text(el)).not.toContain('billed as “one-time”');
+    expect(text(el)).toContain('Only offers billed as “recurring every 1 calendar month” are ranked.');
+    expect([...el.querySelectorAll('li.sd-compare__ranked')].map((li) => li.getAttribute('data-entry'))).toEqual([`${CHEAP}/plan`, `${DEAR}/plan`]);
+  });
+
+  it('records without a usable snapshot are listed as not comparable with the reason (not saved / too large / mismatch)', async () => {
+    const old = recs.dear(); delete old.offer;
+    const big = { ...recs.fees() }; delete big.offer; big.offerOmitted = 'too_large' as const;
+    const tampered = structuredClone(recs.euro());
+    if (tampered.offer) tampered.offer.scope = { ...tampered.offer.scope, merchantKey: 'another-merchant' };
+    expect(ReceiptRecordSchema.safeParse(tampered).success).toBe(true); // still a readable record for My subscriptions
+    const el = await render(await store(recs.cheap(), recs.once(), old, big, tampered));
+    const items = [...el.querySelectorAll('li[data-unusable]')].map((li) => [li.getAttribute('data-unusable'), text(li)]);
+    expect(items).toEqual([
+      ['not_saved', 'Fictional Cinema (Monthly): it was saved without the page details needed to compare'],
+      ['mismatch', 'Fictional Radio (Monthly): the saved page details do not match the record’s own saved terms, so they are not used'],
+      ['too_large', 'Fictional Gym (Monthly): the page details were too large to keep with the record, so they were not saved'],
+    ]);
+    // Only records with a usable snapshot can be selected.
+    const labels = [...el.querySelectorAll('fieldset label')].map(text);
+    expect(labels.some((l) => l.startsWith('Fictional Streams'))).toBe(true);
+    expect(labels.some((l) => /Fictional (Cinema|Radio|Gym)/.test(l))).toBe(false);
+  });
+});
