@@ -31,6 +31,27 @@ recommendation to buy.
 > test build only, is not cloud output and is **not owner-reviewed**.
 > See [Status](#status) and [`docs/STATUS.md`](docs/STATUS.md), the only source of truth.
 
+**Platform:** Web (Chrome): a Chrome Manifest V3 extension plus a web app (fictional store, web
+preview and policy studio).
+
+## Value proposition
+
+- **Who it is for:** someone at a subscription checkout (a free trial, an intro price or an
+  auto-renewing plan) who wants to know what they are committing to before they pay.
+- **The problem:** whether a trial ends at $0 or with a full renewal charge is often decided by a
+  processing-time, cutoff or effective-time clause, such as "cancellation takes effect when processing
+  is complete" next to "requests are processed within 72 hours". Each sentence is easy to miss, and
+  combining them against your own dates and budget is hard.
+- **The outcome:** before you pay, a concrete counter-example (the modeled case that goes against the
+  requirements you confirmed, with its total) and an exit plan (the latest cancellation request that
+  works in every modeled case), each with the exact quote from the page. Where the page is missing
+  something, Square Deal says what is missing. Today these results come from deterministic rules and
+  a pure engine. The extension is built to use on-device Gemini Nano to propose facts as well, but no
+  on-device run has happened yet (G0b NOT RUN).
+- **Privacy:** on the extension's private path, the checkout text, your requirements and your records
+  are not uploaded (CSP `connect-src 'none'`, checked by the real-Chromium egress tests). The separate
+  public policy studio is built to send only allowlisted synthetic or public policy text to the cloud.
+
 ## Why hybrid AI
 
 Checkout text, your intent and your receipts are private. Policy documents and generic test ideas are
@@ -43,11 +64,17 @@ not. Square Deal keeps the two apart:
   cloud. A pure, deterministic engine (no AI) then computes every outcome from validated facts.
   *Current state:* the on-device path has never run on a real model (G0b NOT RUN), so everything the
   extension has shown so far is **rules-only**.
-- **In the cloud (public).** A separate web app, the *policy studio*, sends only allowlisted synthetic or
-  public policy text to a cloud Gemini model through Firebase AI Logic with App Check. It turns validated
-  output into a reusable **test pack**: a data-only JSON file with a digest. *Current state:* no real
+- **In the cloud (public).** A separate web app, the *policy studio*, is built to send only allowlisted
+  synthetic or public policy text to a cloud Gemini model through Firebase AI Logic with App Check. It
+  turns validated output into a reusable **test pack**: a data-only JSON file with a digest. *Current state:* no real
   cloud call has been made (G0c NOT RUN). The studio's cloud steps are tested only with labelled fake
   generators, and without the owner's config the studio shows "Cloud not configured" and makes no request.
+- **App Check.** Firebase AI Logic requires App Check. By design, the extension's `ONLY_ON_DEVICE`
+  path makes no Firebase backend request: inference is meant to stay inside Chrome, and the extension
+  pages run under `connect-src 'none'`, which the real-Chromium egress tests check. App Check therefore
+  applies to the cloud studio, which initializes reCAPTCHA Enterprise App Check before any model call
+  (`apps/web/studio/src/firebase.ts`). This is a design claim backed by the CSP and the egress tests,
+  not something observed with a real on-device model (G0b NOT RUN).
 - **The bridge.** A pack moves public knowledge to the private side, and no private data has to be
   uploaded. Packs are data, never code. A pack without an owner review entry is always a candidate, and
   it cannot make a result stronger on its own. *Current state:* pack building, validation and import are
@@ -179,7 +206,7 @@ These scripts exist in `package.json`:
 | `pnpm test:security` | Build + Playwright security project (real Chromium, egress sink, control build) |
 | `pnpm test:e2e` | Build + Playwright e2e, records-browser and studio projects |
 | `pnpm build` / `pnpm build:release` | Extension variants + web / release build only |
-| `pnpm verify:release` | Post-build audit (CSP, manifest allowlist, bundle marker scan) |
+| `pnpm verify:release` | Post-build audit (CSP, manifest allowlist, bundle marker scan, `THIRD_PARTY_NOTICES.txt` regenerated and compared byte for byte) |
 
 Playwright needs its Chromium: `npx playwright install chromium`.
 
@@ -244,5 +271,8 @@ Firebase AI Logic. The bundled test pack's content was also written with Claude 
 ## Licence
 
 Apache License 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Copyright 2026 The Square Deal authors.
-**[OWNER: confirm the licence choice and that it meets the hackathon rules.]**
+The hackathon rules say "Although Apache is preferred, any open source license can be used."
+The licences of the open-source packages bundled into each build are listed in
+`THIRD_PARTY_NOTICES.txt`, which `pnpm build` writes into every extension and web output and
+`pnpm verify:release` checks.
 All merchants, prices and policies in this repository are fictional.

@@ -87,7 +87,9 @@ States: NOT_STARTED / IN_PROGRESS / BLOCKED / PARTIAL / PASS. A PASS is scope-sp
 - Private egress regression (container): RUN — PASS 9/9 (see G0a evidence).
 - Actual Nano call: NOT RUN (BLOCKED, owner device).
 - Actual cloud call: NOT RUN (BLOCKED, owner project).
-- Hackathon rules text: NOT VERIFIED verbatim (devpost/firebase/chrome docs hosts blocked in container).
+- Hackathon rules text: read verbatim on 27 Nov 2026 from the Devpost rules page (audit: `docs/audits/submission-readiness-2026-11-27.md`). Judging criteria, quoted (Stage Two, equally weighted, 1 to 5 each): "Technological Implementation: How well is the project built, and how effectively does it use Firebase AI Logic hybrid inference as part of the solution?" / "Design: Does the project deliver a complete, coherent product experience, not just a technical proof of concept?" / "Potential Impact: Does the project make a credible, specific case for solving a real problem for a real audience, and does the solution address it based on what's demonstrated?" / "Quality of the Idea: Is this a creative, non-obvious use of Firebase AI Logic, and does the team show genuine understanding of the problem space?" Owner re-check on submission day: NOT RUN.
+- Third-party terms acceptance (Chrome built-in AI / Gemini Nano terms; Google Generative AI Prohibited Use Policy; Firebase and Gemini API terms): NOT YET RECORDED (owner step in `docs/owner-runbook-g0b.md` and `docs/owner-runbook-g0c.md`; record the date and the terms accepted only, no personal data).
+- Third-party licence notices: `THIRD_PARTY_NOTICES.txt` (with `THIRD_PARTY_NOTICES.inputs.json`) is generated into every extension variant (test, control, release) and `apps/web/dist` by the build (`scripts/third-party-notices.mjs`). `scripts/verify-release.mjs` regenerates the text and compares it byte for byte for test, control, release and web. Licence texts come from each package's own licence file; the Firebase JS SDK packages ship none, so they carry their package.json licence, the copyright lines from their bundled sources and the Apache-2.0 text from this repository's LICENSE.
 
 ## G0a evidence (26 Nov 2026, container)
 
@@ -121,6 +123,6 @@ Spec: `tests/e2e/store-pipeline.spec.ts` (real built store → TEST extension pa
 
 ## ADR and blockers
 
-ADRs: `docs/ADR/0001`–`0005`. Blockers: G0b owner device run; G0c owner billing/App Check decision + Firebase project; hackathon rules verification (owner to paste or allow hosts).
+ADRs: `docs/ADR/0001`–`0005`. Blockers: G0b owner device run; G0c owner billing/App Check decision + Firebase project; owner re-check of the official rules on submission day (rules read verbatim on 27 Nov 2026).
 
 Document architecture deviations, owner decisions, unresolved security issues and exact test evidence. Keep historical release snapshots.

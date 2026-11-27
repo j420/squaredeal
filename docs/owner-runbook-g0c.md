@@ -1,5 +1,12 @@
 # Owner runbook — Firebase project, App Check and the real cloud call (G0c)
 
+> **Deadlines**
+>
+> - **Official:** the Submission Period ends **30 Nov 2026, 14:00 PST** (22:00 UTC; 1 Dec 2026, 03:30 IST).
+> - **Internal cutoff:** 30 Nov 2026, 20:00 IST (06:30 PST). Finish this run well before it.
+> - **Commit freeze:** "Commits pushed to the code repository after the Submission Period ends will not be evaluated, except for modifications permitted in writing by the Sponsor or Devpost under this section."
+> - **Judge access:** the Project must stay available "until the Judging Period ends": **16 Dec 2026, 14:00 PT** (17 Dec 2026, 03:30 IST).
+
 ≈ 30–45 min of console work. Unblocks: real cloud policy analysis (F21 cloud half, F22, F23), the hosted studio, and the release build of the extension. **Never paste secrets into chat or commit them.** The Firebase *web config* (apiKey, projectId, appId) is public by design; App Check *debug tokens* are secret.
 
 **Unverified items:** the Firebase console labels and some terms below could not be checked from the build container (firebase.google.com was blocked). Follow the console if it differs and tell me what you saw.
@@ -7,6 +14,16 @@
 ## 0. Decide billing (ADR-0005)
 - **Option B (recommended if you can approve a small budget):** Blaze plan + reCAPTCHA Enterprise. Before linking billing, set a budget alert. Note that alerts do not cap spend; the kill switch is Remote Config / disabling the API.
 - **Option A:** Spark (no billing) + Gemini Developer API free tier. Only synthetic/public text is ever sent. Quota may run out during judging.
+
+**App Check provider (both options).** The studio code supports only reCAPTCHA Enterprise: `apps/web/studio/src/firebase.ts` always calls `initializeAppCheck` with `ReCaptchaEnterpriseProvider` and the site key from `VITE_APPCHECK_SITE_KEY`. There is no reCAPTCHA v3 switch. So option A and option B both need a reCAPTCHA Enterprise key (§3). Whether reCAPTCHA Enterprise can be enabled on your project under option A without a billing account is not verified from here; check it in the console first. If it cannot, G0c cannot run on option A with the current code: record G0c as BLOCKED, or choose option B.
+
+## 0a. Terms
+1. **Terms (before the first run).** Confirm you have read and accepted each of these, then record it:
+   - [ ] the Chrome built-in AI / Gemini Nano terms that Chrome and its built-in AI documentation present;
+   - [ ] Google's Generative AI Prohibited Use Policy;
+   - [ ] the Firebase terms, and the Gemini API terms for the Gemini Developer API that Firebase AI Logic uses.
+
+   Record it in `docs/STATUS.md` (Environment section, "Third-party terms acceptance" line) as the date and the list of terms accepted. No name, email address or account ID.
 
 ## 1. Project and apps
 1. Firebase console → *Add project* → name e.g. `square-deal-hackathon`. Analytics: **off** (we don't use it).
@@ -20,11 +37,18 @@
 2. Note the models listed as available. We pin `gemini-3.5-flash-lite` in `packages/ai-cloud`; tell me if it is not offered.
 
 ## 3. App Check (required for AI Logic)
-1. Create a reCAPTCHA key. Under option B, in Google Cloud console → *reCAPTCHA* → create a **website (score-based)** key.
+These steps are the same under option A and option B, because the code supports only reCAPTCHA Enterprise.
+
+1. Create a **reCAPTCHA Enterprise** key: Google Cloud console, in the same Google Cloud project as the Firebase project → *reCAPTCHA* (enable the reCAPTCHA Enterprise API if asked) → create a **website (score-based)** key. Do not create a classic reCAPTCHA v3 key; the studio cannot use one.
 2. Add the key's domains: `<project-id>.web.app` and `<project-id>.firebaseapp.com`, plus `localhost` for dev.
 3. Firebase console → *App Check* → *Apps* → register `square-deal-studio` with the **reCAPTCHA Enterprise** provider and that site key.
 4. *App Check → APIs → Firebase AI Logic* → check enforcement is **on**. It is reportedly auto-enforced since 2 Nov 2026.
-5. For the dev studio run: *App Check → Apps → ⋮ → Manage debug tokens → Add* a token. Keep it secret. Provide it to this cloud session through **environment settings / secrets** (I'll request it with a secure form), never in chat.
+5. **Debug token for the dev studio run (optional; dev server only).** You do not create the token in advance. This is what the code does:
+   - Put `VITE_APPCHECK_DEBUG=true` in `apps/web/.env.local` (next to the two values in §4; the site key is still required) and start the dev server with `pnpm --filter @sd/web dev`.
+   - Only on the dev server (`import.meta.env.DEV`) and only with that flag, `firebase.ts` sets `self.FIREBASE_APPCHECK_DEBUG_TOKEN = true` before `initializeAppCheck`. With the value `true`, the App Check SDK generates a debug token itself and prints it in the browser's developer console.
+   - Copy that token from the console and register it: Firebase console → *App Check* → *Apps* → `square-deal-studio` → ⋮ → *Manage debug tokens* → *Add*.
+   - The token is a secret. Never paste it into chat, a doc, a commit, a screenshot, the Devpost form or the testing instructions. Nothing in the repository reads it from the environment.
+   - Production builds (`vite build`, and so the hosted studio) drop that line entirely, so the hosted studio always uses reCAPTCHA Enterprise.
 
 ## 4. Give me the public configs
 Create these locally (both gitignored), or share them through the secure credential flow:
@@ -34,7 +58,7 @@ Create these locally (both gitignored), or share them through the secure credent
   VITE_FIREBASE_CONFIG={"apiKey":"…","authDomain":"…","projectId":"…","appId":"…"}
   VITE_APPCHECK_SITE_KEY=<recaptcha site key>
   ```
-The web config is public, so pasting it into chat is acceptable. The debug token is not.
+The web config is public, so pasting it into chat is acceptable. The debug token is not. Add `VITE_APPCHECK_DEBUG=true` to `apps/web/.env.local` only for a dev-server debug run (§3 step 5), and remove it afterwards.
 
 ## 5. First deploy (O4, by Sat 28 Nov 18:00 IST at the latest — earlier is better)
 Run these on your machine:
@@ -47,6 +71,12 @@ firebase hosting:channel:deploy preview   # check it, then:
 firebase deploy --only hosting
 ```
 Then open `https://<project-id>.web.app/studio/` and run one synthetic generation. I will check the result for `inferenceSource: in_cloud`, the model id, and that a request **without** App Check is rejected (403). The results go into STATUS exactly as observed.
+
+## 5a. After G0c: remove the debug token
+1. Firebase console → *App Check* → *Apps* → `square-deal-studio` → ⋮ → *Manage debug tokens* → **delete** the token you registered in §3 step 5.
+2. Remove `VITE_APPCHECK_DEBUG=true` from `apps/web/.env.local`.
+3. Optionally clear the site data for the dev-server origin in the browser profile you used, so no generated token is left behind there.
+4. Tell me it is done; I record "debug token deleted" in STATUS with the date only.
 
 ## 6. Bundled policy packs: owner review sign-off (F23; no cloud needed; ADR-0007)
 The extension's TEST build bundles one fixture pack, `apps/extension/src/panel/packs/pk_sd-fixture-shop-brightline.json`. Release and control builds bundle none, and `node scripts/verify-release.mjs` checks this.
