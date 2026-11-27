@@ -22,23 +22,19 @@ const totalAt = async (cancelAt: string, c = storeMinTerm()) => {
 };
 
 describe('F10 extraction: stated minimum term and remaining-charges exit fee', () => {
-  it('facts are observed with exact cites', async () => {
-    const offer = await compile(storeMinTerm());
-    const o = offer.options[0];
-    expect(o?.minimumTermPeriods).toMatchObject({ kind: 'observed', value: 12, refs: [{ evidenceId: 'ev_term', quote: MINTERM_TERM.replace(/\.$/, '') }] });
-    expect(o?.exitFee).toMatchObject({ kind: 'observed', value: { kind: 'remaining_fraction', num: 1, den: 2 } });
-    expect(o?.exitFee.kind === 'observed' ? o.exitFee.refs[0]?.evidenceId : null).toBe('ev_fee');
+  // WP3 round 4 (integrator decision): the definite term/fee path is disabled. What the rules read is
+  // recorded as stated-but-not-checked (unknown), so no total rests on it.
+  it('term and fee are read but recorded as stated-but-not-checked (unknown), never observed', async () => {
+    const o = (await compile(storeMinTerm())).options[0];
+    expect(o?.minimumTermPeriods).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });
+    expect(o?.exitFee).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });
   });
 
-  for (const [label, at, minor] of [
-    ['after 1 paid month: $20 + 50% × 11 × $20 = $130', '2026-12-16T00:00:00Z', '13000'],
-    ['after 6 paid months: $120 + 50% × 6 × $20 = $180', '2027-05-16T00:00:00Z', '18000'],
-    ['after 12 paid months: $240, no fee', '2027-11-16T00:00:00Z', '24000'],
-  ] as const) {
-    it(`exit ${label}`, async () => {
+  for (const at of ['2026-12-16T00:00:00Z', '2027-05-16T00:00:00Z', '2027-11-16T00:00:00Z']) {
+    it(`exit requested ${at}: no definite total ("Depends"), never SUPPORTED`, async () => {
       const { d } = await totalAt(at);
-      const totals = [...new Set(d.worlds.map((w) => w.total?.minor ?? null))];
-      expect(totals).toEqual([minor]);
+      expect(d.worlds.every((w) => w.total === null)).toBe(true);
+      expect(d.state).not.toBe('SUPPORTED_IN_MODEL');
     });
   }
 

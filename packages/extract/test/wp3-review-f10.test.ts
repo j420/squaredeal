@@ -1,7 +1,8 @@
 /**
  * WP3 review, blocking 1 and 3 (F10): an exit fee or minimum term is definite only in an exact,
  * allowlisted sentence shape. Riders, comparators, extra amounts, audience scope and alternatives
- * keep it unknown or a conflict. Honest controls keep the accepted shapes observed. Synthetic text.
+ * keep it unknown or a conflict. Round 4: the definite path is disabled, so accepted shapes are
+ * recorded as stated-but-not-checked (unknown) too. Synthetic text.
  */
 import { describe, expect, it } from 'vitest';
 import type { CaptureResult } from '@sd/domain';
@@ -40,10 +41,11 @@ describe('blocking 1: an exit fee sentence with any rider is never a definite re
       expect(d.state).not.toBe('SUPPORTED_IN_MODEL');
     });
   }
-  it('control: the exact accepted shapes stay observed ($130 after one paid month)', async () => {
-    expect((await opt(storeMinTerm())).o?.exitFee).toMatchObject({ kind: 'observed', value: { kind: 'remaining_fraction', num: 1, den: 2 } });
-    expect((await inTermTotal(storeMinTerm())).totals).toEqual(['13000']);
-    expect((await opt(storeMemberMonthly())).o?.exitFee).toMatchObject({ kind: 'observed', value: { num: 1, den: 2 } });
+  // Round 4: the definite path is disabled; the accepted shapes are recorded as stated-but-not-checked.
+  it('accepted shapes: recorded as stated-but-not-checked, no definite total', async () => {
+    expect((await opt(storeMinTerm())).o?.exitFee).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });
+    expect((await inTermTotal(storeMinTerm())).totals).toEqual([null]);
+    expect((await opt(storeMemberMonthly())).o?.exitFee).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });
   });
 });
 
@@ -66,10 +68,8 @@ describe('blocking 3: a minimum term is never definite from audience-scoped or a
     const { o } = await opt(storeMinTerm(`${MINTERM_TERM} New customers have a 24-month minimum term.`));
     expect(o?.minimumTermPeriods.kind).not.toBe('observed');
   });
-  it('control: clean statements (and a price line restating the same term) stay observed', async () => {
-    expect((await opt(storeMinTerm())).o?.minimumTermPeriods).toMatchObject({ kind: 'observed', value: 12 });
-    expect((await opt(storeMinTerm('Minimum term: 12 months.'))).o?.minimumTermPeriods).toMatchObject({ kind: 'observed', value: 12 });
-    expect((await opt(storeMemberMonthly())).o?.minimumTermPeriods).toMatchObject({ kind: 'observed', value: 12 });
+  it('clean statements: recorded as stated-but-not-checked', async () => {
+    for (const c of [storeMinTerm(), storeMinTerm('Minimum term: 12 months.'), storeMemberMonthly()]) expect((await opt(c)).o?.minimumTermPeriods).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });
   });
 });
 
@@ -100,8 +100,8 @@ describe('confirmation review (decision 2): scope-wide fail-closed fee guards', 
   });
   it('controls: the plain "There is no cancellation fee." with no fee wording stays not_applicable; honest pages stay observed', async () => {
     expect((await opt(storeMinTerm(MINTERM_TERM, 'There is no cancellation fee.'))).o?.exitFee.kind).toBe('not_applicable');
-    expect((await opt(storeMinTerm())).o?.exitFee.kind).toBe('observed');
-    expect((await opt(storeMemberMonthly())).o?.exitFee.kind).toBe('observed');
+    expect((await opt(storeMinTerm())).o?.exitFee.kind).toBe('unknown');
+    expect((await opt(storeMemberMonthly())).o?.exitFee.kind).toBe('unknown');
   });
 });
 
@@ -114,7 +114,7 @@ describe('confirmation review (decision 3): no other term-like signal in scope',
       expect((await inTermTotal(extra(storeMinTerm(), text))).totals).toEqual([null]);
     });
   }
-  it('control: unrelated sentences without a term word keep the term', async () => {
-    expect((await opt(extra(storeMinTerm(), 'Workouts are available on all devices.'))).o?.minimumTermPeriods.kind).toBe('observed');
+  it('unrelated sentences: the term is still only stated-but-not-checked', async () => {
+    expect((await opt(extra(storeMinTerm(), 'Workouts are available on all devices.'))).o?.minimumTermPeriods).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });
   });
 });

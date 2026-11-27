@@ -1,4 +1,7 @@
 /**
+ * Round 4 (integrator decision): the definite min-term/exit-fee path is disabled; everything below
+ * still holds and is now true for every page. Original round-3 note follows.
+ *
  * F10 (WP3) against WP4's member-monthly-a AS THE REAL CAPTURE READS IT (wp3-wp4-real.ts, dumped from
  * the built store in real Chromium). Under the round-3 residual rule the page's other text — the
  * "Order date: …" line, "next payment <date>" in the summary, the demo banner's "no real payments" —
@@ -25,14 +28,14 @@ async function decide(c: CaptureResult, at: string) {
 }
 
 describe('F10 WP4 member-monthly-a, real captured text', () => {
-  it('schedule and cancellation facts are read; fee and term stay unknown (residual text next to them)', async () => {
+  it('schedule and cancellation facts are read; fee and term are stated-but-not-checked (unknown)', async () => {
     const o = await compile(wp4MemberMonthlyReal());
     const opt = o.options[0];
     expect(opt?.recurring).toMatchObject({ kind: 'observed', value: { amount: { minor: '2000' }, period: { unit: 'calendar_month', n: 1 }, first: { kind: 'after_purchase' } } });
     expect(o.cancellation.effectiveOn).toMatchObject({ kind: 'observed', value: 'request' });
-    expect(opt?.exitFee.kind).toBe('unknown');
-    expect(opt?.minimumTermPeriods.kind).toBe('unknown');
-    expect(o.unsupported.some((u) => u.startsWith('exit_fee_trigger_not_modelled'))).toBe(true);
+    // Round 4: stated on the page, recorded as not checked (never "not stated").
+    expect(opt?.exitFee).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });
+    expect(opt?.minimumTermPeriods).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });
   });
 
   for (const at of ['2026-12-16T00:00:00Z', '2027-05-16T00:00:00Z', '2027-11-16T00:00:00Z']) {
@@ -51,15 +54,15 @@ describe('F10 WP4 member-monthly-a, real captured text', () => {
     });
   }
 
-  it('mutation check: removing the residual lines ("Order date", the summary\'s next-payment date, the banner) is what blocks the fee — not the fee sentence itself', async () => {
+  it('round 4: even with every other line stripped, the fee and term are never definite', async () => {
     const c = wp4MemberMonthlyReal();
     const stripped: CaptureResult = {
       ...c,
       snippets: c.snippets.filter((s) => !/^Order date:|^Then:|^Minimum term:|no real payments|never collects|Payment details|Secure checkout|\(demo only\)|^Read the subscription terms/.test(s.text))
-        // the plan line restates the term ("…, 12-month minimum term"): a commitment phrase outside the accepted sentence
         .map((s) => (s.text === '$20.00/month, 12-month minimum term' ? { ...s, text: '$20.00/month' } : s)),
     };
     const o = await compile(stripped);
-    expect(o.options[0]?.exitFee).toMatchObject({ kind: 'observed', value: { kind: 'remaining_fraction', num: 1, den: 2 } });
+    expect(o.options[0]?.exitFee.kind).toBe('unknown');
+    expect(o.options[0]?.minimumTermPeriods.kind).toBe('unknown');
   });
 });

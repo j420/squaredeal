@@ -60,7 +60,10 @@ export function hasExitTerms(offer: Offer): boolean {
   const o = offer.options.find((x) => x.id === offer.selectedOptionId);
   if (!o) return false;
   const evidenced = (k: string): boolean => k !== 'unknown' && k !== 'not_applicable';
-  return evidenced(o.minimumTermPeriods.kind) || evidenced(o.exitFee.kind);
+  // WP3 round 4: a term or fee the page states but the extractor does not check (unknown, "stated on
+  // the page but not checked") still shows the map, with unknown cells — never hidden, never $0.
+  const statedNotChecked = (f: { kind: string; reason?: string }): boolean => f.kind === 'unknown' && /^stated on the page but not checked\b/.test(f.reason ?? '');
+  return evidenced(o.minimumTermPeriods.kind) || evidenced(o.exitFee.kind) || statedNotChecked(o.minimumTermPeriods) || statedNotChecked(o.exitFee);
 }
 
 const big = (m: Money): bigint => minorOf(m);

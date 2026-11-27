@@ -21,20 +21,16 @@ async function totals(cancelAt: string, c = storeMemberMonthly()) {
 }
 
 describe('F10 no-trial monthly plan, billing starts today', () => {
-  it('facts: renewal $20/month from purchase, due today is that first charge (not a second one), term 12, fee 1/2', async () => {
+  it('schedule read (first charge at purchase, due today = that charge); term and fee stated-but-not-checked', async () => {
     const o = (await compile(storeMemberMonthly())).options[0];
     expect(o?.recurring).toMatchObject({ kind: 'observed', value: { amount: { minor: '2000' }, period: { unit: 'calendar_month', n: 1 }, first: { kind: 'after_purchase', offset: { unit: 'calendar_day', n: 0 } } } });
     expect(o?.dueNow.kind).toBe('not_applicable');
-    expect(o?.minimumTermPeriods).toMatchObject({ kind: 'observed', value: 12 });
-    expect(o?.exitFee).toMatchObject({ kind: 'observed', value: { kind: 'remaining_fraction', num: 1, den: 2 } });
+    expect(o?.minimumTermPeriods).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });
+    expect(o?.exitFee).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });
   });
 
-  for (const [label, at, minor] of [
-    ['after 1 paid month → $130', '2026-12-10T00:00:00Z', '13000'],
-    ['after 6 paid months → $180', '2027-05-10T00:00:00Z', '18000'],
-    ['after 12 paid months → $240, no fee', '2027-11-10T00:00:00Z', '24000'],
-  ] as const) {
-    it(label, async () => expect((await totals(at)).totals).toEqual([minor]));
+  for (const at of ['2026-12-10T00:00:00Z', '2027-05-10T00:00:00Z', '2027-11-10T00:00:00Z']) {
+    it(`request ${at}: no definite total ("Depends")`, async () => expect((await totals(at)).totals).toEqual([null]));
   }
 
   it('no "starts today" wording → first charge date unknown → no total (never assumed)', async () => {

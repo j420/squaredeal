@@ -17,6 +17,6 @@ The WP3 plan required these behaviour changes. WP3 may not edit these test files
 
 ## Oracle results (unit, in packages/*/test/wp3-*)
 - F04 budget breakpoint: $26.99 one-time gives a 2699 threshold (VIOL below, SAT at and above). The intro plan gives 6997. Quantity `le 3`/`ge 4` give thresholds; `eq` is non-monotone, so no breakpoint is reported. A currency mismatch gives no breakpoint.
-- F10: the extracted term and fee give $130 / $180 / $240 on the trial page, the synthetic no-trial page, and WP4's member-monthly-a text with an explicit deadline sentence. The Reversibility Map shows the same values from the extracted facts.
+- F10 (round 4, integrator decision): the definite extracted min-term/exit-fee path is DISABLED. A term or fee read from page text is recorded as unknown with the reason "stated on the page but not checked", so every in-term cancellation total is null ("Depends") on the trial page, the synthetic no-trial page and WP4's member-monthly-a (real capture). $130 / $180 / $240 remain proven only by the engine oracle on hand-built facts. The Reversibility Map shows unknown fee/term cells.
 - F13: an unknown discount dependency gives UNRESOLVED and no recommendation. A complete synthetic meal kit gives "switch to $26.99" at $30 and nothing at $25.
 - F28: a $119.88 price line next to a $5.00 terms clause gives `conflict`.

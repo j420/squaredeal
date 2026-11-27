@@ -130,7 +130,8 @@ processing, deadline and fee terms at three cancellation times.
 2. Open `/preview/#s=stream-monthly-c&t=2026-11-26T12:00Z&m=none` and repeat. The card shows **Holds,
    Holds, Fails**. The last case (a request at 3 Dec 2026, 11:59:59 UTC) fails because a $7.99 renewal on
    3 Dec 2026 at 12:00 UTC can still be taken, citing the "up to 72 hours to process" sentence.
-3. Paraphrased wording (for example "Cancel whenever you like") is not tested, on purpose.
+3. A small reviewed set of English rewordings of "cancel anytime" (for example "Cancel whenever you
+   like") is tested as the same promise. Other paraphrases are not tested, on purpose.
 
 Promise Tests are a model-based check of the page's terms against each other, not a statement by the
 merchant. The same card is in the extension panel (Part 4).

@@ -165,7 +165,10 @@ describe('F10 WP3 columns: refund, retained access, cost that cannot be undone (
     expect(i.accessUntil).toBeUndefined();
   });
 
-  it('extracted page facts → the map shows $130 / $180 / $240 (minimum term + 50% fee read from page text)', async () => {
+  // WP3 round 4 (integrator decision): the definite term/fee path is disabled. The map is still shown for
+  // page-stated terms, with unknown totals (never $0, never a guessed fee); the $130/$180/$240 oracle
+  // above runs on typed facts.
+  it('extracted page facts → the map is shown, but every exit total and fee is unknown (stated but not checked)', async () => {
     const { compileOffer, mergeRulesAndModel, rulesExtract, validateProposal } = await import('../../extract/src/index.js');
     const { storeMinTerm } = await import('../../extract/test/wp3-fixtures.js');
     const { CTX, NOW } = await import('../../extract/test/fixtures.js');
@@ -174,9 +177,9 @@ describe('F10 WP3 columns: refund, retained access, cost that cannot be undone (
     const intent = { id: 'i', revision: 'r', currency: 'USD' as const, horizonEnd: '2028-01-01T00:00:00Z', recurrencePolicy: 'recurring_ok' as const, explicitlyConfirmed: true as const, confirmedAt: NOW };
     const v = reversibilityView({ offer, intent, now: NOW });
     if (v.kind !== 'rows') throw new Error(v.kind);
-    expect(v.rows[0]?.total.text).toBe('$130.00');
-    expect(v.rows[5]?.total.text).toBe('$180.00');
-    expect(v.rows[11]?.total.text).toBe('$240.00');
-    expect(v.rows[11]?.fee.kind).toBe('none');
+    expect(v.rows.length).toBeGreaterThan(0);
+    for (const r of v.rows) { expect(r.total.kind).toBe('unknown'); expect(r.total.text).toBe('unknown'); }
+    expect(v.rows[0]?.fee.kind).toBe('unknown');
+    expect(v.dependsOn.some((f) => /minimumTermPeriods|exitFee/.test(f))).toBe(true);
   });
 });

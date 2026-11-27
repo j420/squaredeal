@@ -116,20 +116,18 @@ It does not mean it failed.
   options cannot be proven from page text (plan cards without radios, amounts in words, other steps),
   so a capture never marks the option list complete (a positive completeness signal was tried in wave 7
   and dropped after review).
-- **Cost of leaving early (F10) extraction — coverage boundary (residual-token rule):** a stated
-  minimum term and an "X% of the remaining monthly charges" exit fee are read only from exact, finite
-  English sentence shapes tied to the minimum term. They are definite only if, across every in-scope
-  snippet with the exact spans the rules read removed, NO residual token is a digit in any script, a
-  currency sign/code/word, a percent or fraction word, a number word (cardinal, compound or ordinal), a
-  duration unit, or a cost/commitment word — and no commitment/duration phrase ("minimum", "at least",
-  "requires", "N months", "until … months") appears outside the accepted term and fee sentences, even
-  inside text read for another field. Otherwise both are unknown (fail closed on doubt). Consequence: on
-  the fictional store's member-monthly-a page (its order-date line, the summary's next-payment date and
-  the demo banner's "no real payments" are residual) the panel shows "Depends", not $130 / $180 / $240;
-  the definite path is proven only on synthetic pages where every such token is read. A "no
-  cancellation fee" statement next to fee wording gives unknown, never not applicable. A no-trial plan's
-  first charge is modelled only from explicit "billed monthly, starting today" / "the first payment … is
-  charged today" wording, and a cancellation deadline is never assumed.
+- **Cost of leaving early (F10) extraction — disabled for definite totals:** a minimum term or an
+  early-exit fee read from page text is recorded as "stated on the page but not checked" (unknown) and
+  is never used for a definite total. Three review rounds showed that a denylist / residual-token rule
+  over free page text kept admitting riders it did not read, so the definite path was switched off
+  (round-4 decision). Consequence: on any page with a minimum term or exit fee, including the fictional
+  store's member-monthly-a, the panel shows "Depends" for in-term cancellation; the Reversibility Map
+  still appears with unknown fee/term cells. The engine's own F10 arithmetic ($130 / $180 / $240 for a
+  $20/month, 12-month term, 50%-of-remaining fee) is proven only with hand-built engine facts, not from
+  extraction. A "no cancellation fee" statement next to cancellation-cost wording gives unknown, never
+  not applicable; a purchase-time fee (e.g. "Service fee (charged today)") is not read as an exit fee.
+  A no-trial plan's first charge is modelled only from explicit "billed monthly, starting today" / "the
+  first payment … is charged today" wording, and a cancellation deadline is never assumed.
 - **Consent Replay (F14):** in the web preview and the extension panel. The "could not be
   read, so it can't be compared" path is unit-tested on the real extractor only; no preview page
   reaches it. No score is given.

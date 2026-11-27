@@ -36,7 +36,7 @@ import {
   type CaptureResult, type Cancellation, type ChargeSeries, type ExitFee, type Money, type Duration, type Evidence, type EvidenceRef, type Fact,
   type Instant, type Offer, type OfferAddOn, type OfferOption, type OfferProposal, type Recurrence, type SourceScope, type TimeRef,
 } from '@sd/domain';
-import { CANCEL_FIELDS, OPTION_FIELDS, asClaims, distinctValues, valueKey, type ClaimSet, type Claims, type OptionClaims } from './claims.js';
+import { asClaims, distinctValues, valueKey, type ClaimSet, type Claims, type OptionClaims } from './claims.js';
 import {
   deriveAbsence, deriveAddOnAppliesTo, deriveProcessingMaxHours, deriveTrialEndInstant, deriveZone, hasUnparsedRecurrence, type Absence, type Cadence, deriveSeriesCadence, isOneTimePurchaseQuote, sameValue,
   SERIES_CONTEXT_RE, chargedOnShipDate, instantsIn, stripSeriesCadence,
@@ -337,7 +337,7 @@ function feeResidualOk(sentence: string, matched: string): boolean {
 }
 
 /** Any other fee with an amount stated in the option's scope may apply on cancellation: the fee is open. */
-const OTHER_FEE_RE = /\b(?:admin(?:istration|istrative)?|processing|handling|service|cancellation|exit|termination|early[- ]\w+) (?:fee|charge)\b[^.!?]*[$€£]\s?\d|[$€£]\s?\d[^.!?]*\b(?:admin(?:istration|istrative)?|processing|handling|cancellation|exit|termination) (?:fee|charge)\b/;
+const OTHER_FEE_RE = /^(?=[^.!?]*\b(?:cancel\w*|exit|early|leav\w*|terminat\w*|quit\w*)\b)(?:[^.!?]*\b(?:admin(?:istration|istrative)?|processing|handling|service|cancellation|exit|termination|early[- ]\w+) (?:fee|charge)\b[^.!?]*[$€£]\s?\d|[^.!?]*[$€£]\s?\d[^.!?]*\b(?:admin(?:istration|istrative)?|processing|handling|cancellation|exit|termination) (?:fee|charge)\b)/;
 
 export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recurring: Fact<Recurrence>, labelText = ''): TermFacts {
   const terms: { ev: string; q: string; v: string }[] = [];
@@ -446,77 +446,13 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
 const FEE_MENTION_RE = /\b(?:fee|fees|cost|costs|penalty)\b[^.!?]*\b(?:cancel\w*|early|terminat\w*|leav\w*)\b|\b(?:cancel\w*|early|terminat\w*|leav\w*)\b[^.!?]*\b(?:fee|fees|cost|costs|penalty)\b/;
 const NO_FEE_RE = /\bno (?:cancellation|exit|early[- ](?:exit|termination|cancellation)|termination) fee\b|\bthere is no (?:cancellation |exit |termination )?fee\b/;
 
-/**
- * WP3 confirmation review round 3 (integrator STOP RULE): residual-token check. For the definite
- * minimum-term / exit-fee path, every in-scope snippet is examined with ONLY the exact character spans
- * the rules consumed removed (the cited quotes of this option's facts and claims and of the
- * cancellation claims). If ANY residual token anywhere is a digit in any script, a currency sign or
- * code, a percent or fraction word, a number word (cardinal, compound or ordinal), a duration unit, or
- * a cost / commitment word, both the fee and the term are unknown. Fail closed on doubt: this is the
- * documented F10 coverage boundary (docs/known-limitations.md).
- */
-const RESIDUAL_BANNED: readonly [string, RegExp][] = [
-  ['a digit', /\p{Nd}/u],
-  ['a currency sign or code', /\p{Sc}|\b(?:usd|eur|gbp|inr|jpy|cad|aud|chf|cny|sek|nok|dkk|nzd|mxn|brl|zar|sgd|hkd|krw|rub|pln|aed|sar)\b|\b(?:dollars?|euros?|pounds?|cents?|pence|rupees?|yen)\b/iu],
-  ['a percent or fraction word', /[%％‰]|\b(?:percent|per cent|percentage|half|halves|halved|thirds?|quarters?|fraction|portion|share)\b/iu],
-  ['a number word', /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|dozen|couple|single|double|doubled|triple|tripled|twice|thrice|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|[a-z]+teenth|[a-z]+tieth)\b/iu],
-  ['a duration unit', /\b(?:days?|daily|weeks?|weekly|months?|monthly|years?|yearly|annual|annually|quarterly|periods?|terms?|cycles?)\b/iu],
-  ['a cost or commitment word', /\b(?:cost|costs|costing|fee|fees|charges?|charged|charging|bill|bills|billed|billing|owe|owes|owed|owing|pay|pays|paid|paying|payments?|payable|forfeit\w*|penalt\w*|minimum|commit\w*|lock\w*|requir\w*|until|at least|surcharge|extra)\b/iu],
-];
+/** Reason recorded when the rules read a minimum term or exit fee from the page (round-4 decision). */
+export const STATED_NOT_CHECKED = 'stated on the page but not checked: a term or fee read from page text is never used for a definite total';
 
-/**
- * Tier B: commitment / duration signals are checked on ALL in-scope text except the accepted term and
- * fee sentences themselves — a claim's cited span (e.g. a renewal quote that also says "for a minimum
- * of 24 months") never hides them.
- */
-const COMMITMENT_SIGNAL_RE = /\b(?:minimum|at least|requires?|required|commit(?:s|ted|ment|ments)?|lock(?:ed)?[- ]in|contract)\b|\p{Nd}+\s?[- ]?(?:months?|years?)\b|\buntil\b[^.!?]*(?:\p{Nd}|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|eighteen|twenty|thirty|forty|fifty|sixty)\b)[^.!?]*\b(?:months?|years?)\b/iu;
-
-export function residualSignal(scope: readonly ScopeQuote[], consumed: ReadonlyMap<string, readonly [number, number][]>, accepted: ReadonlyMap<string, readonly [number, number][]> = new Map()): string | null {
-  const done = new Set<string>();
-  for (const sq of scope) {
-    if (done.has(sq.evidenceId)) continue;
-    done.add(sq.evidenceId);
-    // Spans are UTF-16 offsets into the snippet's normalized text.
-    let residual = sq.norm;
-    for (const [a, b] of consumed.get(sq.evidenceId) ?? []) residual = residual.slice(0, a) + ' '.repeat(Math.max(0, b - a)) + residual.slice(b);
-    for (const [what, re] of RESIDUAL_BANNED) if (re.test(residual)) return `text next to the terms has ${what} that was not read as part of them`;
-    let outside = sq.norm;
-    for (const [a, b] of accepted.get(sq.evidenceId) ?? []) outside = outside.slice(0, a) + ' '.repeat(Math.max(0, b - a)) + outside.slice(b);
-    if (COMMITMENT_SIGNAL_RE.test(outside)) return 'other text on the page speaks of a commitment or a duration';
-  }
-  return null;
-}
-
-export function scopeTermGuards(
-  scope: readonly ScopeQuote[], tf: TermFacts, consumed: ReadonlyMap<string, readonly [number, number][]>, recurring: Fact<Recurrence>,
-): { feeOpen: string | null; termOpen: string | null; feeVsAbsence: boolean } {
-  const sentences = new Map<string, { ev: string; text: string }>();
-  for (const sq of scope) { const text = sentenceAround(sq.norm, sq.quote); sentences.set(`${sq.evidenceId}\u0000${text}`, { ev: sq.evidenceId, text }); }
-  let feeOpen: string | null = null;
-  let termOpen: string | null = null;
-  if (tf.exitFee?.kind === 'observed') {
-    for (const k of tf.feeSentences) {
-      const t = lc(k.split('\u0000')[1] ?? '');
-      // Fraction-once: "…50% of the remaining monthly charges is 50%" passes the word checks but states it twice.
-      if ((t.match(/\d+(?:\.\d+)?\s?%/g) ?? []).length !== 1) feeOpen = 'the fee sentence states more than one percentage';
-      const per = /\bremaining (monthly|yearly|annual)\b/.exec(t)?.[1] ?? null;
-      const cadence = isDeterminate(recurring) ? recurring.value.period : null;
-      const match = per !== null && cadence !== null && ((per === 'monthly' && cadence.unit === 'calendar_month' && cadence.n === 1) || ((per === 'yearly' || per === 'annual') && cadence.unit === 'calendar_year' && cadence.n === 1));
-      if (!match) feeOpen = 'the fee\u2019s period does not match the plan\u2019s billing period';
-    }
-  }
-  if (tf.exitFee?.kind === 'observed' || tf.minimumTermPeriods?.kind === 'observed') {
-    const accepted = new Map<string, [number, number][]>();
-    for (const x of tf.readSpans) if (x.termValue === null || tf.termSentences.size > 0) {
-      // accepted fee sentences (termValue null) and the accepted term sentences' spans
-      if (x.termValue === null || [...tf.termSentences].some((k) => k.startsWith(`${x.ev}\u0000`))) accepted.set(x.ev, [...(accepted.get(x.ev) ?? []), [x.start, x.end]]);
-    }
-    const r = residualSignal(scope, consumed, accepted);
-    if (r) { if (tf.exitFee?.kind === 'observed') feeOpen = r; if (tf.minimumTermPeriods?.kind === 'observed') termOpen = r; }
-  }
-  const allText = [...sentences.values()].map((v) => lc(v.text));
-  const feeVsAbsence = allText.some((t) => NO_FEE_RE.test(t)) && allText.some((t) => !NO_FEE_RE.test(t) && FEE_MENTION_RE.test(t));
-  return { feeOpen, termOpen, feeVsAbsence };
+/** Fee wording ("fee"/"cost"/"penalty" with cancel/early/leave) in scope next to a "no cancellation fee" statement. */
+export function feeVsAbsence(scope: readonly ScopeQuote[]): boolean {
+  const all = [...new Set(scope.map((sq) => lc(sentenceAround(sq.norm, sq.quote))))];
+  return all.some((t) => NO_FEE_RE.test(t)) && all.some((t) => !NO_FEE_RE.test(t) && FEE_MENTION_RE.test(t));
 }
 
 /**
@@ -798,9 +734,7 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     for (const q of consumed.get(s.evidenceId) ?? []) { const at = t.indexOf(q); if (at >= 0) t = `${t.slice(0, at)}${stripSeriesCadence(q)}${t.slice(at + q.length)}`; }
     return hasUnparsedRecurrence(t);
   });
-  const ruleSet = rulesClaims(capture);
-  const ruleOptions = ruleSet?.options ?? [];
-  const ruleCancel = ruleSet?.cancellation;
+  const ruleOptions = rulesClaims(capture)?.options ?? [];
   const built = prepared.map(({ o, scope, series, trialEnd }) => {
     const own = sc.optionScope(o.labelCite.evidenceId);
     const ids = sc.radios.length === 0 ? allIds : [...(own ?? []), ...pageIds];
@@ -818,38 +752,16 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
       return found;
     };
     option = { ...option, minimumTermPeriods: merge(option.minimumTermPeriods, tf.minimumTermPeriods), exitFee: merge(option.exitFee, tf.exitFee) };
-    // WP3 confirmation review: scope-wide fail-closed guards (see scopeTermGuards).
-    const roFor = ruleOptions.find((r) => r.labelCite.evidenceId === o.labelCite.evidenceId);
-    // Exact spans the rules consumed: this option's claim cites, the cancellation claim cites, and the
-    // compiled option's fact refs (term, fee, start-today, absences, trial end …).
-    const consumed = new Map<string, [number, number][]>();
-    const mark = (ev: string, quote: string, start?: number, end?: number): void => {
-      const norm = idx.byId.get(ev)?.norm ?? '';
-      const a = start !== undefined && end !== undefined && norm.slice(start, end) === quote ? start : norm.indexOf(quote);
-      if (a < 0) return;
-      consumed.set(ev, [...(consumed.get(ev) ?? []), [a, a + quote.length]]);
-    };
-    for (const cs of [...(roFor ? OPTION_FIELDS.map((f) => roFor[f] as Claims<FieldValue>) : []), ...CANCEL_FIELDS.map((f) => (ruleCancel?.[f] ?? []) as Claims<FieldValue>)]) {
-      for (const c of cs) mark(c.cite.evidenceId, c.cite.quote);
-    }
-    mark(o.labelCite.evidenceId, o.labelCite.quote); // the option's own label (e.g. "Monthly")
-    // The term/fee rules' own reads: accepted fee and term sentences, and term matches equal to the
-    // accepted term value ("$20.00/month, 12-month minimum term" restates it). Anything else stays residual.
-    const acceptedTerm = [...new Set(tf.readSpans.filter((x) => x.termValue !== null && tf.termSentences.size > 0).map((x) => x.termValue))];
-    for (const x of tf.readSpans) {
-      if (x.termValue === null || (acceptedTerm.length === 1 && x.termValue === acceptedTerm[0])) consumed.set(x.ev, [...(consumed.get(x.ev) ?? []), [x.start, x.end]]);
-    }
-    for (const f of [option.quantity, option.dueNow, option.fixedCharges, option.recurring, option.extraFees, option.minimumTermPeriods, option.exitFee] as Fact<unknown>[]) {
-      for (const r of refsOf(f)) mark(r.evidenceId, r.quote, r.start, r.end);
-    }
-    const g = scopeTermGuards(scope, tf, consumed, option.recurring);
-    // Only a still-definite fact is opened (a conflict with an evidenced absence stays a conflict).
-    if (g.feeOpen && isDeterminate(option.exitFee)) { option = { ...option, exitFee: unknownF('exitFee', g.feeOpen) }; unsupported.add(`exit_fee_trigger_not_modelled:${o.optionKey}`); }
-    if (g.termOpen && isDeterminate(option.minimumTermPeriods)) option = { ...option, minimumTermPeriods: unknownF('minimumTermPeriods', g.termOpen) };
-    if (g.feeVsAbsence && (option.exitFee.kind === 'not_applicable' || option.exitFee.kind === 'observed')) {
+    // Fee wording next to an evidenced "no cancellation fee" → unknown, never not_applicable.
+    if (feeVsAbsence(scope) && (option.exitFee.kind === 'not_applicable' || option.exitFee.kind === 'observed')) {
       option = { ...option, exitFee: unknownF('exitFee', 'the page says there is no cancellation fee and also describes a cancellation cost') };
       unsupported.add(`exit_fee_trigger_not_modelled:${o.optionKey}`);
     }
+    // WP3 round 4 (integrator time-box decision): the definite minimum-term / exit-fee path is DISABLED.
+    // A term or fee the rules read from the page is recorded as stated-but-not-checked (unknown), so no
+    // total ever rests on it ("Depends"). A conflict stays a conflict; an evidenced absence stays n/a.
+    if (isDeterminate(option.minimumTermPeriods)) option = { ...option, minimumTermPeriods: unknownF('minimumTermPeriods', STATED_NOT_CHECKED) };
+    if (isDeterminate(option.exitFee)) option = { ...option, exitFee: unknownF('exitFee', STATED_NOT_CHECKED) };
     // F28 (WP3): the frozen proposal contract drops disagreeing claims to not_stated, and a model may
     // propose one value. The deterministic rules re-read of the SAME capture keeps disagreements: two
     // different stated renewal amounts or periods for this option (price line vs a terms clause) make

@@ -1,7 +1,7 @@
 /**
  * WP3 confirmation review round 3 (integrator STOP RULE): residual-token check. Each repro adds text the
  * term/fee rules do not read; the fee and term must then be unknown and no in-term total definite.
- * Honest controls (every token read) stay observed. Synthetic fictional text only.
+ * Round 4: the definite path is now disabled, so these stay regression tests (never definite). Synthetic.
  */
 import { describe, expect, it } from 'vitest';
 import type { CaptureResult } from '@sd/domain';
@@ -60,12 +60,16 @@ describe('round 3 residual rule: every repro → fee and term unknown, no defini
   }
 });
 
-describe('round 3 honest controls (every token read) stay definite', () => {
-  it('storeMinTerm: $130 after one paid month', async () => expect((await check(storeMinTerm(), TRIAL_AT)).totals).toEqual(['13000']));
-  it('storeMemberMonthly: $130 after one paid month', async () => expect((await check(storeMemberMonthly(), MEMBER_AT)).totals).toEqual(['13000']));
-  it('an unrelated sentence without signal words keeps it definite', async () => {
-    expect((await check(add(storeMinTerm(), 'Workouts are available on all devices.'), TRIAL_AT)).totals).toEqual(['13000']);
-  });
+// Round 4 (integrator decision): the definite path is disabled, so honest pages are "Depends" too.
+describe('round 4: honest pages record term and fee as stated-but-not-checked, no definite total', () => {
+  for (const [name, mk, at] of [['storeMinTerm', storeMinTerm, TRIAL_AT], ['storeMemberMonthly', storeMemberMonthly, MEMBER_AT]] as const) {
+    it(name, async () => {
+      const { offer, totals } = await check(mk(), at);
+      expect(offer.options[0]?.exitFee).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });
+      expect(offer.options[0]?.minimumTermPeriods).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });
+      expect(totals).toEqual([null]);
+    });
+  }
 });
 
 describe('integrator item 6: guards that had no regression test', () => {
