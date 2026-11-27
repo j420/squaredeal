@@ -483,6 +483,13 @@ function acceptedDate(d: string | undefined, acc: AcceptedValues): boolean {
   if (m[5] === undefined) return acc.instantsDay.has(Math.floor(day / 86_400_000));
   return acc.instantsMin.has(Math.floor((day + (Number(m[5]) * 60 + Number(m[6])) * 60_000) / 60_000));
 }
+function wellFormedDate(d: string | undefined): boolean {
+  const m = /^(?:(\w{3}) )?(\d{1,2}) (\w{3}) (\d{4})(?:, (\d{2}):(\d{2}) UTC)?$/.exec(d ?? '');
+  if (!m) return false;
+  const mon = MON.indexOf(m[3] as string);
+  const dt = new Date(Date.UTC(Number(m[4]), mon, Number(m[2])));
+  return mon >= 0 && dt.getUTCDate() === Number(m[2]) && (m[1] === undefined || DOW[dt.getUTCDay()] === m[1]) && (m[5] === undefined || (Number(m[5]) < 24 && Number(m[6]) < 60));
+}
 const planOf = (acc: AcceptedValues, amount: string | undefined, unit: string | undefined, label?: string): boolean => {
   const a = moneyTokens(`$${amount ?? ''}`).amounts;
   return a.length === 1 && !!a[0] && acc.plans.some((p) => p.minor === a[0]?.minor && p.unit === unit && (label === undefined || p.label === label || p.label.endsWith(` ${label}`)));
@@ -504,6 +511,9 @@ export function isRestatement(sentence: string, acc: AcceptedValues): boolean {
   if (m) return planOf(acc, m[1], m[2]) && acceptedDate(m[3], acc);
   m = new RegExp(String.raw`^Unless you cancel before then, your (${L}) plan renews automatically: you will be charged ${MONEY} on ${DATE} and every (month|year) after that(?: \(next: ${DATE}\))?\.$`, 'u').exec(t);
   if (m) return planOf(acc, m[2], m[4], m[1]) && acceptedDate(m[3], acc) && (m[5] === undefined || acceptedDate(m[5], acc));
+  // The demo store's own same-meaning paraphrase of that renewal sentence (scenarios.ts, paraphrase preset).
+  m = new RegExp(String.raw`^If you have not cancelled before then, the (${L}) plan starts on its own: ${MONEY} is charged on ${DATE} and again each (month|year)(?: \(next: ${DATE}\))?\.$`, 'u').exec(t);
+  if (m) return planOf(acc, m[2], m[4], m[1]) && acceptedDate(m[3], acc) && (m[5] === undefined || acceptedDate(m[5], acc));
   // Due-now restatement: "Due today[:] $X" / "$X today" with X an accepted due-now amount.
   m = /^(?:Due today:? \$(\d{1,6}\.\d{2})|\$(\d{1,6}\.\d{2}) today)$/u.exec(t);
   if (m) { const minor = moneyTokens(`$${m[1] ?? m[2] ?? ''}`).amounts[0]?.minor; return minor !== undefined && acc.dueNow.has(minor); }
@@ -519,8 +529,10 @@ export function isRestatement(sentence: string, acc: AcceptedValues): boolean {
   if (m) return acc.trialDays.has(Number(m[1]));
   m = new RegExp(String.raw`^(?:Free trial: )?(\d{1,3}) days, ends ${DATE}$`, 'u').exec(t);
   if (m) return acc.trialDays.has(Number(m[1])) && acceptedDate(m[2], acc);
+  // "Order date: <date>" is the store clock's display, not a term: any well-formed date in exactly this frame
+  // (binding it to the capture minute made the outcome depend on how long a capture took).
   m = new RegExp(String.raw`^Order date: ${DATE}$`, 'u').exec(t);
-  if (m) return acceptedDate(m[1], acc);
+  if (m) return wellFormedDate(m[1]);
   return false;
 }
 /** Sentences of a normalised snippet with their offsets (split after . ! ? followed by whitespace). */
