@@ -3,10 +3,11 @@
 Synthetic data only. Every model run in these logs is a FAKE adapter or a mocked SDK response,
 NOT real inference. Real Gemini Nano (G0b) and real Firebase cloud (G0c) are NOT RUN.
 
-- `unit-run.txt` — `npx vitest run --maxWorkers=2`: 154 files, 2181 passed, 2 skipped; `pnpm test:property`: 52/52.
+- `unit-run.txt` — `npx vitest run --maxWorkers=2`: 154 files, 2187 passed, 2 skipped across all projects (unit 2135 + property 52); `pnpm test:property`: 52/52.
 - `e2e-run.txt` — `npx playwright test --workers=2`: 628 passed, 2 skipped, 0 flaky. The only ✘ lines
   are the two expected-fail F28 KNOWN GAP tests (preview-flow.spec.ts:292, :297, `test.fail`).
 - `security-run.txt` — `node scripts/run-security.mjs --workers=2`: 21/21, stamped report.
 - `verify-release.txt` — all checks OK except the release build: BLOCKED (owner Firebase web config not provided). Not a pass.
 
 Re-run after the integrator review fixes (head 619f21a + this docs commit). `verify-release.txt` is from the first run (5792c88); verify:release was not re-run after the review fixes.
+Latest re-run: after the confirmation-review fixes (8093c76); Playwright 628 passed / 2 skipped / 0 flaky; security 21/21.
