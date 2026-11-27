@@ -73,7 +73,8 @@ pnpm install --frozen-lockfile && pnpm --filter @sd/web build
 firebase hosting:channel:deploy preview   # check it, then:
 firebase deploy --only hosting
 ```
-Then open `https://<project-id>.web.app/studio/` and run one synthetic generation. I will check the result for `inferenceSource: in_cloud`, the model id, and that a request **without** App Check is rejected (403). The results go into STATUS exactly as observed.
+Then open `https://<project-id>.web.app/studio/` and run one synthetic generation. I will check the result for `inferenceSource: in_cloud`, the model id, and that a request **without** App Check is rejected (401 or 403).
+   - *Observed on 27 Nov 2026, from the guide's container, before deploy:* a synthetic `generateContent` POST to `firebasevertexai.googleapis.com/v1beta/projects/<project-id>/models/gemini-3.5-flash-lite:generateContent` with only the public `x-goog-api-key` and no `X-Firebase-AppCheck` header returned **HTTP 401**, `"status": "UNAUTHENTICATED"`, `"message": "Firebase App Check token is invalid."`. So App Check enforcement rejects the request, with 401 rather than 403. Model availability is still unverified, because the request was rejected before reaching the model. The results go into STATUS exactly as observed.
 
 ## 5a. After G0c: remove the debug token
 1. Firebase console → *App Check* → *Apps* → `square-deal-studio` → ⋮ → *Manage debug tokens* → **delete** the token you registered in §3 step 5.
