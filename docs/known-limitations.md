@@ -219,6 +219,17 @@ become unknown, and the panel says "Can't rely on …: text that may be hidden s
 This is deliberately fail-closed, and it has these effects:
 
 - A wholly hidden block between two blocks makes the facts cited from **both** neighbours unknown.
+  - A paragraph whose only visible text is a symbol (`.`, `*`, `…`) counts as wholly hidden.
+  - Every snippet of the neighbouring block is affected, so a paragraph longer than 600 characters is affected as a whole,
+    not only its last chunk.
+  - Adjacency is read from the order of the text itself, so a hidden child paragraph placed between two parts of a
+    parent block's text affects that parent's text too.
+- Hidden text at the start or end of a paragraph that also has visible words makes that paragraph unknown, and also the
+  nearest visible text just outside it on that side. Example: a hidden "for the first year only" opening the paragraph
+  after the price, or closing the price paragraph, also makes the next block's "Due today" unknown. Hidden text in the
+  middle of a paragraph still affects that paragraph only.
+- Without the capture's markers (older captures), extraction treats consecutive long snippets of one role as one block.
+  Two long paragraphs of the same kind in a row can therefore both become unknown.
   - The fictional store's hidden-injection scenario (`trial-annual-i`) therefore shows "Depends", not "Conflicts". Its
     clipped paragraph sits right before the fine print.
 - Benign visually-hidden accessibility text counts too. For example, a 1px-clipped "(opens in a new tab)" inside a

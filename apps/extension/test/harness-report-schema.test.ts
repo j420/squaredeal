@@ -87,6 +87,53 @@ describe('harness report schema (F21)', () => {
     has({ ...SAMPLE, sdk: { name: 'firebase', version: '13.4.0' } }, 'ci-fake-adapter runs must report sdk.name none (no real SDK ran)');
   });
 
+  it('review 4: Object.prototype names never slip past additionalProperties:false (top level and nested)', () => {
+    const PROTO_NAMES = ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString'];
+    for (const k of PROTO_NAMES) {
+      // JSON.parse makes each one an OWN property (including "__proto__"), exactly as a committed report would.
+      const top = JSON.parse(JSON.stringify(G0C_SHAPE).replace(/^\{/, `{${JSON.stringify(k)}:"x",`)) as Record<string, unknown>;
+      expect(Object.keys(top)).toContain(k);
+      expect(checkReport(top), k).toContain(`$.${k}: not allowed`);
+      for (const nested of ['sdk', 'counts'] as const) {
+        const base = { ...G0C_SHAPE, counts: { accepted: 1, rejected: 0 } };
+        const json = JSON.stringify(base).replace(`"${nested}":{`, `"${nested}":{${JSON.stringify(k)}:"x",`);
+        const r = JSON.parse(json) as Record<string, Record<string, unknown>>;
+        expect(Object.keys(r[nested] ?? {}), `${nested}.${k}`).toContain(k);
+        expect(checkReport(r), `${nested}.${k}`).toContain(`$.${nested}.${k}: not allowed`);
+      }
+    }
+    expect(validate({ type: 'object', additionalProperties: false, properties: {} }, JSON.parse('{"__proto__":{"a":1}}'))).toEqual(['$.__proto__: not allowed']);
+  });
+
+  it('review 5: the fake sample relabelled in EVERY field (harness, source, sdk, model id) never passes as G0c or G0b', () => {
+    const fully = { ...SAMPLE, harness: 'G0c-cloud-policy', inferenceSource: 'in_cloud', sdk: { name: 'firebase', version: '13.4.0' }, modelId: 'gemini-2.5-flash-fake' };
+    expect(checkReport(fully)).toContain('G0b/G0c reports cannot name a fake model');
+    for (const m of ['model-fake-1', 'mock-gemini', 'gemini-STUB', 'dummy', 'cloud/Mocked-model']) {
+      expect(checkReport({ ...G0C_SHAPE, modelId: m }), m).toContain('G0b/G0c reports cannot name a fake model');
+    }
+    // Model id cleaned too: the sample's own notes still say it is a fake.
+    const notes = 'G0b/G0c reports cannot say they are a fake adapter or not real inference';
+    expect(checkReport({ ...fully, modelId: 'gemini-2.5-flash' })).toEqual([notes]);
+    expect(checkReport({ ...G0C_SHAPE, notes: 'Replayed with the Fake Adapter in CI' })).toContain(notes);
+    expect(checkReport({ ...G0C_SHAPE, notes: 'this is NOT REAL INFERENCE' })).toContain(notes);
+    // Placeholder SDK version.
+    expect(checkReport({ ...G0C_SHAPE, sdk: { name: 'firebase', version: '0.0.0' } })).toContain('G0b/G0c reports cannot name SDK version 0.0.0 (placeholder, not a real SDK release)');
+    const G0B = { ...G0C_SHAPE, harness: 'G0b-nano-local', inferenceSource: 'on_device', promptId: 'N1_extract', browser: { name: 'chrome', version: '138.0.7204.0' } };
+    expect(checkReport({ ...G0B, modelId: 'nano-mock' })).toContain('G0b/G0c reports cannot name a fake model');
+    expect(checkReport({ ...G0B, sdk: { name: 'firebase', version: '0.0.0' } })).toContain('G0b/G0c reports cannot name SDK version 0.0.0 (placeholder, not a real SDK release)');
+    // Controls: honest notes and a real-looking version still pass; the CI sample itself is still valid.
+    expect(checkReport({ ...G0C_SHAPE, notes: 'synthetic fictional terms only', sdk: { name: 'firebase', version: '0.0.1' } })).toEqual([]);
+    expect(checkReport(SAMPLE)).toEqual([]);
+  });
+
+  it('review 6: a correctly recorded G0b cloud-fallback FAILURE is accepted; an ok in_cloud G0b is still rejected', () => {
+    const G0B = { ...G0C_SHAPE, harness: 'G0b-nano-local', promptId: 'N1_extract', browser: { name: 'chrome', version: '138.0.7204.0' } };
+    expect(checkReport({ ...G0B, inferenceSource: 'in_cloud', outcome: 'failed', failureReason: 'cloud_fallback_detected' })).toEqual([]);
+    expect(checkReport({ ...G0B, inferenceSource: 'in_cloud', outcome: 'unavailable', failureReason: 'cloud_fallback_detected' })).toEqual([]);
+    expect(checkReport({ ...G0B, inferenceSource: 'in_cloud', outcome: 'ok' })).toContain('G0b must never report in_cloud (private lane); record it as a failure, not a pass');
+    expect(checkReport({ ...G0B, inferenceSource: 'in_cloud', outcome: 'failed', failureReason: null })).toContain('failed/unavailable outcome needs a failureReason');
+  });
+
   it('the timestamp must be a real instant that round-trips', () => {
     const msg = 'timestamp is not a real UTC instant (it must round-trip)';
     expect(checkReport({ ...G0C_SHAPE, timestamp: '2026-02-30T10:00:00Z' })).toContain(msg);

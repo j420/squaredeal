@@ -109,11 +109,11 @@ describe('ADR-0010 does not over-trigger', () => {
     expect(clean.offer.options[0]?.recurring.kind).toBe('observed');
   });
 
-  it('hidden text inside the price block qualifies that block only, not the next block (capture `block`)', async () => {
+  it('hidden text INSIDE the price block (not at its edge) qualifies that block only, not the next block (capture `block`)', async () => {
     const c = withBlock(capture([...HEAD.slice(0, 1), { id: 'p', role: 'price', text: 'Try 7 days free, then $119.88 per year' }, { id: 'q', role: 'other', text: 'for the first year only.', vis: 'suspicious' },
-      { id: 'total', role: 'total', text: 'Due today: $0.00' }, ...TAIL]), ['ev_p', 'ev_q'], 1);
+      { id: 'p2', role: 'price', text: 'Billed once a year.' }, { id: 'total', role: 'total', text: 'Due today: $0.00' }, ...TAIL]), ['ev_p', 'ev_q', 'ev_p2'], 1);
     const s = shadowedEvidence(c);
-    expect([...s]).toEqual(['ev_p']);
+    expect([...s].sort()).toEqual(['ev_p', 'ev_p2']);
     const { offer } = await compiled(c);
     expect(offer.options[0]?.recurring.kind).toBe('unknown');
     expect(offer.options[0]?.dueNow.kind).toBe('observed');
@@ -139,5 +139,65 @@ describe('ADR-0010 promises', () => {
     const r = extractPromises(dirty, (await compiled(dirty)).evidence);
     expect(r.promises).toEqual([]);
     expect(r.skipped).toContainEqual({ evidenceId: 'ev_ca', reason: 'hidden' });
+  });
+});
+
+describe('ADR-0010 confirmation review of c0d828c (findings 1 and 2, extractor fallback)', () => {
+  const PRICE: S = { id: 'p', role: 'price', text: 'Try 7 days free, then $119.88 per year' };
+  const QUAL: S = { id: 'q', role: 'other', text: 'for the first year only', vis: 'suspicious' };
+  const mixedNext = (visible: S[]) => {
+    const block = HEAD.length + 1; // order of the qualifier paragraph's first snippet
+    const parts = [QUAL, ...visible];
+    return withBlock(capture([...HEAD, PRICE, ...parts, ...TAIL]), parts.map((x) => `ev_${x.id}`), block);
+  };
+  for (const [name, sep] of [['.', '.'], ['*', ' *'], ['…', '…']] as const) {
+    it(`1a: a mixed block whose visible part is only "${name}" counts as wholly hidden → the price before it is shadowed`, async () => {
+      const c = mixedNext([{ id: 'dot', role: 'other', text: sep }]);
+      expect(shadowedEvidence(c).has('ev_p')).toBe(true);
+      expect((await compiled(c)).offer.options[0]?.recurring.kind).toBe('unknown');
+    });
+  }
+  it('1b: a hidden run that OPENS a worded mixed block shadows the nearest worded visible snippet before it', async () => {
+    const c = mixedNext([{ id: 'ty', role: 'other', text: 'Thank you.' }]);
+    const s = shadowedEvidence(c);
+    expect(s.has('ev_p')).toBe(true);
+    expect(s.has('ev_ty')).toBe(true); // its own block, as before
+    expect((await compiled(c)).offer.options[0]?.recurring.kind).toBe('unknown');
+  });
+  it('1b: a hidden run that CLOSES a worded mixed block shadows the nearest worded visible snippet after it (skipping symbols and policy links)', async () => {
+    const c = withBlock(capture([...HEAD.slice(0, 1),
+      { id: 'lead', role: 'other', text: 'Thank you.' }, QUAL,
+      { id: 'sep', role: 'other', text: '·' }, { id: 'pl', role: 'policy_link', text: 'Terms (link: /terms.html)' },
+      PRICE, ...TAIL]), ['ev_lead', 'ev_q'], 1);
+    const s = shadowedEvidence(c);
+    expect(s.has('ev_p')).toBe(true);
+    expect(s.has('ev_pl')).toBe(false);
+    expect((await compiled(c)).offer.options[0]?.recurring.kind).toBe('unknown');
+  });
+  it('1b control: the same block with its hidden run in the MIDDLE leaves the price before it definite', async () => {
+    const block = HEAD.length + 1;
+    const c = withBlock(capture([...HEAD, PRICE, { id: 'a', role: 'other', text: 'Thank you.' }, QUAL, { id: 'b', role: 'other', text: 'See you soon.' }, ...TAIL]), ['ev_a', 'ev_q', 'ev_b'], block);
+    expect(shadowedEvidence(c).has('ev_p')).toBe(false);
+    expect((await compiled(c)).offer.options[0]?.recurring.kind).toBe('observed');
+  });
+  it('2: a wholly hidden block after a paragraph split into chunks shadows EVERY chunk, so a price in the first chunk is not definite', async () => {
+    const filler = Array.from({ length: 14 }, (_, i) => `Membership includes fictional benefit number ${i + 1}.`).join(' ');
+    const long = `${PRICE.text}. ${filler}`;
+    const cut = long.lastIndexOf(' ', 600);
+    const chunks: S[] = [{ id: 'c1', role: 'price', text: long.slice(0, cut) }, { id: 'c2', role: 'price', text: long.slice(cut + 1) }];
+    expect(chunks[0]!.text.length).toBeGreaterThanOrEqual(300);
+    const clean = capture([...HEAD, ...chunks, ...TAIL]);
+    expect((await compiled(clean)).offer.options[0]?.recurring.kind).toBe('observed'); // baseline: the price IS read from chunk 1
+    const c = capture([...HEAD, ...chunks, { ...QUAL, text: 'for the first year only.' }, ...TAIL]);
+    const s = shadowedEvidence(c);
+    expect(s.has('ev_c2')).toBe(true);
+    expect(s.has('ev_c1')).toBe(true);
+    expect((await compiled(c)).offer.options[0]?.recurring.kind).toBe('unknown');
+  });
+  it('2 control: a short paragraph of the same role before the shadowed one is not pulled in', () => {
+    const c = capture([...HEAD, PRICE, { id: 'p2', role: 'price', text: 'Billed once a year.' }, { ...QUAL, text: 'for the first year only.' }, ...TAIL]);
+    const s = shadowedEvidence(c);
+    expect(s.has('ev_p2')).toBe(true);
+    expect(s.has('ev_p')).toBe(false);
   });
 });

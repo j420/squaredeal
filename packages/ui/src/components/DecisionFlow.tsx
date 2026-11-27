@@ -137,7 +137,7 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
             {p.consentReplay && offer ? (
               <details className="sd-details">
                 <summary>Choose for yourself, with nothing preselected</summary>
-                <ConsentReplay key={replayBasis(offer, p.registry)} offer={offer} total={p.total} stale={stale} {...shared} />
+                <ConsentReplay key={replayBasis(offer, p.registry)} offer={offer} total={hostUnavailable ? null : p.total} stale={stale} {...shared} />
               </details>
             ) : null}
           </Step>
