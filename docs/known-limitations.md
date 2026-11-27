@@ -106,6 +106,17 @@ It does not mean it failed.
   origin. On a local dev server, that panel's text is captured with the page. The effect on results
   there is untested.
 
+### F25 "Show on page" (extension)
+
+- Showing a quote sets the page's own text selection and scrolls it. The merchant page can observe
+  that (`selectionchange`, scroll position), so it can learn which clause you looked at. It also
+  replaces any text you had selected on that page.
+- It refuses while your cursor is in a form field on the page (to keep your caret), and it refuses a
+  quote that is not exactly once in the page's visible text, or not on word boundaries of the saved
+  text (some quotes the capture glued across inline elements are therefore not shown).
+- If the capture was truncated, uniqueness is only checked over the text that was read.
+- Not exercised in Chrome's side panel (Playwright opens the panel as a tab).
+
 ## Records and reminders
 
 - **Records are kept in memory only** (`EphemeralRecordStore` in the panel). The panel keeps receipts in

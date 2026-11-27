@@ -5,14 +5,15 @@
  * the guarded local adapter's content-free event log. Nothing here sends data anywhere: the only
  * outputs are controller calls, the local (in-memory) record store (incl. user-reported events),
  * a same-origin blob: download of the calendar reminder, and chrome.tabs.query for the
- * full-tab fallback's tab picker (titles and origins only).
+ * full-tab fallback's tab picker (titles and origins only), and F25's `sd.showOnPage` request
+ * (revision, evidence id and the saved quote, to the captured tab's own content script only).
  *
  * F38/F46: "My subscriptions" reads the same in-memory RecordStore (wrapped only to re-read after
  * a change). F01/F23: pack tests come from the controller (bundled pack, validated at load).
  * F03: promise tests come from the controller (rules extraction + pure engine, no model).
  */
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import type { CaptureResult, Instant, Intent, LocalCapability } from '@sd/domain';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import type { CaptureResult, EvidenceRef, Instant, Intent, LocalCapability } from '@sd/domain';
 import { scanPatterns } from '@sd/extract';
 import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type LocalLaneInput, type PackInput, type PackTestsInput, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
 import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
@@ -23,6 +24,23 @@ import { ReceiptPanel } from './ReceiptPanel.js';
 import { DisarmCard, type DisarmApi } from './DisarmCard.js';
 import { EvidenceHunter } from './EvidenceHunter.js';
 import { EscapeHatch, escapeHatchReader } from './EscapeHatch.js';
+import type { ShowOnPageInput, ShowOnPageOutcome } from '../capture/show-on-page-orchestrator.js';
+
+/**
+ * F25 "Show on page": asks the content script of the tab the latest check read (bound in main.tsx,
+ * like F32) to select the unique exact quote there. Read-only; the reply is a status only.
+ */
+export type ShowOnPageApi = { show(input: ShowOnPageInput): Promise<ShowOnPageOutcome> };
+
+/** Fixed copy for each outcome (never page text, never browser error text). */
+export const SHOW_ON_PAGE_COPY: Record<ShowOnPageOutcome, string> = {
+  shown: 'Selected on the page.',
+  page_changed: 'This quote is no longer on the page.',
+  not_found: 'This quote is no longer on the page.',
+  ambiguous: 'This text appears more than once, so we can’t point to one place.',
+  unreachable: 'Square Deal couldn’t reach the page to show this quote. Check the page again.',
+  focus_in_field: 'Click outside the form field on the page, then try again.',
+};
 
 export type LocalAi = {
   readonly capability: LocalCapability;
@@ -90,6 +108,8 @@ export type AppProps = {
   clock: () => Instant;
   /** F32 "Untick add-on (preview)"; omitted → the card is not shown. */
   disarm?: DisarmApi | null;
+  /** F25 "Show on page"; omitted → no "Show on page" buttons render. */
+  showOnPage?: ShowOnPageApi | null;
 };
 
 const CAP_TEXT: Record<LocalCapability['state'], string> = {
@@ -184,7 +204,7 @@ export function packTestsInput(t: PackTests | null | undefined): PackTestsInput 
 
 type SaveState = { kind: 'idle' } | { kind: 'saved'; count: number } | { kind: 'failed'; reason: string };
 
-export function App({ controller, local, privacy, target, records: inner, clock, disarm = null }: AppProps): ReactNode {
+export function App({ controller, local, privacy, target, records: inner, clock, disarm = null, showOnPage = null }: AppProps): ReactNode {
   const s = useController(controller);
   const events = useSyncExternalStore(privacy.subscribe, privacy.snapshot);
   const [intent, setIntent] = useState<Intent | null>(null);
@@ -214,6 +234,23 @@ export function App({ controller, local, privacy, target, records: inner, clock,
   }, [result?.capture, result?.offer]);
 
   useEffect(() => { setSave({ kind: 'idle' }); }, [result?.capture.revision]);
+
+  // F25: offered only while the shown result is current (phase ready, the page still at its revision).
+  const liveRevision = s.phase === 'ready' && controller.currentRevision === s.capture.revision ? s.capture.revision : null;
+  const [showStatus, setShowStatus] = useState<string | null>(null);
+  const showSeq = useRef(0);
+  useEffect(() => { showSeq.current++; setShowStatus(null); }, [liveRevision]);
+  const onShowOnPage = useCallback((ref: EvidenceRef): void => {
+    const ev = registry.get(ref.evidenceId);
+    if (!showOnPage || liveRevision === null || !ev || ev.revision !== liveRevision) return;
+    const seq = ++showSeq.current;
+    setShowStatus(null);
+    void showOnPage.show({ revision: ev.revision, evidenceId: ev.id, quote: ref.quote }).then(
+      (o) => { if (seq === showSeq.current) setShowStatus(SHOW_ON_PAGE_COPY[o]); },
+      () => { if (seq === showSeq.current) setShowStatus(SHOW_ON_PAGE_COPY.unreachable); },
+    );
+  }, [showOnPage, liveRevision, registry]);
+  const showHandler = showOnPage && liveRevision !== null ? onShowOnPage : undefined;
 
   const lane = localLane(s);
   const modelNote = result && result.extraction.modelOutcome === 'failed' && result.extraction.local && !result.extraction.local.ok
@@ -249,6 +286,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
       <LocalAiCard local={local} />
       {target.mode === 'full_tab' ? <TabPicker target={target} onPick={() => setPickTick((n) => n + 1)} /> : null}
       {modelNote ? <p className="sd-muted sd-panel__note">On-device AI: {modelNote}</p> : null}
+      {showOnPage ? <p className="sd-muted sd-panel__note" role="status" data-testid="show-on-page-status">{showStatus ?? ''}</p> : null}
       <DecisionFlow
         capture={captureStatus(s)}
         offer={result?.offer ?? null}
@@ -266,7 +304,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
         cancelAt={result?.cancelAt ?? null}
         onCancelAtChange={(at) => controller.setCancelAt(at)}
         onCheckPage={() => { void controller.check(); }}
-        /* onShowOnPage omitted: the G2 highlight path is not implemented, so no dead "Show on page" buttons render. */
+        onShowOnPage={showHandler}
         onAnswer={(field, value) => {
           if (!result?.verify) return;
           const v = clarificationView(result.verify, result.offer, result.intent ?? undefined);
@@ -279,7 +317,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
       />
       {/* F29 (step 1 notes) and F10 (step 3) render after the flow: DecisionFlow has no slot for them yet. */}
       {result ? (
-        <ScanFindings findings={findings} stale={s.phase === 'stale'} registry={registry} currentRevision={controller.currentRevision} />
+        <ScanFindings findings={findings} stale={s.phase === 'stale'} registry={registry} currentRevision={controller.currentRevision} onShowOnPage={showHandler} />
       ) : null}
       {result && hasExitTerms(result.offer) ? (
         <ReversibilityMap offer={result.offer} intent={result.intent} now={result.verify?.computedAt ?? clock()} stale={s.phase === 'stale'} />

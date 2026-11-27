@@ -14,11 +14,12 @@ import './panel.css';
 import { CONTENT_SCRIPT_FILE, createCaptureOrchestrator } from '../capture/orchestrator.js';
 import { createActionOrchestrator } from '../capture/action-orchestrator.js';
 import { createSelectionOrchestrator } from '../capture/selection-orchestrator.js';
+import { createShowOnPageOrchestrator } from '../capture/show-on-page-orchestrator.js';
 import { FIREBASE_CONFIG } from './config.js';
 import { PanelController } from './controller.js';
 import { loadBundledPack } from './bundled-pack.js';
 import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
-import { App, PrivacyLog, type LocalAi, type TabChoice, type TabTargetApi } from './App.js';
+import { App, PrivacyLog, type LocalAi, type ShowOnPageApi, type TabChoice, type TabTargetApi } from './App.js';
 import type { DisarmApi } from './DisarmCard.js';
 
 /** Build-time constant (build.mjs): exact demo-store origins, the same list content.js uses. */
@@ -93,9 +94,13 @@ async function main(): Promise<void> {
     tabUrl: async (tabId) => (await chrome.tabs.get(tabId)).url ?? null,
   };
 
+  // F25: read-only "Show on page", to frame 0 of the tab the latest check read (never the active tab).
+  const shows = createShowOnPageOrchestrator((t, m) => chrome.tabs.sendMessage(t, m, { frameId: 0 }));
+  const showOnPage: ShowOnPageApi = { show: (input) => shows.show(capturedTab, input) };
+
   createRoot(root).render(
     <StrictMode>
-      <App controller={controller} local={local} privacy={privacy} target={target} records={records} clock={() => nowInstant()} disarm={disarm} />
+      <App controller={controller} local={local} privacy={privacy} target={target} records={records} clock={() => nowInstant()} disarm={disarm} showOnPage={showOnPage} />
     </StrictMode>,
   );
 }

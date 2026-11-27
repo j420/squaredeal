@@ -44,7 +44,7 @@ function fixturePackHits(root) {
 const ALLOWED_MANIFEST_KEYS = new Set(['manifest_version', 'name', 'description', 'version', 'minimum_chrome_version', 'action', 'side_panel', 'background', 'permissions', 'externally_connectable', 'content_security_policy', 'icons', 'optional_permissions', 'host_permissions', 'key']);
 
 import { sourceHash } from '../apps/extension/source-hash.mjs';
-import { CONTENT_FORBIDDEN } from '../apps/extension/content.build.mjs';
+import { CONTENT_FORBIDDEN, singleSiteViolations } from '../apps/extension/content.build.mjs';
 
 function walk(dir) { return readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? walk(p) : [p]; }); }
 
@@ -95,6 +95,7 @@ function audit(variant) {
     if (!c.trimStart().startsWith('(function(')) problems.push('content.js is not a self-contained IIFE');
     if (/^\s*(import|export)\s/m.test(c)) problems.push('content.js contains module syntax');
     for (const f of CONTENT_FORBIDDEN) { const re = f instanceof RegExp ? f : null; const hit = re ? re.test(c) : c.includes(String(f)); if (hit) problems.push(`content.js: forbidden construct ${String(f)}`); }
+    for (const v of singleSiteViolations(c)) problems.push(`content.js: F25 single-site construct used more than once: ${v}`);
   }
   if (variant === 'release') problems.push(...fixturePackHits(root));
   // The runtime egress hardening must be present (not compiled out) in shipped builds.

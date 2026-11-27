@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { startSink, type Hit } from './sink.js';
 import { launch, teardown, openFixture, capture, startFixtureServer, resolverArgs, SHOP, type Env } from '../fixtures/pages/_support/env.js';
 // @ts-expect-error -- plain .mjs build helper without type declarations
-import { CONTENT_FORBIDDEN } from '../../apps/extension/content.build.mjs';
+import { CONTENT_FORBIDDEN, CONTENT_SINGLE_SITE, singleSiteViolations } from '../../apps/extension/content.build.mjs';
 
 const CANARY = 'SDCANARY';
 const hostOf = (h: Hit): string => h.sni ?? (/\r\nHost: ([^\r\n:]+)/i.exec(h.bytes.toString('latin1'))?.[1] ?? `raw:${h.first.slice(0, 40)}`);
@@ -93,6 +93,21 @@ test('built content.js: self-contained classic IIFE with no network, navigation,
   expect(js).not.toMatch(/\bimport\s*\(|^\s*import\s|\bexport\s/m);
   const hits = (CONTENT_FORBIDDEN as RegExp[]).filter((re) => re.test(js)).map(String);
   expect(hits).toEqual([]);
+  // F25: selection + scroll are referenced exactly once each (the single site in show-on-page.ts),
+  // never called directly, and the guard fires on a second use or a direct call.
+  for (const re of CONTENT_SINGLE_SITE as RegExp[]) expect((js.match(re) ?? []).length, String(re)).toBe(1);
+  expect(singleSiteViolations(js)).toEqual([]);
+  expect(singleSiteViolations('a.scrollIntoView;b.scrollIntoView')).toHaveLength(1);
+  // Sensitivity (review N2): every banned scroll/selection/caret/range/editing/focus construct is caught.
+  for (const probe of ['el.scrollIntoView({block:"center"})', 'el.scrollIntoViewIfNeeded()', 'sel.selectAllChildren(b)', 'sel.setBaseAndExtent(a,0,b,1)', 'el.focus()',
+    'window.scroll(0,10)', 'w.scrollTo({top:0})', 'e.scrollTop=5', 'e.scrollLeft=5', 'inp.select()', 'inp.setSelectionRange(0,2)',
+    's.collapse(n,0)', 's.modify("move","forward","word")', 's.setPosition(n,0)', 's.removeRange(r)', 'const x=Selection.prototype.extend',
+    'document.getSelection().extend(n,1)', 'document.getSelection()?.empty()', 'r.surroundContents(e)', 'r.insertNode(e)', 'r.deleteContents()',
+    'r.extractContents()', 'e.contentEditable="true"', 'document.designMode="on"', 'location.hash="#x"', 'e.blur()', 'f.focus.call(e)', 'const f=HTMLElement.prototype.focus'])
+    expect((CONTENT_FORBIDDEN as RegExp[]).some((re) => re.test(probe)), probe).toBe(true);
+  // No false positive on zod's own schema `.extend(` (bundled into content.js) or read-only comparisons.
+  for (const ok of ['const S=base.extend({a:z.string()})', 'throw new Error("use `.extend()`")', 'if(e.scrollTop===0)', 'a.hash==="#x"'])
+    expect((CONTENT_FORBIDDEN as RegExp[]).filter((re) => re.test(ok)).map(String), ok).toEqual([]);
   for (const id of ['fetch', 'XMLHttpRequest', 'WebSocket', 'sendBeacon', 'RTCPeerConnection', 'postMessage', 'EventSource', 'importScripts'])
     expect(new RegExp(`\\b${id}\\b`).test(js), id).toBe(false);
   const m = JSON.parse(readFileSync('apps/extension/dist/test/manifest.json', 'utf8'));
@@ -110,10 +125,25 @@ test('ESLint: src/content and src/capture are clean, and the content-script bans
     "location.assign('https://x.test/');",
     "new WebSocket('wss://x.test/');",
     "document.body.innerHTML = '';",
+    "document.body.scrollIntoView();",
+    "document.getSelection()?.addRange(document.createRange());",
+    "window.scroll(0, 10);",
+    "document.body.scrollTop = 5;",
+    "(document.querySelector('input') as HTMLInputElement).select();",
+    "(document.querySelector('input') as HTMLInputElement).setSelectionRange(0, 1);",
+    "document.getSelection()?.collapse(document.body, 0);",
+    "document.getSelection()?.extend(document.body, 0);",
+    "document.getSelection()?.modify('move', 'forward', 'word');",
+    "document.createRange().surroundContents(document.body);",
+    "document.createRange().deleteContents();",
+    "document.body.contentEditable = 'true';",
+    "document.designMode = 'on';",
+    "globalThis.document.body.blur();",
+    "HTMLElement.prototype.focus.call(document.body);",
     "export {};",
   ].join('\n');
   const r = spawnSync('npx', ['eslint', '--format', 'json', '--stdin', '--stdin-filename', 'apps/extension/src/content/__probe__.ts'], { input: probe, encoding: 'utf8' });
   const msgs = (JSON.parse(r.stdout) as { messages: { line: number; ruleId: string | null }[] }[])[0]!.messages;
   const flagged = new Set(msgs.filter((x) => x.ruleId?.startsWith('no-restricted')).map((x) => x.line));
-  for (let line = 1; line <= 7; line++) expect(flagged.has(line), `ban fires on probe line ${line}`).toBe(true);
+  for (let line = 1; line <= 22; line++) expect(flagged.has(line), `ban fires on probe line ${line}`).toBe(true);
 });
