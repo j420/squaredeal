@@ -10,31 +10,41 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { cloudBundleViolations, evaluateSecurityReport, isFirebaseAiSdkChunk, securitySourceHash, securitySpecFiles, sha256 } from '../../../scripts/release-gates.mjs';
+import { cloudBundleViolations, disallowedRunArgs, evaluateSecurityReport, isFirebaseAiSdkChunk, listSecurityTests, securitySourceHash, securitySpecFiles, sha256, testKeys } from '../../../scripts/release-gates.mjs';
 
 const HASH = 'a'.repeat(64);
+const SRC = 'b'.repeat(64);
 const SPECS = ['tests/security/content-egress.spec.ts', 'tests/security/egress.spec.ts'];
+/** Two specs per file, like a real security spec file. */
+const ALL = SPECS.flatMap((f) => [`${f}#1`, `${f}#2`]);
+const KEYS = ALL.map((id) => `security|${id}`).sort();
+const DIST = { test: { treeHash: 't'.repeat(64), buildSourceHash: SRC }, control: { treeHash: 'c'.repeat(64), buildSourceHash: SRC } };
 
-type T = { projectName: string; status: string };
-function report(opts: { expected?: number; unexpected?: number; flaky?: number; skipped?: number; files?: string[]; project?: string; errors?: unknown[] } = {}): string {
+function report(opts: { expected?: number; unexpected?: number; flaky?: number; skipped?: number; files?: string[]; project?: string; errors?: unknown[]; drop?: string[]; testStatus?: string; resultStatus?: string } = {}): string {
   const files = opts.files ?? SPECS;
-  const tests: T[] = [{ projectName: opts.project ?? 'security', status: 'expected' }];
+  const tests = [{ projectName: opts.project ?? 'security', status: opts.testStatus ?? 'expected', results: [{ status: opts.resultStatus ?? 'passed' }] }];
+  const specsFor = (f: string) => [`${f}#1`, `${f}#2`].filter((id) => !(opts.drop ?? []).includes(id)).map((id) => ({ id, title: id, file: f, tests }));
   return JSON.stringify({
     config: {}, errors: opts.errors ?? [],
     stats: { expected: opts.expected ?? 7, unexpected: opts.unexpected ?? 0, flaky: opts.flaky ?? 0, skipped: opts.skipped ?? 0 },
     // Nested like Playwright's JSON reporter: file suite → describe suite → specs.
-    suites: files.map((f) => ({ title: f, file: f, specs: [], suites: [{ title: 'd', file: f, specs: [{ title: 't', file: f, tests }] }] })),
+    suites: files.map((f) => ({ title: f, file: f, specs: [], suites: [{ title: 'd', file: f, specs: specsFor(f) }] })),
   });
 }
-const stamp = (reportText: string, o: { hash?: string; exitCode?: number; sha?: string } = {}): string =>
-  JSON.stringify({ securitySourceHash: o.hash ?? HASH, reportSha256: o.sha ?? sha256(reportText), exitCode: o.exitCode ?? 0, finishedAt: '2026-11-27T00:00:00.000Z' });
-const gate = (reportText: string | null, stampText: string | null, currentHash = HASH, specFiles = SPECS) => evaluateSecurityReport({ reportText, stampText, currentHash, specFiles });
+const stamp = (reportText: string, o: { hash?: string; exitCode?: number; sha?: string; argv?: unknown; dist?: unknown } = {}): string =>
+  JSON.stringify({ securitySourceHash: o.hash ?? HASH, reportSha256: o.sha ?? sha256(reportText), exitCode: o.exitCode ?? 0, argv: 'argv' in o ? o.argv : ['--workers=2'], dist: o.dist ?? DIST, finishedAt: '2026-11-27T00:00:00.000Z' });
+type GateOpts = { currentHash?: string; specFiles?: string[]; expectedTests?: string[] | null; dist?: typeof DIST };
+const gate = (reportText: string | null, stampText: string | null, o: GateOpts | string = {}) => {
+  const g: GateOpts = typeof o === 'string' ? { currentHash: o } : o;
+  return evaluateSecurityReport({ reportText, stampText, currentHash: g.currentHash ?? HASH, specFiles: g.specFiles ?? SPECS, expectedTests: g.expectedTests === undefined ? KEYS : g.expectedTests, extensionSourceHash: SRC, dist: g.dist ?? DIST });
+};
 
 describe('F27 security-report release gate', () => {
   it('fresh, complete, passing report bound to the current hash → OK', () => {
     const r = report();
     const g = gate(r, stamp(r));
     expect(g).toEqual({ ok: true, problems: [], summary: expect.stringContaining('7 passed in 2 spec file(s)') });
+    expect(testKeys(JSON.parse(r))).toEqual(KEYS);
   });
 
   it('missing report or stamp → FAIL', () => {
@@ -46,7 +56,7 @@ describe('F27 security-report release gate', () => {
 
   it('stale: sources changed after the run → FAIL', () => {
     const r = report();
-    const g = gate(r, stamp(r), 'b'.repeat(64));
+    const g = gate(r, stamp(r), 'd'.repeat(64));
     expect(g.ok).toBe(false);
     expect(g.problems).toEqual([expect.stringMatching(/stale/)]);
   });
@@ -68,7 +78,7 @@ describe('F27 security-report release gate', () => {
 
   it('partial (a filtered run that skipped a spec file) → FAIL', () => {
     const r = report({ files: ['tests/security/egress.spec.ts'] });
-    expect(gate(r, stamp(r)).problems).toEqual(['security report is partial: no results for tests/security/content-egress.spec.ts']);
+    expect(gate(r, stamp(r)).problems).toEqual(['security report is partial: no results for tests/security/content-egress.spec.ts', 'security report is partial: 2 listed test(s) did not run']);
   });
 
   it('a report from another project, or one altered after stamping → FAIL', () => {
@@ -77,6 +87,50 @@ describe('F27 security-report release gate', () => {
     const r = report();
     const doctored = r.replace('"unexpected":0', '"unexpected":0 ');
     expect(gate(doctored, stamp(r)).problems.join('\n')).toMatch(/does not match its stamp/);
+  });
+
+  it('BLOCKING review fix: a --grep-invert run that drops ONE test (its file still has results) → FAIL', () => {
+    const r = report({ drop: ['tests/security/egress.spec.ts#2'] });
+    expect(gate(r, stamp(r, { argv: ['--workers=2'] })).problems).toEqual(['security report is partial: 1 listed test(s) did not run']);
+    // And the run's own argv is refused too.
+    const full = report();
+    expect(gate(full, stamp(full, { argv: ['--grep-invert', 'CSP'] })).problems.join('\n')).toMatch(/filtered or altered \(--grep-invert CSP\)/);
+  });
+
+  it('every filtering argument is refused; only --workers is allowed', () => {
+    for (const a of [['--grep', 'x'], ['-g', 'x'], ['--grep-invert=x'], ['--shard=1/2'], ['--last-failed'], ['--only-changed'], ['--repeat-each=2'], ['tests/security/egress.spec.ts'], ['egress.spec.ts:117'], ['--project', 'e2e'], ['--config', 'x.ts'], ['3']]) {
+      expect(disallowedRunArgs(a).length, a.join(' ')).toBeGreaterThan(0);
+    }
+    for (const a of [[], ['--workers=2'], ['--workers', '2'], ['-j2'], ['-j', '4']]) expect(disallowedRunArgs(a), a.join(' ')).toEqual([]);
+    expect(disallowedRunArgs(undefined)).toEqual(['(argv missing)']);
+    const r = report();
+    expect(gate(r, stamp(r, { argv: undefined })).ok).toBe(false); // an old stamp without argv
+  });
+
+  it('a test that is listed now but not in the report, or one in the report but no longer listed → FAIL; listing failure fails closed', () => {
+    const r = report();
+    expect(gate(r, stamp(r), { expectedTests: [...KEYS, 'security|new-test'] }).problems).toEqual(['security report is partial: 1 listed test(s) did not run']);
+    expect(gate(r, stamp(r), { expectedTests: KEYS.slice(1) }).problems).toEqual(['security report has 1 test(s) that are not in the current listing']);
+    expect(gate(r, stamp(r), { expectedTests: null }).problems).toEqual(['could not list the security project to compare against (fail closed)']);
+  });
+
+  it('a test with no passing result (skipped/failed status hidden from stats) → FAIL', () => {
+    const r = report({ resultStatus: 'skipped' });
+    expect(gate(r, stamp(r)).problems.join('\n')).toMatch(/without a passing result/);
+  });
+
+  it('non-blocking review fix: bound to the BUILT dist — missing, stale or changed builds → FAIL', () => {
+    const r = report();
+    expect(gate(r, stamp(r), { dist: { ...DIST, test: { treeHash: null as unknown as string, buildSourceHash: SRC } } }).problems).toEqual(['test build missing: run pnpm build, then pnpm test:security']);
+    expect(gate(r, stamp(r), { dist: { ...DIST, control: { treeHash: 'c'.repeat(64), buildSourceHash: 'e'.repeat(64) } } }).problems).toEqual(['control build is stale (built from other sources): run pnpm build, then pnpm test:security']);
+    expect(gate(r, stamp(r), { dist: { ...DIST, test: { treeHash: 'x'.repeat(64), buildSourceHash: SRC } } }).problems).toEqual(['security report was not produced against the current test build (dist changed or rebuilt since the run)']);
+    expect(gate(r, stamp(r, { dist: {} })).problems).toHaveLength(2); // an old stamp without dist hashes
+  });
+
+  it('the real listing is the full security project', () => {
+    const keys = listSecurityTests();
+    expect(keys?.length).toBeGreaterThanOrEqual(20);
+    expect(keys?.every((k) => k.startsWith('security|'))).toBe(true);
   });
 
   it('malformed stamp or report → FAIL, never an exception', () => {

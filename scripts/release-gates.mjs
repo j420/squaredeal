@@ -17,6 +17,7 @@
  *     and the CSP blocks the endpoint). Everything else is a violation.
  */
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,17 +57,77 @@ export function securitySpecFiles() {
   return filesUnder(SECURITY_SPEC_DIR).filter((f) => f.endsWith('.spec.ts')).map((f) => f.split('\\').join('/')).sort();
 }
 
+/**
+ * The only Playwright arguments a stamped security run may carry. Anything else (--grep, -g,
+ * --grep-invert, --shard, --last-failed, --only-changed, --repeat-each, file or line filters, a
+ * different config or project) could select a subset, so it is refused.
+ */
+const ALLOWED_RUN_ARG = /^(--workers(=\d+)?|-j\d*|\d+)$/;
+/** Arguments of a security run that are not allowed (empty = an unfiltered run). */
+export function disallowedRunArgs(argv) {
+  if (!Array.isArray(argv)) return ['(argv missing)'];
+  const bad = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = String(argv[i]);
+    if ((a === '--workers' || a === '-j') && /^\d+$/.test(String(argv[i + 1] ?? ''))) { i++; continue; }
+    if (!ALLOWED_RUN_ARG.test(a) || /^\d+$/.test(a)) bad.push(a);
+  }
+  return bad;
+}
+
+/**
+ * The full set of security tests Playwright would run now (`--list`, no filters), as sorted
+ * "projectName|testId" keys; null if listing failed (the gate then fails closed).
+ */
+export function listSecurityTests() {
+  const r = spawnSync('pnpm', ['exec', 'playwright', 'test', '--project', 'security', '--list', '--reporter=json'], { cwd: repo, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) return null;
+  try { return testKeys(JSON.parse(r.stdout)); } catch { return null; }
+}
+
+/** "projectName|specId" for every test in a Playwright JSON report or listing, sorted. */
+export function testKeys(report) {
+  const specs = [];
+  for (const s of report?.suites ?? []) collectSpecs(s, specs);
+  return specs.flatMap((s) => s.tests.map((t) => `${t.projectName}|${s.id}`)).sort();
+}
+
+/** Content hash of a built extension tree (file paths + bytes), or null if it is not built. */
+export function distTreeHash(variant) {
+  const root = join(repo, 'apps/extension/dist', variant);
+  if (!existsSync(join(root, 'manifest.json'))) return null;
+  const h = createHash('sha256');
+  for (const f of filesUnder(join('apps/extension/dist', variant)).sort()) h.update(f).update('\0').update(readFileSync(join(repo, f))).update('\0');
+  return h.digest('hex');
+}
+/** The source hash a built variant says it was built from (build-info.json), or null. */
+export function distBuildSourceHash(variant) {
+  const p = join(repo, 'apps/extension/dist', variant, 'build-info.json');
+  if (!existsSync(p)) return null;
+  try { return JSON.parse(readFileSync(p, 'utf8')).sourceHash ?? null; } catch { return null; }
+}
+/** The builds the security project exercises. */
+export const SECURITY_DIST_VARIANTS = ['test', 'control'];
+export function currentDistState() {
+  return Object.fromEntries(SECURITY_DIST_VARIANTS.map((v) => [v, { treeHash: distTreeHash(v), buildSourceHash: distBuildSourceHash(v) }]));
+}
+
 function collectSpecs(suite, out) {
-  for (const s of suite.specs ?? []) out.push({ file: s.file ?? suite.file, tests: s.tests ?? [] });
+  for (const s of suite.specs ?? []) out.push({ id: s.id, file: s.file ?? suite.file, tests: s.tests ?? [] });
   for (const c of suite.suites ?? []) collectSpecs(c, out);
 }
 
 /**
  * F27: decide whether the security report allows a release.
- * @param {{ stampText: string|null, reportText: string|null, currentHash: string, specFiles: string[] }} input
+ * @param {{ stampText: string|null, reportText: string|null, currentHash: string, specFiles: string[],
+ *   expectedTests: string[]|null, extensionSourceHash: string,
+ *   dist: Record<string, { treeHash: string|null, buildSourceHash: string|null }> }} input
+ *   expectedTests: the full unfiltered listing NOW (testKeys of `playwright --list`); null = listing failed.
+ *   dist: the built trees NOW; the report must have been produced against exactly these trees,
+ *   each built from the current extension sources.
  * @returns {{ ok: boolean, problems: string[], summary: string }}
  */
-export function evaluateSecurityReport({ stampText, reportText, currentHash, specFiles }) {
+export function evaluateSecurityReport({ stampText, reportText, currentHash, specFiles, expectedTests, extensionSourceHash, dist }) {
   const fail = (...problems) => ({ ok: false, problems, summary: problems[0] });
   if (stampText === null || reportText === null) return fail('security report missing: run `pnpm test:security` (writes .reports/security/) before verify:release');
   let stamp, report;
@@ -77,6 +138,16 @@ export function evaluateSecurityReport({ stampText, reportText, currentHash, spe
   if (stamp.reportSha256 !== sha256(reportText)) problems.push('security report does not match its stamp (altered or replaced after the run)');
   if (stamp.securitySourceHash !== currentHash) problems.push('security report is stale: sources, security specs, fixtures or config changed since it ran');
   if (stamp.exitCode !== 0) problems.push(`security run exited with code ${String(stamp.exitCode)}`);
+  // Blocking review fix: the run must be the FULL, unfiltered security project.
+  const badArgs = disallowedRunArgs(stamp.argv);
+  if (badArgs.length) problems.push(`security run was filtered or altered (${badArgs.join(' ')}); only --workers is allowed`);
+  // The report must describe the dist that exists now, built from the current sources.
+  for (const [v, now] of Object.entries(dist ?? {})) {
+    const then = stamp.dist?.[v];
+    if (!now.treeHash) problems.push(`${v} build missing: run pnpm build, then pnpm test:security`);
+    else if (now.buildSourceHash !== extensionSourceHash) problems.push(`${v} build is stale (built from other sources): run pnpm build, then pnpm test:security`);
+    else if (!then || then.treeHash !== now.treeHash) problems.push(`security report was not produced against the current ${v} build (dist changed or rebuilt since the run)`);
+  }
   const st = report.stats ?? {};
   const n = (k) => (Number.isInteger(st[k]) ? st[k] : null);
   if (n('expected') === null || n('unexpected') === null || n('flaky') === null || n('skipped') === null) problems.push('security report has no usable stats');
@@ -94,6 +165,18 @@ export function evaluateSecurityReport({ stampText, reportText, currentHash, spe
   const covered = new Set(specs.map((s) => String(s.file).split('\\').join('/')));
   const missing = specFiles.filter((f) => !covered.has(f));
   if (missing.length) problems.push(`security report is partial: no results for ${missing.join(', ')}`);
+  // Every listed test ran (and nothing else): a --grep-invert of one test is caught here.
+  if (expectedTests === null || !Array.isArray(expectedTests) || expectedTests.length === 0) problems.push('could not list the security project to compare against (fail closed)');
+  else {
+    const ran = new Set(testKeys(report));
+    const want = new Set(expectedTests);
+    const notRun = [...want].filter((k) => !ran.has(k));
+    const extra = [...ran].filter((k) => !want.has(k));
+    if (notRun.length) problems.push(`security report is partial: ${notRun.length} listed test(s) did not run`);
+    if (extra.length) problems.push(`security report has ${extra.length} test(s) that are not in the current listing`);
+    const notPassed = specs.flatMap((sp) => sp.tests.filter((t) => t.status !== 'expected' || !(t.results ?? []).some((x) => x.status === 'passed')));
+    if (notPassed.length) problems.push(`security report has ${notPassed.length} test(s) without a passing result`);
+  }
   if (problems.length) return { ok: false, problems, summary: problems[0] };
   return { ok: true, problems: [], summary: `${n('expected')} passed in ${covered.size} spec file(s), bound to source ${currentHash.slice(0, 12)}…` };
 }
@@ -101,7 +184,10 @@ export function evaluateSecurityReport({ stampText, reportText, currentHash, spe
 /** Reads the report from disk and evaluates it against the current sources. */
 export function checkSecurityReport() {
   const read = (p) => (existsSync(join(repo, p)) ? readFileSync(join(repo, p), 'utf8') : null);
-  return evaluateSecurityReport({ stampText: read(SECURITY_STAMP_FILE), reportText: read(SECURITY_REPORT_FILE), currentHash: securitySourceHash(), specFiles: securitySpecFiles() });
+  return evaluateSecurityReport({
+    stampText: read(SECURITY_STAMP_FILE), reportText: read(SECURITY_REPORT_FILE), currentHash: securitySourceHash(), specFiles: securitySpecFiles(),
+    expectedTests: listSecurityTests(), extensionSourceHash: sourceHash(), dist: currentDistState(),
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
