@@ -212,7 +212,7 @@ included, or keep it if they did not happen.]**
 - **"Unknown is not zero."** Getting the engine to never return "supported" on missing, conflicting or
   stale data took three adversarial review rounds.
 - **Time.** We had a few days and 50 planned features, so we cut scope honestly rather than faking it.
-  STATUS records 6 PASS (H scope, CI only), 35 PARTIAL, 3 IN_PROGRESS, 1 NOT_STARTED and 5 BLOCKED.
+  STATUS records 6 PASS (H scope, CI only), 36 PARTIAL, 3 IN_PROGRESS, 0 NOT_STARTED and 5 BLOCKED.
 - **Reporting honestly.** One test run was reported as clean when it had one failure; STATUS records
   the correction and the re-verified run.
 

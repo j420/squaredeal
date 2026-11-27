@@ -120,8 +120,8 @@ written there. CI proof uses fake model adapters for logic only, never as infere
 | G5–G7 | NOT_STARTED |
 
 Of the 50 feature IDs, STATUS records **6 PASS** at their stated hackathon (H) scope with CI proof only
-(F06, F07, F09, F12, F24, F31), **35 PARTIAL**, **3 IN_PROGRESS** (F19, F21, F26), **1 NOT_STARTED**
-(F41) and **5 BLOCKED** (the P-tier integrations F44, F47–F50, which need external approvals). A PASS
+(F06, F07, F09, F12, F24, F31), **36 PARTIAL**, **3 IN_PROGRESS** (F19, F21, F26), **0 NOT_STARTED**
+and **5 BLOCKED** (the P-tier integrations F44, F47–F50, which need external approvals). A PASS
 here is scope-specific and does not mean production-ready. Known gaps are listed in
 [`docs/known-limitations.md`](docs/known-limitations.md).
 
