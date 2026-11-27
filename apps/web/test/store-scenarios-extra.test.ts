@@ -16,7 +16,8 @@ describe('member-monthly-a page content', () => {
     expect(EXTRA_CHARGES_STATEMENT).toBe(STATEMENTS.charges);
     const trialA = SCENARIOS.find((x) => x.id === 'trial-annual-a')!.build('none', 'annual');
     expect(trialA.terms.flatMap((t) => t.notes)).toContain(EXTRA_STORE_NOTE);
-    expect(SCENARIOS.map((x) => x.id)).not.toContain(s.id);
+    // Registered once (the integrator patch adds EXTRA_SCENARIOS to SCENARIOS); never a duplicate id.
+    expect(SCENARIOS.filter((x) => x.id === s.id).length).toBeLessThanOrEqual(1);
     expect(s.label).toMatch(/^Fictional (Fitness Plus|Meal Box|Stream Box) — [a-z ]+, version [A-I]$/);
   });
   for (const m of s.mutations) {

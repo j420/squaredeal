@@ -10,6 +10,7 @@
  */
 import type { Cents } from './money';
 import { addDays, addMonths, formatUtc } from './clock';
+import { EXTRA_SCENARIOS } from './scenarios-extra';
 
 export type MutationId = 'none' | 'paraphrase' | 'effective-time' | 'access-clause' | 'remove-price' | 'change-total';
 
@@ -420,6 +421,7 @@ export const SCENARIOS: readonly ScenarioDef[] = [
   },
   streamTrial('B', 'w2'),
   streamTrial('C', 'w1'),
+  ...EXTRA_SCENARIOS,
 ];
 export const DEFAULT_SCENARIO_ID = 'trial-annual-a';
 export const scenarioById = (id: string): ScenarioDef | undefined => SCENARIOS.find((s) => s.id === id);

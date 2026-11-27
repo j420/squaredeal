@@ -194,6 +194,16 @@ const cents = (s: string): bigint => {
 test.describe('F43 fictional invoice (WP4)', () => {
   test.skip(!INVOICE_ROUTED, 'NOT RUN: #v=invoice is not routed in apps/web/store/src/main.tsx yet (integrator change after D1)');
 
+  test('invoice route follows same-document hash changes (checkout ↔ invoice)', async ({ page }) => {
+    await page.goto(`${srv.storeUrl}#s=trial-annual-a`);
+    await expect(page.locator('#invoice')).toHaveCount(0);
+    await page.evaluate(() => { window.location.hash = '#v=invoice&t=2026-12-01T00:00Z'; });
+    await expect(page.locator('#invoice')).toBeVisible();
+    await page.evaluate(() => { window.location.hash = '#s=trial-annual-a'; });
+    await expect(page.locator('#invoice')).toHaveCount(0);
+    expect(page.url()).toContain('#s=trial-annual-a'); // the invoice page never rewrites another route's hash
+  });
+
   test('invoice: dated lines in exact cents; subtotal, stated tax rounding and total add up; read-only', async ({ page }) => {
     await page.goto(`${srv.storeUrl}#v=invoice&t=2026-12-01T00:00Z`);
     await expect(page.getByRole('note')).toContainText(BANNER);

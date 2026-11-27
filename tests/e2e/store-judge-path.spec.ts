@@ -240,10 +240,15 @@ test.describe('F35 Before you pay when the check cannot run (WP4)', () => {
     await panel.clock.fastForward('10:00');
     await panel.getByRole('button', { name: 'Check this page' }).click();
     await expect(panel.getByText(`Read: ${TITLE}`)).toBeVisible({ timeout: 15_000 });
-    await expect(panel.locator('.sd-before')).toHaveCount(0);
+    // Since 072a1b4 the card shows its own fail-closed notice (and nothing else) when the check cannot run.
+    await expect(panel.locator('.sd-before')).toHaveCount(1);
+    await expect(panel.locator('.sd-before')).toContainText('We couldn’t check this page right now, so no summary is shown.');
     await expect(panel.locator('.sd-statements, .sd-cost')).toHaveCount(0);
     await expect(panel.getByText(/^Today you pay /)).toHaveCount(0);
-    await expect(panel.locator('.sd-crash, .sd-total, .sd-exit')).toHaveCount(0);
+    // The only crash card is the explicit UNAVAILABLE one (072a1b4): no figures, no total, no exit plan.
+    await expect(panel.getByTestId('crash-unavailable')).toHaveCount(1);
+    await expect(panel.locator('.sd-crash:not([data-testid="crash-unavailable"]), .sd-total, .sd-exit')).toHaveCount(0);
+    expect(await panel.getByTestId('crash-unavailable').innerText()).not.toMatch(/\$\d/);
     await expect(panel.getByRole('button', { name: 'Save a record on this device' })).toBeDisabled();
     // The confirmed requirements are still shown; nothing invents a result for them.
     await expect(panel.getByRole('region', { name: 'Your requirements' })).toContainText('Check charges up to');

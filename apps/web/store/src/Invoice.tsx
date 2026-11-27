@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import { DemoClock } from './App';
 import './invoice.css';
-import { INVOICE_MERCHANT, formatRate, invoiceFor, money, parseInvoiceHash, toInvoiceHash } from './invoice';
+import { INVOICE_MERCHANT, formatRate, invoiceFor, isInvoiceHash, money, parseInvoiceHash, toInvoiceHash } from './invoice';
 
 /**
  * Fictional invoice page (F43). Read-only: no form, no inputs that collect anything, no payment.
@@ -18,6 +18,7 @@ export function InvoiceApp({ onOpenCheckout }: { onOpenCheckout?: () => void } =
   }, [clockMs]);
   useEffect(() => {
     const onHash = (): void => {
+      if (!isInvoiceHash(window.location.hash)) return; // another route: Root unmounts this page; never rewrite its hash
       const p = parseInvoiceHash(window.location.hash, Date.now());
       setProblems(p.problems); setClockMs(p.clockMs);
     };
