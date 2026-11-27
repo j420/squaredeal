@@ -22,6 +22,7 @@ import { SubscriptionsLedger } from './SubscriptionsLedger.js';
 import { ReceiptPanel } from './ReceiptPanel.js';
 import { DisarmCard, type DisarmApi } from './DisarmCard.js';
 import { EvidenceHunter } from './EvidenceHunter.js';
+import { EscapeHatch, escapeHatchReader } from './EscapeHatch.js';
 
 export type LocalAi = {
   readonly capability: LocalCapability;
@@ -295,6 +296,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
       </section>
       {receiptId ? <ReceiptPanel key={receiptId} records={records} receiptId={receiptId} clock={clock} recheck={() => controller.recheck()} /> : null}
       <SubscriptionsLedger records={records} clock={clock} zone="UTC" version={recordsVersion} />
+      <details className="sd-card sd-details sd-panel__escape"><summary>Cancelling? See what this screen appears to be</summary><EscapeHatch key={receiptId ?? 'none'} reader={escapeHatchReader(target)} records={records} receiptId={receiptId} clock={clock} /></details>
     </div>
   );
 }

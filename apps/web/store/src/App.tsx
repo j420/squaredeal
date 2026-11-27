@@ -9,7 +9,7 @@ function boot(): { state: StoreState; problems: string[] } {
   return { state: initialState(p.scenarioId, p.clockMs, p.mutationId), problems: p.problems };
 }
 
-export function App(): ReactElement {
+export function App({ onOpenAccount }: { onOpenAccount?: (clockMs: number) => void } = {}): ReactElement {
   const [booted] = useState(boot);
   const [st, dispatch] = useReducer(reducer, booted.state);
   const [linkProblems, setLinkProblems] = useState<string[]>(booted.problems);
@@ -46,7 +46,7 @@ export function App(): ReactElement {
       <div className="layout">
         <Checkout page={page} st={st} dispatch={dispatch} tk={tk} clauseText={clauseText} />
         <DemoControls page={page} st={st} dispatch={dispatch} clauseText={clauseText}
-          linkProblems={linkProblems} clearProblems={() => setLinkProblems([])} />
+          linkProblems={linkProblems} clearProblems={() => setLinkProblems([])} onOpenAccount={onOpenAccount} />
       </div>
     </>
   );
@@ -189,10 +189,10 @@ function Checkout({ page, st, dispatch, tk, clauseText }: CheckoutProps): ReactE
 
 interface ControlsProps {
   page: PageModel; st: StoreState; dispatch: (a: Action) => void; clauseText: (c: Clause) => string;
-  linkProblems: string[]; clearProblems: () => void;
+  linkProblems: string[]; clearProblems: () => void; onOpenAccount: ((clockMs: number) => void) | undefined;
 }
 
-function DemoControls({ page, st, dispatch, clauseText, linkProblems, clearProblems }: ControlsProps): ReactElement {
+function DemoControls({ page, st, dispatch, clauseText, linkProblems, clearProblems, onOpenAccount }: ControlsProps): ReactElement {
   const scenario = scenarioById(st.scenarioId);
   return (
     <aside className="controls" aria-labelledby="controls-h" data-sd-demo-controls="">
@@ -223,11 +223,16 @@ function DemoControls({ page, st, dispatch, clauseText, linkProblems, clearProbl
         </button>
       </div>
       <p className="hint">Reset sets the demo clock to your current time (rounded down to the minute), the original page and no edits.</p>
+      {onOpenAccount && (
+        <div className="control">
+          <button type="button" onClick={() => onOpenAccount(st.clockMs)}>Open the fictional account page (cancellation flow)</button>
+        </div>
+      )}
     </aside>
   );
 }
 
-function DemoClock({ clockMs, dispatch }: { clockMs: number; dispatch: (a: Action) => void }): ReactElement {
+export function DemoClock({ clockMs, dispatch }: { clockMs: number; dispatch: (a: Action) => void }): ReactElement {
   const [draft, setDraft] = useState(toInputValue(clockMs));
   const [error, setError] = useState('');
   useEffect(() => { setDraft(toInputValue(clockMs)); setError(''); }, [clockMs]);
