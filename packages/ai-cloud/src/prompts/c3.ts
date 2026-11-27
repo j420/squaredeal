@@ -44,32 +44,48 @@ export const C3_PLAN_LABELS = ['annual membership', 'introductory offer'] as con
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 const DAY = /^([1-9]|[12][0-9]|3[01]) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (20[0-9]{2}) \(([A-Za-z][A-Za-z0-9_/+-]{0,39})\)$/;
 let zones: Set<string> | null = null;
-function knownZone(z: string): boolean {
+/**
+ * A zone must be written exactly as Intl canonicalises it ("UTC", not "utc"; whichever spelling of
+ * an alias this engine returns) and be in `Intl.supportedValuesOf('timeZone')` (plus "UTC").
+ * Free text throws RangeError and is refused.
+ */
+export function isCanonicalZone(z: string): boolean {
   if (!zones) {
     const intl = Intl as unknown as { supportedValuesOf?: (k: string) => string[] };
     zones = new Set(['UTC', ...(intl.supportedValuesOf ? intl.supportedValuesOf('timeZone') : [])]);
   }
-  if (zones.has(z)) return true;
-  // IANA aliases (e.g. Asia/Kolkata, which some ICU builds list only as Asia/Calcutta): accept a
-  // name only if Intl resolves it to a zone in the supported list. Free text throws RangeError.
-  try { return zones.has(new Intl.DateTimeFormat('en-US', { timeZone: z }).resolvedOptions().timeZone); } catch { return false; }
+  try { return zones.has(z) && new Intl.DateTimeFormat('en-US', { timeZone: z }).resolvedOptions().timeZone === z; } catch { return false; }
 }
-export function isC3Day(s: string): boolean {
+export type C3Day = { y: number; m: number; d: number; zone: string };
+export function parseC3Day(s: string): C3Day | null {
   const m = DAY.exec(s);
-  if (!m) return false;
-  const d = Number(m[1]), mon = MONTHS.indexOf(m[2] as (typeof MONTHS)[number]), y = Number(m[3]);
+  if (!m) return null;
+  const d = Number(m[1]), mon = MONTHS.indexOf(m[2] as (typeof MONTHS)[number]), y = Number(m[3]), zone = m[4] ?? '';
   const t = new Date(Date.UTC(y, mon, d));
-  return t.getUTCFullYear() === y && t.getUTCMonth() === mon && t.getUTCDate() === d && knownZone(m[4] ?? '');
+  if (t.getUTCFullYear() !== y || t.getUTCMonth() !== mon || t.getUTCDate() !== d || !isCanonicalZone(zone)) return null;
+  return { y, m: mon + 1, d, zone };
 }
-const GROUPED = '(0|[1-9][0-9]{0,2}(,[0-9]{3})*)';
-export function isC3Money(s: string): boolean {
+export const isC3Day = (s: string): boolean => parseC3Day(s) !== null;
+const dayKey = (x: C3Day): number => x.y * 10_000 + x.m * 100 + x.d;
+
+/** Major units: at most 7 digits (≤ 9,999,999) in at most 3 comma groups; card-number-sized values are refused. */
+export const C3_MAX_MAJOR_DIGITS = 7;
+const GROUPED = '(0|[1-9][0-9]{0,2}(,[0-9]{3}){0,2})';
+export type C3Money = { currency: keyof typeof CURRENCY_SCALE; minor: bigint };
+export function parseC3Money(s: string): C3Money | null {
   const m = /^(\$|([A-Z]{3}) )(.+)$/.exec(s);
-  if (!m) return false;
+  if (!m) return null;
   const code = m[1] === '$' ? 'USD' : m[2];
-  if (code === undefined || !(code in CURRENCY_SCALE) || (code === 'USD' && m[1] !== '$')) return false;
-  const scale = CURRENCY_SCALE[code as keyof typeof CURRENCY_SCALE];
-  return new RegExp(`^${GROUPED}${scale > 0 ? `\\.[0-9]{${scale}}` : ''}$`).test(m[3] ?? '');
+  if (code === undefined || !(code in CURRENCY_SCALE) || (code === 'USD' && m[1] !== '$')) return null;
+  const currency = code as keyof typeof CURRENCY_SCALE;
+  const scale = CURRENCY_SCALE[currency];
+  const num = m[3] ?? '';
+  if (!new RegExp(`^${GROUPED}${scale > 0 ? `\\.[0-9]{${scale}}` : ''}$`).test(num)) return null;
+  const [major = '', frac = ''] = num.replaceAll(',', '').split('.');
+  if (major.length > C3_MAX_MAJOR_DIGITS) return null;
+  return { currency, minor: BigInt(major + frac) };
 }
+export const isC3Money = (s: string): boolean => parseC3Money(s) !== null;
 const ROLE_FORMAT: Record<C3FactRole, (s: string) => boolean> = {
   purchase_date: isC3Day, charge_date: isC3Day, saved_next_charge_date: isC3Day, cancel_request_date: isC3Day,
   charge_amount: isC3Money, saved_recurring_amount: isC3Money,
@@ -96,6 +112,24 @@ export const C3PayloadSchema = z.strictObject({
     if (!ROLE_FORMAT[f.role](f.text)) ctx.addIssue({ code: 'custom', path: ['facts', i, 'text'], message: `bad_format:${f.role}` });
     ids.add(f.id); roles.add(f.role);
   }
+  // Cross-fact rules: the stated kind must follow from the facts, never contradict them.
+  const text = (role: C3FactRole) => p.facts.find((f) => f.role === role)?.text;
+  const charged = text('charge_amount'), saved = text('saved_recurring_amount');
+  const c = charged === undefined ? null : parseC3Money(charged), sv = saved === undefined ? null : parseC3Money(saved);
+  const issue = (message: string) => ctx.addIssue({ code: 'custom', path: ['kind'], message });
+  if (c && sv) {
+    const mixed = c.currency !== sv.currency;
+    const equal = !mixed && c.minor === sv.minor;
+    if (p.kind === 'consistent' && !equal) issue('kind_contradicts_facts');
+    if (p.kind === 'discrepancy' && equal) issue('kind_contradicts_facts');
+    // Mixed currencies only where a template renders both amounts verbatim (amount_differs: discrepancy).
+    if (mixed && p.kind === 'unresolved') issue('mixed_currency');
+  } else if (p.kind === 'consistent') issue('kind_not_supported_by_facts');
+  const days = p.facts.flatMap((f) => (f.role.endsWith('_date') ? [parseC3Day(f.text)] : [])).filter((x): x is C3Day => x !== null);
+  if (new Set(days.map((x) => x.zone)).size > 1) issue('mixed_zones');
+  const pd = text('purchase_date'), cd = text('charge_date');
+  const pDay = pd === undefined ? null : parseC3Day(pd), cDay = cd === undefined ? null : parseC3Day(cd);
+  if (pDay && cDay && pDay.zone === cDay.zone && dayKey(cDay) < dayKey(pDay)) issue('charge_before_purchase');
 });
 export type C3Payload = z.infer<typeof C3PayloadSchema>;
 export type C3Fact = z.infer<typeof C3FactSchema>;

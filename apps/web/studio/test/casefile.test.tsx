@@ -134,8 +134,11 @@ describe('F37 Case File — exact payload and approval', () => {
     expect(bad(withFact('charge_amount', 'USD 119.88'))).toContain('bad_format:charge_amount');
     expect(bad(withFact('charge_amount', '$119.8'))).toContain('bad_format:charge_amount');
     expect(bad(withFact('charge_amount', '$１１９.88'))).toContain('bad_format:charge_amount');
-    expect(checkC3Payload(withFact('purchase_date', '29 Feb 2028 (Europe/Berlin)')).ok).toBe(true);
-    expect(checkC3Payload(withFact('charge_amount', 'JPY 12,000')).ok).toBe(true);
+    expect(checkC3Payload(withFact('purchase_date', '29 Feb 2024 (UTC)')).ok).toBe(true);
+    const berlin = { ...RENEWAL, facts: RENEWAL.facts.map((f) => (f.role.endsWith('_date') ? { ...f, text: f.text.replace('(UTC)', '(Europe/Berlin)') } : f)) };
+    expect(checkC3Payload(berlin).ok).toBe(true);
+    const meal = SYNTHETIC_CASES[1]!.payload;
+    expect(checkC3Payload({ ...meal, facts: meal.facts.map((f) => (f.role === 'charge_amount' ? { ...f, text: 'JPY 12,000' } : f)) }).ok).toBe(true);
   });
 
   it('canonicalisation trims and collapses spaces, so the preview and the digest match what is sent', () => {
@@ -148,12 +151,55 @@ describe('F37 Case File — exact payload and approval', () => {
     expect(r.ok && r.json).toBe(c3CanonicalJson(RENEWAL));
   });
 
+  it('re-review: the kind must follow from the facts (consistent with $999.00 charged is refused)', () => {
+    const meal = SYNTHETIC_CASES[1]!.payload;
+    const set = (p: C3Payload, role: string, text: string): C3Payload => ({ ...p, facts: p.facts.map((f) => (f.role === role ? { ...f, text } : f)) });
+    const reasons = (p: unknown) => { const r = checkC3Payload(p); return r.ok ? [] : r.reasons; };
+    expect(reasons(set(RENEWAL, 'charge_amount', '$999.00'))).toEqual(['kind_contradicts_facts']);
+    expect(reasons(set(RENEWAL, 'charge_amount', 'EUR 119.88'))).toEqual(['kind_contradicts_facts']);
+    expect(reasons(set(meal, 'charge_amount', '$29.99'))).toEqual(['kind_contradicts_facts']);
+    expect(reasons({ ...RENEWAL, facts: RENEWAL.facts.filter((f) => f.role !== 'saved_recurring_amount') })).toEqual(['kind_not_supported_by_facts']);
+    // Mixed currencies: only a discrepancy (amount_differs renders both amounts verbatim).
+    expect(checkC3Payload(set(meal, 'charge_amount', 'EUR 34.99')).ok).toBe(true);
+    expect(reasons({ ...set(meal, 'charge_amount', 'EUR 34.99'), kind: 'unresolved' })).toEqual(['mixed_currency']);
+    // Repro through the template path: the contradiction is refused before any template renders.
+    const r = checkC3Payload(set(RENEWAL, 'charge_amount', '$999.00'));
+    expect(r.ok).toBe(false);
+  });
+
+  it('re-review: amounts are capped (≤ 9,999,999 major units, ≤ 3 groups); card-number-sized values are refused', () => {
+    const meal = SYNTHETIC_CASES[1]!.payload;
+    const amt = (text: string) => checkC3Payload({ ...meal, facts: meal.facts.map((f) => (f.role === 'charge_amount' ? { ...f, text } : f)) });
+    expect(amt('$9,999,999.00').ok).toBe(true);
+    expect(amt('JPY 9,999,999').ok).toBe(true);
+    for (const t of ['$10,000,000.00', '$4,111,111,111,111,111.00', '$4111111111111111.00', 'JPY 12,345,678', '$1,234,567,890.00']) {
+      expect(amt(t), t).toMatchObject({ ok: false, reasons: ['bad_format:charge_amount'] });
+    }
+  });
+
+  it('re-review: zones must be written in Intl canonical form; a charge before the purchase is refused; dates share one zone', () => {
+    const set = (role: string, text: string): C3Payload => ({ ...RENEWAL, facts: RENEWAL.facts.map((f) => (f.role === role ? { ...f, text } : f)) });
+    const reasons = (p: unknown) => { const r = checkC3Payload(p); return r.ok ? [] : r.reasons; };
+    expect(reasons(set('purchase_date', '20 Nov 2026 (utc)'))).toContain('bad_format:purchase_date');
+    expect(reasons(set('purchase_date', '20 Nov 2026 (europe/berlin)'))).toContain('bad_format:purchase_date');
+    expect(reasons(set('purchase_date', '20 Nov 2026 (Etc/UTC)'))).toContain('bad_format:purchase_date');
+    expect(reasons(set('charge_date', '19 Nov 2026 (UTC)'))).toEqual(['charge_before_purchase']);
+    expect(reasons(set('charge_date', '20 Nov 2026 (UTC)'))).toEqual([]);
+    expect(reasons(set('charge_date', '27 Nov 2026 (Europe/Berlin)'))).toEqual(['mixed_zones']);
+  });
+
   it('editing a fact invalidates the approval and disables Send until approved again', async () => {
     const gen = capturing(CONFIRM);
     await act(async () => root.render(<CaseFile cloud={NOT_CONFIGURED} clock={clock} testGenerator={gen} />));
     await click(/Approve this payload/);
     await until(() => !button(/Send approved payload/).disabled);
+    // A consistent case whose charge no longer matches the saved amount contradicts its kind.
     await setInput('cf-fact-f_charge_amount', '$129.88');
+    expect(button(/Send approved payload/).disabled).toBe(true);
+    expect(host.textContent).toContain('kind_contradicts_facts');
+    expect(button(/Approve again/).disabled).toBe(true);
+    // Editing the saved amount too makes it consistent again; it still needs a fresh approval.
+    await setInput('cf-fact-f_saved_amount', '$129.88');
     expect(button(/Send approved payload/).disabled).toBe(true);
     expect(host.textContent).toContain('The payload changed since approval. Approve it again before sending.');
     expect(payloadText()).toContain('$129.88');

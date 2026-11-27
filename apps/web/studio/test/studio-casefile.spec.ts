@@ -57,6 +57,10 @@ test('case file: exact payload, approve, edit → re-approve, Send disabled when
   await expect(send).toBeDisabled(); // no generator: nothing can be sent
 
   await page.getByLabel(/Charge amount/).fill('$129.88');
+  // A "consistent" case whose charge no longer matches the saved amount is refused outright.
+  await expect(page.getByText(/kind_contradicts_facts/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Approve again' })).toBeDisabled();
+  await page.getByLabel(/Saved recurring amount/).fill('$129.88');
   await expect(payload).toContainText('$129.88');
   await expect(page.getByText('The payload changed since approval. Approve it again before sending.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Approve again' })).toBeEnabled();

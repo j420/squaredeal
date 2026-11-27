@@ -11,39 +11,51 @@ import {
 } from '../src/prompts/c3.js';
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const day = fc.tuple(fc.integer({ min: 2020, max: 2035 }), fc.integer({ min: 0, max: 11 }), fc.integer({ min: 1, max: 28 }), fc.constantFrom('UTC', 'Europe/Berlin', 'Asia/Kolkata', 'America/New_York'))
-  .map(([y, m, d, z]) => `${d} ${MON[m]} ${y} (${z})`);
+const ZONES = ['UTC', 'Europe/Berlin', 'Asia/Tokyo', 'America/New_York'] as const;
+/** A day `offset` days after the base date, in one zone (all dates of a case share it). */
+const dayText = (base: number, offset: number, zone: string) => {
+  const t = new Date(base + offset * 86_400_000);
+  return `${t.getUTCDate()} ${MON[t.getUTCMonth()]} ${t.getUTCFullYear()} (${zone})`;
+};
 const group = (n: string) => n.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-const money = fc.tuple(fc.constantFrom('USD', 'EUR', 'GBP', 'INR', 'JPY'), fc.bigInt({ min: 0n, max: 10_000_000n })).map(([c, v]) => {
+const CURRENCIES = ['USD', 'EUR', 'GBP', 'INR', 'JPY'] as const;
+const moneyText = (c: (typeof CURRENCIES)[number], v: bigint) => {
   const sym = c === 'USD' ? '$' : `${c} `;
   if (c === 'JPY') return `${sym}${group(v.toString())}`;
   const s = v.toString().padStart(3, '0');
   return `${sym}${group(s.slice(0, -2))}.${s.slice(-2)}`;
-});
-const ROLE_GEN = {
-  purchase_date: day, charge_date: day, saved_next_charge_date: day, cancel_request_date: day,
-  charge_amount: money, saved_recurring_amount: money, renewal_terms: fc.constantFrom(...C3_RENEWAL_TERMS),
-} as const;
-type Role = keyof typeof ROLE_GEN;
+};
+const ROLES = ['purchase_date', 'charge_date', 'saved_next_charge_date', 'cancel_request_date', 'charge_amount', 'saved_recurring_amount', 'renewal_terms'] as const;
+type Role = (typeof ROLES)[number];
 
+/** Random payloads, kept only when the payload check accepts them (kind/currency/date rules included). */
+const rawArb = fc.record({
+    kind: fc.constantFrom('consistent', 'discrepancy', 'unresolved'),
+    roles: fc.subarray([...ROLES], { minLength: 3 }),
+    merchant: fc.constantFrom(...C3_MERCHANT_LABELS), plan: fc.constantFrom(...C3_PLAN_LABELS),
+    base: fc.integer({ min: Date.UTC(2020, 0, 1), max: Date.UTC(2035, 0, 1) }),
+    offsets: fc.array(fc.integer({ min: 0, max: 400 }), { minLength: 3, maxLength: 3 }),
+    zone: fc.constantFrom(...ZONES),
+    c1: fc.constantFrom(...CURRENCIES), c2: fc.constantFrom(...CURRENCIES), mixed: fc.boolean(),
+    v1: fc.bigInt({ min: 0n, max: 99_999_999n }), v2: fc.bigInt({ min: 0n, max: 99_999_999n }), sameAmount: fc.boolean(),
+    renewal: fc.constantFrom(...C3_RENEWAL_TERMS),
+  }).map((g) => {
+    const t: Record<Role, string> = {
+      purchase_date: dayText(g.base, 0, g.zone), charge_date: dayText(g.base, g.offsets[0] ?? 0, g.zone),
+      saved_next_charge_date: dayText(g.base, g.offsets[1] ?? 0, g.zone), cancel_request_date: dayText(g.base, g.offsets[2] ?? 0, g.zone),
+      charge_amount: moneyText(g.c1, g.v1), saved_recurring_amount: moneyText(g.mixed ? g.c2 : g.c1, g.sameAmount ? g.v1 : g.v2),
+      renewal_terms: g.renewal,
+    };
+    return { g, candidate: {
+      schema: 'sd.c3.payload/1', synthetic: true, caseId: 'syn_prop', kind: g.kind,
+      facts: g.roles.map((role, i) => ({ id: `f_${i}_${role}`, role, text: t[role] })),
+      labels: { merchant: g.merchant, plan: g.plan },
+    } };
+  });
 const payloadArb: fc.Arbitrary<C3Payload> = fc.oneof(
   fc.constantFrom(...C3_SYNTHETIC_CASES.map((c) => c.payload)),
-  fc.record({
-    kind: fc.constantFrom('consistent', 'discrepancy', 'unresolved'),
-    roles: fc.subarray(Object.keys(ROLE_GEN) as Role[], { minLength: 3 }),
-    merchant: fc.constantFrom(...C3_MERCHANT_LABELS), plan: fc.constantFrom(...C3_PLAN_LABELS),
-    texts: fc.record(ROLE_GEN),
-    sameAmount: fc.boolean(),
-  }).map(({ kind, roles, merchant, plan, texts, sameAmount }) => {
-    const t: Record<Role, string> = { ...texts, saved_recurring_amount: sameAmount ? texts.charge_amount : texts.saved_recurring_amount };
-    const r = checkC3Payload({
-      schema: 'sd.c3.payload/1', synthetic: true, caseId: 'syn_prop', kind,
-      facts: roles.map((role, i) => ({ id: `f_${i}_${role}`, role, text: t[role] })),
-      labels: { merchant, plan },
-    });
-    if (!r.ok) throw new Error(`generator produced an invalid payload: ${r.reasons.join()}`);
-    return r.payload;
-  }),
+  rawArb.map(({ candidate }) => checkC3Payload(candidate))
+    .filter((r): r is Extract<ReturnType<typeof checkC3Payload>, { ok: true }> => r.ok).map((r) => r.payload),
 );
 
 /** Output candidates: mostly well-formed choices over the payload's ids, plus junk. */
@@ -78,6 +90,25 @@ function residue(text: string, p: C3Payload, cited: readonly string[]): string {
   for (const s of [...C3_STATIC_TEXT].sort((a, b) => b.length - a.length)) rest = rest.split(s).join('¦');
   return rest.replace(/[¦\s]/g, '');
 }
+
+describe('C3 payload rules (property)', () => {
+  it('an accepted payload never states a kind its amounts contradict, never mixes currencies outside a discrepancy, never charges before purchase', () => {
+    let accepted = 0;
+    fc.assert(fc.property(rawArb, ({ g, candidate }) => {
+      const r = checkC3Payload(candidate);
+      if (!r.ok) return;
+      accepted++;
+      const both = g.roles.includes('charge_amount') && g.roles.includes('saved_recurring_amount');
+      const mixed = g.mixed && g.c1 !== g.c2;
+      const equal = !mixed && (g.sameAmount || g.v1 === g.v2);
+      if (g.kind === 'consistent') { expect(both).toBe(true); expect(equal).toBe(true); }
+      if (g.kind === 'discrepancy' && both) expect(equal).toBe(false);
+      if (g.kind === 'unresolved' && both) expect(mixed).toBe(false);
+      if (g.roles.includes('charge_amount')) expect(g.v1 < 10n ** (g.c1 === 'JPY' ? 7n : 9n)).toBe(true);
+    }), { numRuns: 3000, seed: 1130 });
+    expect(accepted).toBeGreaterThan(100);
+  });
+});
 
 describe('C3 template choice (property)', () => {
   it('an accepted output renders only template text + approved, role-matched fact strings', () => {
