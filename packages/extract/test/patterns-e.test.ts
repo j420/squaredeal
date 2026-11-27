@@ -177,29 +177,49 @@ describe('F29 (E) resetting countdown — review fixes: adjacent cue only; a pos
     }
   });
 
-  it('control: an adjacent cue before or after the time is a countdown', async () => {
-    for (const [a, b] of [['Time left: 07:12', 'Time left: 09:58'], ['07:12 left to claim this price', '09:58 left to claim this price'], ['Offer expires in 07:12', 'Offer expires in 09:58']] as const) {
+  it('closed rule: a listed cue directly before the time, a clean end of clause → observed', async () => {
+    for (const [a, b] of [
+      ['Time left: 07:12', 'Time left: 09:58'], ['Offer expires in 07:12', 'Offer expires in 09:58'], ['Sale ends in 07:12!', 'Sale ends in 09:58!'],
+      ['Deal ends in 0:07:12', 'Deal ends in 0:09:58'], ['Your cart is reserved for 07:12', 'Your cart is reserved for 09:58'], ['Tickets held for 07:12.', 'Tickets held for 09:58.'],
+      ['Cart held for 0 h 10 min', 'Cart held for 0 h 59 min'],
+    ] as const) {
       expect(of((await scan(page(b, { rev: 'cd' }), page(a))).result.findings, CD).map((f) => f.status), b).toEqual(['observed']);
     }
   });
 
-  it('confirmation review: booking/schedule times and noun-followed cues are never a countdown', async () => {
+  /** Outside the closed rule: never observed; when the time sits next to countdown-like wording, it is recorded as unknown. */
+  const neverObserved = async (a: string, b: string, want: 'ambiguous' | 'none') => {
+    for (const r of [await scan(page(a)), await scan(page(b, { rev: 'cd' }), page(a))]) {
+      const f = of(r.result.findings, CD);
+      expect(f.some((x) => x.status === 'observed'), b).toBe(false);
+      expect(f.map((x) => x.unknownBecause), b).toEqual(want === 'none' ? [] : ['countdown_or_clock_time_ambiguous']);
+    }
+  };
+
+  it('closed rule (lead decision): booking/schedule times, trailing-only cues, labels and words after the time are never observed', async () => {
     for (const [a, b] of [
+      // earlier review rounds
       ['Your delivery slot is reserved for 14:00', 'Your delivery slot is reserved for 16:00'],
       ['Your table is held for 19:30', 'Your table is held for 20:00'],
       ['Collection 13:00 remaining slots: 3', 'Collection 15:00 remaining slots: 3'],
       ['Doors open 18:30 remaining seats 4', 'Doors open 19:30 remaining seats 4'],
       ['Next slot 14:00 left', 'Next slot 14:30 left'],
-      // Nothing before the time: only the cue shape decides ('remaining' followed by a noun).
       ['13:00 remaining slots: 3', '15:00 remaining slots: 3'],
-    ] as const) {
-      expect(of((await scan(page(a))).result.findings, CD), a).toEqual([]);
-      expect(of((await scan(page(b, { rev: 'cd' }), page(a))).result.findings, CD), b).toEqual([]);
-    }
-    // Control: the bare trailing cue still works, alone or after an intensifier.
-    for (const [a, b] of [['07:12 left', '09:58 left'], ['Only 07:12 left!', 'Only 09:58 left!']] as const) {
-      expect(of((await scan(page(b, { rev: 'cd' }), page(a))).result.findings, CD).map((f) => f.status), b).toEqual(['observed']);
-    }
+      // round 3 reviewer strings
+      ['Seats reserved for 19:30:00', 'Seats reserved for 20:30:00'],
+      ['Room held for 14 h 00 min check-in', 'Room held for 16 h 00 min check-in'],
+      ['23:30 left on platform 2', '23:45 left on platform 2'],
+      ['14:00 left to collect', '14:30 left to collect'],
+      ['Pickup: 14:00 left', 'Pickup: 14:30 left'],
+      ['Departures | 14:00 left.', 'Departures | 14:30 left.'],
+      ['Offer ends in 14:00 CET', 'Offer ends in 16:00 CET'],
+      ['Offer ends in 14:00 hrs', 'Offer ends in 16:00 hrs'],
+      // genuine timers worded outside the rule: dropped on purpose (recall limit, STATUS F29)
+      ['Flash sale 07:12 left', 'Flash sale 09:58 left'],
+      ['07:12 left to claim this price', '09:58 left to claim this price'],
+      ['Only 07:12 left!', 'Only 09:58 left!'],
+      ['Tickets reserved for 45:10', 'Tickets reserved for 49:58'],
+    ] as const) await neverObserved(a, b, 'ambiguous');
   });
 
   it('confirmation review: minute-only readings use their LOWEST meaning for the elapsed guard', async () => {

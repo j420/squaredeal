@@ -37,6 +37,31 @@ describe('F21 irrelevant public document (fake adapter, not real inference)', ()
     expect(packExportFile(early)).toEqual({ ok: false, reason: 'not_built' });
   });
 
+  it('relevance lexicon (keyword heuristic): every PUBLIC_CORPUS doc has its expected relevance', () => {
+    const expected: Record<string, boolean> = {
+      'fictional-fitness-plus-terms-v1': true, 'fictional-meal-box-terms-v1': true, 'fictional-parcel-shipping-faq-v1': false,
+    };
+    expect(PUBLIC_CORPUS.map((d) => d.id).sort()).toEqual(Object.keys(expected).sort()); // a new doc must declare its relevance here
+    for (const d of PUBLIC_CORPUS) expect(documentHasPolicyTerms(d.text), d.id).toBe(expected[d.id]);
+  });
+
+  it('relevance lexicon: paraphrased subscription terms → relevant; generic or shipping text with broad words → not', () => {
+    for (const t of [
+      'Your plan continues every month until you stop it.',
+      'You are billed each year on the date you joined.',
+      'Recurring charges apply after the free trial.',
+      'You may terminate the agreement at any time.',
+      'To unsubscribe, use the link in your account page.',
+      'Memberships auto-renew unless switched off.',
+    ]) expect(documentHasPolicyTerms(t), t).toBe(true);
+    for (const t of [
+      FAQ.text,
+      'Only available to customers in selected regions. Items are sold as seen.', // broad scope.region words do not count
+      'See the explanation of our planet-friendly packaging. Orders are processed within 2 days.',
+      'Industrial parcels and recancelled-free returns ship within 2 days.', // a stem inside a word does not count
+    ]) expect(documentHasPolicyTerms(t), t).toBe(false);
+  });
+
   it('blocking review: FIT (a real subscription-terms doc) is never "not relevant" — (a) C1 returns no facts, (b) C1 cites real sentences under wrong keys (all quote_off_topic)', async () => {
     expect(documentHasPolicyTerms(FIT.text)).toBe(true);
     expect(documentHasPolicyTerms(FAQ.text)).toBe(false);

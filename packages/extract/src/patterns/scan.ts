@@ -213,26 +213,34 @@ function detectRenewalNotNearPrice(input: ScanInput): PatternFinding[] {
 
 // ── (c) resetting countdown (E) ──────────────────────────────────────────────────────────────
 /**
- * Wording that marks a running countdown (an offer/reservation ending), not a clock time or a
- * schedule. It must be ADJACENT to the time token: a cue right before it ('ends in 09:58',
- * 'Time left: 09:58') or 'left'/'remaining' right after it ('09:58 left'). A bare time elsewhere in
- * a sentence that also says 'left' ('slot 14:00 — only 3 slots left') is a clock time, not a countdown.
+ * CLOSED RULE (lead decision, review round 3). A reading can support an OBSERVED reset only when:
+ *  1. a cue from this finite list sits directly before the time token;
+ *  2. the token is mm:ss, hh:mm:ss or an explicit-unit shape ('N h M min', 'N min N s');
+ *  3. nothing alphabetic follows the token before the end of its clause;
+ *  4. after 'reserved for' / 'held for' (which also introduce booking times), only an explicit-unit
+ *     shape, or a colon time whose first part is below 24 and that is not a whole or half hour.
+ * Any other time next to a countdown-like cue (a 'left'/'remaining' after it, a label in front, a
+ * word after it, a booking-like time) is at most 'unknown' (countdown_or_clock_time_ambiguous),
+ * never observed. This deliberately drops real timers worded otherwise ('Flash sale 07:12 left'):
+ * recall is traded for no false 'observed' (recorded in STATUS F29).
  */
-const PRE_CUE_RE = /\b(?:ends? in|ending in|expires? in|expiring in|time left|reserved for|held for)\s*:?\s*$/;
-/** 'reserved for 14:00' / 'held for 19:30' can be a booking time: a bare hh:mm after these is not a countdown. */
-const BOOKING_CUE_RE = /\b(?:reserved for|held for)\s*:?\s*$/;
-/** 'left'/'remaining' must end the phrase (or lead into to/before/on): '13:00 remaining slots' is a schedule. */
-const POST_CUE_RE = /^\s*(?:left|remaining)\s*(?:$|[.!,;)—–-]|to\b|before\b|on\b)/;
-/** With a trailing cue, nothing but an intensifier may come before the time in its clause ('Only 09:58 left'). */
-const POST_PREFIX_RE = /^(?:(?:only|just|hurry)[\s!,]*)*$/;
+const PRE_CUE_RE = /(?:^|[^a-z])(?:offer ends in|sale ends in|deal ends in|ends in|expires in|time left:|reserved for|held for)\s*$/;
+const BOOKING_CUE_RE = /(?:^|[^a-z])(?:reserved for|held for)\s*$/;
+/** Countdown-LIKE wording that never qualifies on its own: a time with 'left'/'remaining' right after it. */
+const POST_CUE_RE = /^\s*(?:left|remaining)\b/;
+/** Rule 3: no letter after the token before the clause ends. */
+const CLEAN_SUFFIX_RE = /^[^\p{L}.!?;|]*(?:[.!?;|]|$)/u;
 /** One time token: mm:ss / hh:mm(:ss) (same shape required across reads), or "N h M min" / "N min M sec" words. */
 const TIME_TOKEN_RE = /(?<![\d:])(\d{1,2}):([0-5]\d)(?::([0-5]\d))?(?![\d:])|(?<!\d)(\d{1,3}) ?(?:h|hrs?|hours?) ?(\d{1,2}) ?(?:m|mins?|minutes?)\b|(?<!\d)(\d{1,3}) ?(?:m|mins?|minutes?) ?(\d{1,2}) ?(?:s|secs?|seconds?)\b/g;
 const CLOCK_SUFFIX_RE = /^\s*(?:a\.?m\.?|p\.?m\.?|utc|gmt)(?![a-z])/i;
 
-/** value: remaining seconds as shown; minValue: the least it can mean (minute-only shapes round). */
-type CountdownReading = { snippet: Snippet; norm: string; token: string; shape: string; value: number; minValue: number; label: string };
+/**
+ * kind 'countdown': meets the closed rule. kind 'ambiguous': countdown-like but may be a clock time.
+ * value: remaining seconds as shown; minValue: the least it can mean (minute-only shapes round).
+ */
+type CountdownReading = { kind: 'countdown' | 'ambiguous'; snippet: Snippet; norm: string; token: string; shape: string; value: number; minValue: number; label: string };
 
-/** The snippet's single countdown reading, or null (no cue, none or several time tokens, a clock time). */
+/** The snippet's single countdown-like reading, or null (no adjacent cue, none or several time tokens, an am/pm clock time). */
 function countdownIn(s: Snippet): CountdownReading | null {
   if (s.visibility !== 'visible' || s.role === 'control_label' || s.role === 'policy_link') return null;
   const norm = normalizeText(s.text);
@@ -242,14 +250,11 @@ function countdownIn(s: Snippet): CountdownReading | null {
   const m = hits[0];
   if (!m) return null;
   const idx = m.index;
-  if (CLOCK_SUFFIX_RE.test(norm.slice(idx + m[0].length))) return null; // "ends at 10:30 pm" is a clock time
   const before = low.slice(0, idx);
-  const clause = (before.split(/[.!?;:—–|]\s*/).pop() ?? '').trim();
+  const after = low.slice(idx + m[0].length);
+  if (CLOCK_SUFFIX_RE.test(after)) return null; // "ends at 10:30 pm" is a clock time
   const pre = PRE_CUE_RE.test(before);
-  const post = POST_CUE_RE.test(low.slice(idx + m[0].length)) && POST_PREFIX_RE.test(clause);
-  if (!pre && !post) return null;
-  const twoPartColon = m[1] !== undefined && m[3] === undefined;
-  if (twoPartColon && !post && BOOKING_CUE_RE.test(before)) return null; // 'held for 19:30' may be a booking time
+  if (!pre && !POST_CUE_RE.test(after)) return null; // no countdown-like wording next to the time
   const n = (x: string | undefined): number => (x === undefined ? 0 : Number(x));
   let shape: string; let value: number;
   // value: remaining SECONDS. A two-part "09:58" is read as minutes:seconds, the smaller reading, so
@@ -257,11 +262,16 @@ function countdownIn(s: Snippet): CountdownReading | null {
   if (m[1] !== undefined) { shape = m[3] !== undefined ? 'c3' : 'c2'; value = m[3] !== undefined ? (n(m[1]) * 60 + n(m[2])) * 60 + n(m[3]) : n(m[1]) * 60 + n(m[2]); }
   else if (m[4] !== undefined) { shape = 'hm'; value = (n(m[4]) * 60 + n(m[5])) * 60; }
   else { shape = 'ms'; value = n(m[6]) * 60 + n(m[7]); }
+  const colon = m[1] !== undefined;
+  // Rule 4: a colon time after 'reserved/held for' qualifies only if it cannot be a time of day.
+  const wholeOrHalfHour = colon && (m[2] === '00' || m[2] === '30') && (m[3] === undefined || m[3] === '00');
+  const bookingSafe = !BOOKING_CUE_RE.test(before) || !colon || (n(m[1]) < 24 && !wholeOrHalfHour);
+  const kind = pre && CLEAN_SUFFIX_RE.test(after) && bookingSafe ? 'countdown' : 'ambiguous';
   // The wording around the time identifies the countdown across reads (time removed, lower-cased).
-  const label = `${low.slice(0, idx)}#${low.slice(idx + m[0].length)}`.trim();
+  const label = `${before}#${after}`.trim();
   // 'N h M min' shows whole minutes: the real remaining time can be up to 59 s less.
   const minValue = shape === 'hm' ? Math.max(0, value - 59) : value;
-  return { snippet: s, norm, token: m[0], shape, value, minValue, label };
+  return { kind, snippet: s, norm, token: m[0], shape, value, minValue, label };
 }
 
 const countdownsIn = (c: CaptureResult): CountdownReading[] => c.snippets.map(countdownIn).filter((x): x is CountdownReading => x !== null);
@@ -287,8 +297,10 @@ function detectResettingCountdown(input: ScanInput): PatternFinding[] {
     const subject = { kind: 'page_text' as const, id: r.snippet.evidenceId, label: r.norm.slice(0, 80) };
     const q = quoteOf(r.snippet, r.norm, 'countdown');
     const facts: ObservedFact[] = q ? [q] : [];
+    // Outside the closed rule: at most 'unknown', never paired, never observed.
+    if (r.kind === 'ambiguous') { out.push(unknown('resetting_countdown', subject, 'countdown_or_clock_time_ambiguous', facts)); continue; }
     if (!first) { out.push(unknown('resetting_countdown', subject, 'countdown_single_read', facts)); continue; }
-    const before = firstReadings.filter((x) => x.label === r.label && x.shape === r.shape);
+    const before = firstReadings.filter((x) => x.kind === 'countdown' && x.label === r.label && x.shape === r.shape);
     const b = before.length === 1 ? before[0] : undefined;
     if (!b) { out.push(unknown('resetting_countdown', subject, 'countdown_not_in_first_read', facts)); continue; }
     if (r.value <= b.value || !q) continue; // went down (or stayed): what a real countdown does

@@ -141,7 +141,7 @@ export type ScanCategoryId = 'preselected_optional_addon' | 'renewal_not_near_pr
 export type ScanUnknownId =
   | 'initial_state_not_observed' | 'control_not_in_first_read' | 'optional_wording_unclear' | 'selected_plan_not_observed'
   | 'price_not_found' | 'capture_incomplete' | 'renewal_not_determined' | 'price_wording_conflicts' | 'hidden_text_near_price'
-  | 'countdown_single_read' | 'countdown_not_in_first_read' | 'countdown_may_have_elapsed' | 'decline_text_hidden' | 'decline_control_not_identified';
+  | 'countdown_single_read' | 'countdown_not_in_first_read' | 'countdown_may_have_elapsed' | 'countdown_or_clock_time_ambiguous' | 'decline_text_hidden' | 'decline_control_not_identified';
 export type ScanQuoteAbout = 'add_on_label' | 'optional_wording' | 'renewal_terms' | 'price_near' | 'countdown' | 'decline_text';
 export type ScanNotCheckedId = 'language_not_supported' | 'revision_mismatch';
 
@@ -194,6 +194,7 @@ export const SCAN_COPY = {
     hidden_text_near_price: 'Text near the price that may be hidden on the page mentions renewal. Possibly hidden text is never relied on.',
     countdown_single_read: 'Square Deal has read this countdown only once. Check the page again later to compare; nothing is guessed from the clock.',
     countdown_not_in_first_read: 'The first read of this page did not show this countdown in the same way, so the two reads can’t be compared.',
+    countdown_or_clock_time_ambiguous: 'This time could be a countdown or a clock or booking time, so Square Deal doesn’t compare it between reads.',
     countdown_may_have_elapsed: 'The countdown shows more time now, but enough time passed between the two reads for the first one to have ended, so this may be a new countdown.',
     decline_text_hidden: 'Guilt-worded text that may be hidden on the page was found. Possibly hidden text is never relied on.',
     decline_control_not_identified: 'This text is not the label of a button, so it isn’t clear that it is a way to say no.',

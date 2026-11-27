@@ -74,6 +74,8 @@ export const UNKNOWN_REASONS = [
   'countdown_not_in_first_read',
   /** The later reading is higher, but the first countdown could have run out between the two reads (a new one may have started). */
   'countdown_may_have_elapsed',
+  /** Time wording that looks like a countdown but is outside the closed rule, so it may be a clock or booking time. */
+  'countdown_or_clock_time_ambiguous',
   /** Guilt-worded decline text that may be hidden on the page; possibly hidden text is never relied on. */
   'decline_text_hidden',
   /** Guilt-worded decline text that is not the label of a button, so it is not known to be a way to decline. */
