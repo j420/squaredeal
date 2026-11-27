@@ -43,6 +43,18 @@ async function checkStore(panel: Page): Promise<void> {
   await panel.getByRole('button', { name: 'Confirm requirements' }).click();
   await expect(panel.locator('.sd-crash').first()).toBeVisible();
 }
+/**
+ * F19 (WP8b): once the checkout tab navigates away, the kept result is marked as no longer being
+ * watched and its 'Show on page' buttons are withdrawn (nothing on the new page answers for that
+ * revision). Waits for that, checks the verdict text is otherwise byte-identical, and returns it.
+ */
+async function keptAfterLeaving(panel: Page, crash: ReturnType<Page['locator']>, before: string): Promise<string> {
+  await expect(panel.getByText('so it is no longer being watched', { exact: false })).toBeVisible({ timeout: 10_000 });
+  await expect(crash.getByRole('button', { name: 'Show on page' })).toHaveCount(0);
+  const kept = await crash.innerText();
+  expect(kept).toBe(before.replace(/\nShow on page(?=\n|$)/g, ''));
+  return kept;
+}
 const hunter = (panel: Page) => panel.getByRole('region', { name: 'Find it in the merchant’s terms' });
 /** Press "Use selected text"; returns the confirm-step text (or null) once the panel settled. */
 async function press(panel: Page): Promise<string | null> {
@@ -116,8 +128,9 @@ for (const c of cases) {
     const { panel, errors } = await openPanel();
     await checkStore(panel);
     const crash = panel.locator('.sd-crash').first();
-    const before = await crash.innerText();
+    const watched = await crash.innerText();
     await page.goto(`${SHOP}/u/help/structure.html`);
+    const before = await keptAfterLeaving(panel, crash, watched); // F19: kept, but no longer watched
     await page.evaluate((html) => { document.body.innerHTML = html; }, c.html); // test-authored synthetic markup
     if (c.select) await page.evaluate((sel) => { const r = document.createRange(); r.selectNodeContents(document.querySelector(sel)!); const s = document.getSelection()!; s.removeAllRanges(); s.addRange(r); }, c.select);
     if (c.setup) await c.setup(page);
@@ -153,8 +166,9 @@ test('F08 attack: a page-made selection (no user action) is shown first and Canc
   const { panel, errors } = await openPanel();
   await checkStore(panel);
   const crash = panel.locator('.sd-crash').first();
-  const before = await crash.innerText();
+  const watched = await crash.innerText();
   await page.goto(`${SHOP}/u/help/structure.html`);
+  const before = await keptAfterLeaving(panel, crash, watched); // F19: kept, but no longer watched
   await page.evaluate((a) => {
     document.body.innerHTML = `<h1>Help centre</h1><p id="a">${a}</p>`;
     const r = document.createRange(); r.selectNodeContents(document.getElementById('a')!); document.getSelection()!.removeAllRanges(); document.getSelection()!.addRange(r);

@@ -18,7 +18,11 @@
  *      `input` + `change` events (bubbling, untrusted). It never calls click(), submit(),
  *      requestSubmit(), focus() or any navigation API, and never touches any other element;
  *   5. waits for the page to settle and reports a fresh read-only capture (`after`) plus the
- *      observed value. The panel, not this script, compares totals.
+ *      observed value. The panel, not this script, compares totals. A change made only through
+ *      the CSSOM (insertRule/deleteRule/replaceSync, sheet.disabled, adoptedStyleSheets on the
+ *      document or any shadow root) is detected by a rule digest (styleSheetsDigest) and counts as
+ *      "page changed more"; an unreadable (cross-origin) sheet fails closed the same way. The
+ *      post-untick state an Undo must match includes that digest.
  *
  * DOM-clobbering-safe (ADR-006): every DOM read/write goes through prototype accessors captured
  * at load (dom.ts and the locals below), never through named properties on page objects.
@@ -30,7 +34,7 @@ import {
 } from '@sd/domain';
 import { snapshot, type Snapshot, type SnapshotOptions } from './collect.js';
 import { sha256Hex } from './digest.js';
-import { attr, byId, closest, docElement, docURL, inputChecked, inputDisabled, inputLabels, nodeType, parentElement, qsaDoc, qsaEl, tagName, textData, textRect, treeWalker } from './dom.js';
+import { anyShadowRoot, attr, byId, closest, docElement, docURL, inputChecked, inputDisabled, inputLabels, nodeType, parentElement, qsaDoc, qsaEl, tagName, textData, textRect, treeWalker } from './dom.js';
 import { TokenLedger, evaluateDisarm, type RememberedIdentity, type TargetFacts } from './action-guard.js';
 
 function protoGetter<R>(proto: object, name: string): (obj: object) => R {
@@ -279,6 +283,83 @@ function untickWasClean(before: Inventory, after: Inventory, label: string): boo
   return true;
 }
 
+/*
+ * F32 CSSOM coverage: digest of every style rule that can apply to the page, so a change made
+ * through the CSSOM (insertRule/deleteRule/replaceSync, a sheet's `disabled` flag or media, or
+ * swapping `adoptedStyleSheets` on the document or any open/closed shadow root) is seen even
+ * though it produces no DOM mutation record. Reads go through prototype getters captured at load.
+ * null = not completely readable (a sheet whose cssRules throws, e.g. cross-origin, or too many
+ * rules): callers treat that as "changed" (fail closed).
+ */
+const docStyleSheets = protoGetter<StyleSheetList>(Document.prototype, 'styleSheets');
+const shadowStyleSheets = protoGetter<StyleSheetList>(ShadowRoot.prototype, 'styleSheets');
+const docAdopted = protoGetter<readonly CSSStyleSheet[]>(Document.prototype, 'adoptedStyleSheets');
+const shadowAdopted = protoGetter<readonly CSSStyleSheet[]>(ShadowRoot.prototype, 'adoptedStyleSheets');
+const sheetRules = protoGetter<CSSRuleList>(CSSStyleSheet.prototype, 'cssRules');
+const sheetDisabled = protoGetter<boolean>(StyleSheet.prototype, 'disabled');
+const sheetMedia = protoGetter<MediaList>(StyleSheet.prototype, 'media');
+const mediaText = protoGetter<string>(MediaList.prototype, 'mediaText');
+const ruleCssText = protoGetter<string>(CSSRule.prototype, 'cssText');
+const importSheet = protoGetter<CSSStyleSheet | null>(CSSImportRule.prototype, 'styleSheet');
+const sheetListLength = protoGetter<number>(StyleSheetList.prototype, 'length');
+const sheetListItem = StyleSheetList.prototype.item;
+const ruleListLength = protoGetter<number>(CSSRuleList.prototype, 'length');
+const ruleListItem = CSSRuleList.prototype.item;
+const MAX_CSS_RULES = 20_000;
+
+export function styleSheetsDigest(doc: Document): string | null {
+  const root = docElement(doc);
+  if (!root) return null;
+  const parts: string[] = [];
+  let rules = 0;
+  const sheet = (where: string, s: CSSStyleSheet, depth: number): boolean => {
+    if (depth > 8) return false;
+    let list: CSSRuleList;
+    try { list = sheetRules(s); } catch { return false; } // cross-origin or not loaded: unreadable
+    parts.push(`S|${where}|${sheetDisabled(s) ? 'off' : 'on'}|${mediaText(sheetMedia(s))}`);
+    const n = ruleListLength(list);
+    for (let i = 0; i < n; i++) {
+      if (++rules > MAX_CSS_RULES) return false;
+      const r = ruleListItem.call(list, i);
+      if (!r) return false;
+      parts.push(`r|${ruleCssText(r)}`);
+      if (r instanceof CSSImportRule) { const inner = importSheet(r); if (!inner || !sheet(`${where}>import`, inner, depth + 1)) return false; }
+    }
+    return true;
+  };
+  const scope = (where: string, list: StyleSheetList, adopted: readonly CSSStyleSheet[]): boolean => {
+    const n = sheetListLength(list);
+    for (let i = 0; i < n; i++) { const s = sheetListItem.call(list, i); if (!(s instanceof CSSStyleSheet) || !sheet(`${where}#${i}`, s, 0)) return false; }
+    parts.push(`A|${where}|${adopted.length}`);
+    for (let i = 0; i < adopted.length; i++) { const s = adopted[i]; if (!s || !sheet(`${where}@${i}`, s, 0)) return false; }
+    return true;
+  };
+  let k = 0;
+  // Every shadow root (open, or closed via chrome.dom) can carry its own sheets, incl. :host/::slotted rules.
+  const walk = (start: Node): boolean => {
+    const w = treeWalker(doc, start, () => NodeFilter.FILTER_ACCEPT);
+    for (let n: Node | null = start; n; n = w.nextNode()) {
+      if (nodeType(n) !== Node.ELEMENT_NODE) continue;
+      const sr = anyShadowRoot(n as Element);
+      if (!sr) continue;
+      const id = `shadow${k++}`;
+      if (!scope(id, shadowStyleSheets(sr), shadowAdopted(sr)) || !walk(sr)) return false;
+    }
+    return true;
+  };
+  try {
+    if (!scope('doc', docStyleSheets(doc), docAdopted(doc)) || !walk(root)) return null;
+  } catch { return null; }
+  return sha256Hex(parts.join('\n'));
+}
+
+/** R6 whole readable state plus the CSSOM digest; null when either is unknown. */
+function fullState(doc: Document, snap: Snapshot | null): string | null {
+  const dom = readableState(doc, snap, false);
+  const css = styleSheetsDigest(doc);
+  return dom === null || css === null ? null : `${dom}|${css}`;
+}
+
 /** R6: the page is completely readable: complete capture, no frames/objects/embeds anywhere. */
 function pageCompleteFor(doc: Document, snap: Snapshot): boolean {
   const c = snap.coverage;
@@ -473,7 +554,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
       target, untickedContextDigest: ours?.digest ?? null, pageComplete: complete,
       // R7: Undo only after an untick this script itself judged clean, from exactly the post-untick state.
       stateMatchesUntick: req.op === 'retick' && ours !== undefined && ours.clean && ours.postState !== null && complete
-        && readableState(doc, before, false) === ours.postState,
+        && fullState(doc, before) === ours.postState,
     });
     if (refusal || !(el instanceof HTMLInputElement) || !checkedSetter) return refuse(req, refusal ?? 'not_checkbox');
 
@@ -483,6 +564,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     const boxGenBefore = fullPresentationText(doc, el);
     const harnessBefore = readableState(doc, null, true);
     const invBefore = req.op === 'untick' ? inventory(doc, el) : null;
+    const cssBefore = styleSheetsDigest(doc);
     const recording = startRecording(el);
     // eslint-disable-next-line no-restricted-properties -- F32 single audited write: native setter
     Reflect.apply(checkedSetter, el, [want]);
@@ -493,7 +575,11 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     const attributesChanged = await recording.settled();
     // Generated (::before/::after/::marker) text over the row and its ancestors must be unchanged.
     const presentationChanged = fullPresentationText(doc, el) !== boxGenBefore;
-    const outsideAttributesChanged = attributesChanged || presentationChanged || presentationText(el) !== genBefore;
+    // CSSOM changes (insertRule, adoptedStyleSheets, sheet.disabled…) leave no mutation record:
+    // compare rule digests; an unreadable sheet (e.g. cross-origin) counts as changed (fail closed).
+    const cssAfter = styleSheetsDigest(doc);
+    const cssomChanged = cssBefore === null || cssAfter === null || cssBefore !== cssAfter;
+    const outsideAttributesChanged = attributesChanged || cssomChanged || presentationChanged || presentationText(el) !== genBefore;
 
     // ---- observe (read-only) ---------------------------------------------------------------
     const after = snapshot(doc, opts);
@@ -502,7 +588,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
     const harnessAfter = readableState(doc, null, true);
     const hiddenAreasChanged = harnessBefore === null || harnessAfter === null || harnessBefore !== harnessAfter;
     // The whole readable state right after OUR change: an Undo is allowed only from exactly this state.
-    const postState = pageCompleteFor(doc, after) ? readableState(doc, after, false) : null;
+    const postState = pageCompleteFor(doc, after) ? fullState(doc, after) : null;
     remember(after);
     const observed = inputChecked(el) ? 'checked' : 'unchecked';
     let afterControlId: string | null = null;
@@ -513,7 +599,7 @@ export function createActionModule(doc: Document, opts: SnapshotOptions, now: ()
       const afterFacts = factsFor(after, afterControlId);
       const invAfter = inventory(doc, el);
       clean = afterFacts !== null && afterFacts.contextDigest === target.contextDigest
-        && !hiddenAreasChanged && !rowPresentationChanged && !attributesChanged && invAfter !== null
+        && !hiddenAreasChanged && !rowPresentationChanged && !attributesChanged && !cssomChanged && invAfter !== null
         && untickWasClean(invBefore, invAfter, after.snippets.find((s) => s.evidenceId === after.controls.find((c) => c.controlId === afterControlId)?.labelEvidenceId)?.text ?? '');
     }
     if (observed === TARGET_FOR[req.op]) {

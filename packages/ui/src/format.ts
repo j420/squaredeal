@@ -84,8 +84,3 @@ export function fmtOffset(d: Duration): string {
   return d.n === 0 ? 'at purchase' : `${d.n} ${word}${d.n === 1 ? '' : 's'} after purchase`;
 }
 
-/** Short fingerprint for display: "sha256:abcdef12…". Never presented as authentication. */
-export function shortDigest(d: string): string {
-  const m = /^sha256:([0-9a-f]{64})$/.exec(d);
-  return m?.[1] ? `sha256:${m[1].slice(0, 12)}…` : 'invalid fingerprint';
-}

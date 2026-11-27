@@ -164,13 +164,13 @@ describe('F27 security-report release gate', () => {
     expect([...manifest.files].sort()).toEqual(securitySpecFiles());
     expect(manifest.tests.length).toBe(listSecurityTests()?.length);
     expect(new Set(manifest.tests.map((t) => `${t.file}|${t.title}`)).size).toBe(manifest.tests.length);
-  }, 30_000);
+  }, 30_000); // spawns `playwright --list`: slow under a loaded machine (environmental)
 
   it('the real listing is the full security project', () => {
     const keys = listSecurityTests();
     expect(keys?.length).toBeGreaterThanOrEqual(20);
     expect(keys?.every((k) => k.startsWith('security|'))).toBe(true);
-  }, 30_000);
+  }, 30_000); // spawns `playwright --list`: slow under a loaded machine (environmental)
 
   it('malformed stamp or report → FAIL, never an exception', () => {
     const r = report();

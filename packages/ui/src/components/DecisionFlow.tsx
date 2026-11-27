@@ -29,6 +29,11 @@ export type CaptureStatus =
   | { kind: 'capturing' }
   | { kind: 'captured'; title: string; capturedAt: Instant }
   | { kind: 'changed'; title: string; capturedAt: Instant }
+  /**
+   * F19 (WP8b): the result is kept (F08 Evidence Hunter) but the page it was read from was left
+   * after the check finished, so nothing watches it any more. Shown with a qualifier, never as current.
+   */
+  | { kind: 'unwatched'; title: string; capturedAt: Instant }
   | { kind: 'failed'; reason: string };
 
 export type DecisionFlowProps = {
@@ -79,6 +84,12 @@ export const UNAVAILABLE_COPY: Readonly<Record<'horizon_ended' | 'input_rejected
   input_rejected: 'Couldn’t check this page with these requirements. Nothing here is a result.',
 };
 
+/** F19 (WP8b): fixed copy for a kept result whose page was left (never page text beyond the title). */
+export const UNWATCHED_COPY = {
+  capture: (title: string): string => `You left the page this was read from (${title}), so it is no longer being watched. Changes made there since are not seen. Check it again before relying on the result.`,
+  result: 'Not being watched: this result is for the page as it was when it was read. It may have changed since.',
+} as const;
+
 function Step({ n, title, children, headingRef }: { n: number; title: string; children: ReactNode; headingRef?: RefObject<HTMLHeadingElement | null> }): ReactNode {
   const id = useId();
   return (
@@ -98,6 +109,7 @@ function CaptureLine({ c }: { c: CaptureStatus }): ReactNode {
     case 'capturing': return <p className="sd-muted" role="status">Reading the visible page text on this device…</p>;
     case 'captured': return <p className="sd-muted">Read: {c.title}</p>;
     case 'changed': return <div role="status"><Notice tone="stale">The page changed since it was read ({c.title}). Check it again before relying on the result.</Notice></div>;
+    case 'unwatched': return <div role="status"><Notice tone="stale">{UNWATCHED_COPY.capture(c.title)}</Notice></div>;
     case 'failed': return <div role="status"><Notice tone="warning">Couldn&rsquo;t read the page: {c.reason}</Notice></div>;
   }
 }
@@ -158,9 +170,10 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
               <section className="sd-card sd-crash sd-crash--unavailable" aria-label="Crash test result" data-testid="crash-unavailable">
                 <div role="status"><Notice tone="warning"><StatePill state="UNAVAILABLE" /> {UNAVAILABLE_COPY[p.unavailable.reason]}</Notice></div>
               </section>
-            ) : decision ? (
+            ) : decision ? (<>
+              {p.capture.kind === 'unwatched' && !stale ? <div data-testid="result-unwatched"><Notice tone="stale">{UNWATCHED_COPY.result}</Notice></div> : null}
               <CrashTestCard decision={decision} offer={offer} intent={intent} exitPlan={inactive ? null : p.exitPlan} packTests={inactive ? null : p.packTests} {...shared} />
-            ) : <p className="sd-muted">Check a page and confirm what you want to see the crash test.</p>}
+            </>) : <p className="sd-muted">Check a page and confirm what you want to see the crash test.</p>}
             {decision && !inactive && p.onCancelAtChange && intent && decision.worlds[0] ? (
               <FutureLab purchaseAt={decision.worlds[0].plan.purchaseAt} horizonEnd={intent.horizonEnd} value={p.cancelAt ?? null}
                 onChange={p.onCancelAtChange} result={decision} offer={offer} intent={intent} total={p.total ?? undefined} registry={p.registry} />

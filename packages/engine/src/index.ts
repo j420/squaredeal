@@ -1,13 +1,13 @@
 /**
  * @sd/engine public API (F24). Pure, deterministic; see README.md for the contract and semantics.
  */
-import { CONSTRAINT_IDS, ENGINE_VERSION, epochSec, type CoverageGap, type Decision, type DecisionState, type Offer, type Plan } from '@sd/domain';
+import { CONSTRAINT_IDS, ENGINE_VERSION, epochSec, type ConstraintId, type CoverageGap, type Decision, type DecisionState, type EvidenceRef, type Offer, type Plan } from '@sd/domain';
 import { missingOf } from './aggregate.js';
 import { rankClarifications } from './clarify.js';
 import { corePlan, coreVerify, guarded, makeEnv, newBudget, prepare, type Core } from './core.js';
 import { baselinePlan, generateCandidates } from './plan.js';
 import type { EngineDecision, EngineInput, ExpectationCheck, PlanSearchInput } from './types.js';
-import { cmpStr, normalizePlan, planId, sortGaps, uniqSorted } from './util.js';
+import { canonicalRefs, cmpStr, normalizePlan, planId, sortGaps, uniqSorted } from './util.js';
 import type { Budget } from './worlds.js';
 
 export * from './types.js';
@@ -127,6 +127,42 @@ export function planExits(input: PlanSearchInput): EngineDecision {
   });
 }
 
+/** F15: which trace steps and cash flows a constraint's verdict rests on (exact refs only, never invented). */
+const TIMING_STEPS = ['effective', 'processing', 'cutoff', 'inclusivity'];
+const EXPECTATION_STEPS: Readonly<Record<ConstraintId, readonly string[]>> = {
+  currency: ['due_now', 'fixed', 'recurring', 'extra_fees', 'add_on'],
+  max_total: ['due_now', 'fixed', 'recurring', 'extra_fees', 'add_on', 'exit_fee', ...TIMING_STEPS],
+  recurrence: ['recurring', ...TIMING_STEPS],
+  quantity: ['quantity'],
+  access: ['access', ...TIMING_STEPS],
+  max_exit_fee: ['exit_fee', ...TIMING_STEPS],
+};
+const flowCounts = (c: ConstraintId, id: string): boolean =>
+  c === 'max_total' || c === 'currency' || (c === 'recurrence' && id.includes('/recurring#')) || (c === 'max_exit_fee' && id.endsWith('/exit_fee'));
+/** Fields whose reading or conflict bears on a constraint (interpretation/conflict steps name their field first). */
+const OPTION_KEYS: Readonly<Record<ConstraintId, readonly string[] | 'any'>> = {
+  currency: ['dueNow', 'fixedCharges', 'recurring', 'extraFees', 'amount'], max_total: 'any', recurrence: ['recurring'], quantity: ['quantity'],
+  access: [], max_exit_fee: ['exitFee', 'minimumTermPeriods', 'recurring'],
+};
+function fieldBears(c: ConstraintId, field: string): boolean {
+  const keys = OPTION_KEYS[c];
+  if (keys === 'any') return true;
+  if (field.startsWith('cancellation.')) return c !== 'quantity' && c !== 'currency';
+  return keys.some((k) => field.endsWith(`.${k}`));
+}
+function expectationRefs(c: ConstraintId, ws: readonly EngineDecision['worlds'][number][]): EvidenceRef[] {
+  const steps = new Set(EXPECTATION_STEPS[c]);
+  const out: EvidenceRef[] = [];
+  for (const w of ws) {
+    for (const t of w.trace) {
+      const named = t.step === 'interpretation' || t.step === 'conflict';
+      if (named ? t.field !== undefined && fieldBears(c, t.field) : steps.has(t.step)) out.push(...(t.refs ?? []));
+    }
+    for (const f of w.cashflows) if (flowCounts(c, f.id)) out.push(...f.refs);
+  }
+  return canonicalRefs(out);
+}
+
 /**
  * F15: confirmed expectations vs modelled consequences. Neutral wording; never attributes intent.
  * Only the relevant worlds count (verify: all; plan query: the recommended plan, else the
@@ -149,23 +185,26 @@ export function reconcileExpectations(d: EngineDecision): ExpectationCheck[] {
   const ids = new Set(worlds.map((w) => w.worldId));
   const witnesses = d.witnesses.filter((w) => ids.has(w.worldId));
   const planOf = new Map(worlds.map((w) => [w.worldId, w.planId]));
+  const worldOf = new Map(worlds.map((w) => [w.worldId, w]));
   const assured = d.coverage.complete && (d.state === 'SUPPORTED_IN_MODEL' || d.state === 'VIOLATION_FOUND' || d.state === 'NO_SUPPORTED_PLAN');
   return CONSTRAINT_IDS.map((c): ExpectationCheck => {
     const ws = witnesses.filter((w) => w.constraintId === c);
     const definite = ws.filter((w) => w.definite);
+    const witnessRefs = (xs: typeof ws) => expectationRefs(c, xs.flatMap((x) => { const w = worldOf.get(x.worldId); return w ? [w] : []; }));
+    const notMetRefs = () => expectationRefs(c, worlds.filter((w) => w.constraints[c].verdict !== 'SAT'));
     if (perPlan === null ? definite.length > 0 : perPlan.length > 0 && perPlan.every((p) => definite.some((w) => planOf.get(w.worldId) === p))) {
       return { constraintId: c, status: 'mismatch', detail: perPlan === null
         ? `Evidenced terms conflict with the confirmed expectation (${c}).`
-        : `Evidenced terms conflict with the confirmed expectation (${c}) in every evaluated plan.` };
+        : `Evidenced terms conflict with the confirmed expectation (${c}) in every evaluated plan.`, refs: witnessRefs(definite) };
     }
-    if (worlds.length === 0) return { constraintId: c, status: 'uncertain', detail: 'No current modelled result.' };
+    if (worlds.length === 0) return { constraintId: c, status: 'uncertain', detail: 'No current modelled result.', refs: [] };
     if (perPlan !== null && definite.length > 0) {
       const n = new Set(definite.map((w) => planOf.get(w.worldId))).size;
-      return { constraintId: c, status: 'uncertain', detail: `No plan is recommended; evidenced terms conflict with the confirmed expectation (${c}) in ${n} of ${perPlan.length} evaluated plans.` };
+      return { constraintId: c, status: 'uncertain', detail: `No plan is recommended; evidenced terms conflict with the confirmed expectation (${c}) in ${n} of ${perPlan.length} evaluated plans.`, refs: witnessRefs(definite) };
     }
-    if (!assured) return { constraintId: c, status: 'uncertain', detail: `Whether the confirmed expectation (${c}) holds depends on terms outside the model or unresolved coverage.` };
-    if (ws.length > 0 || worlds.some((w) => w.constraints[c].verdict !== 'SAT')) return { constraintId: c, status: 'uncertain', detail: `Whether the confirmed expectation (${c}) holds depends on unresolved terms.` };
-    return { constraintId: c, status: 'consistent', detail: `Consistent with the confirmed expectation (${c}) in all modelled worlds.` };
+    if (!assured) return { constraintId: c, status: 'uncertain', detail: `Whether the confirmed expectation (${c}) holds depends on terms outside the model or unresolved coverage.`, refs: notMetRefs() };
+    if (ws.length > 0 || worlds.some((w) => w.constraints[c].verdict !== 'SAT')) return { constraintId: c, status: 'uncertain', detail: `Whether the confirmed expectation (${c}) holds depends on unresolved terms.`, refs: notMetRefs() };
+    return { constraintId: c, status: 'consistent', detail: `Consistent with the confirmed expectation (${c}) in all modelled worlds.`, refs: expectationRefs(c, worlds) };
   });
 }
 

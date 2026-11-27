@@ -10,8 +10,9 @@
  * What is proved:
  *  - the collapsed card's measured components (size, contrast, distance, first screen) on each page;
  *  - the capture makes ZERO DOM mutations on the page, and the content script registers no event
- *    listener beyond capture's own known staleness pair (capture-phase 'change' on document,
- *    'pagehide' on window) in its ISOLATED world, and none in the MAIN world;
+ *    listener beyond capture's own known staleness listeners (capture-phase 'change' on document,
+ *    'pagehide' and 'popstate' on window, 'navigatesuccess' on navigation; F19 ADR-0012) in its
+ *    ISOLATED world, and none in the MAIN world;
  *  - zero egress beyond a no-extension baseline of the same page (differential rule); the fixture
  *    origin sees only the page load and its stylesheet; zero console errors;
  *  - axe: no serious/critical violations on the panel with the card open.
@@ -92,6 +93,7 @@ async function openPanel(): Promise<{ panel: Page; errors: string[] }> {
 /** Opens the fixture, installs the MAIN-world mutation watcher and both listener audits, checks it in the panel, opens the card. */
 async function measure(file: string, title: string): Promise<{ page: Page; panel: Page; errors: string[]; tabId: number }> {
   const { page, tabId } = await openFixture(e, file);
+  await page.evaluate(async () => { await document.fonts.ready; }); // web fonts settled before the capture (F41 weight probes)
   await page.addInitScript(installAudit); // (future navigations; the current document is audited below)
   await page.evaluate(installAudit);
   await isolated(e, tabId, installAudit);
@@ -123,6 +125,9 @@ async function expectReadOnly(page: Page, tabId: number): Promise<void> {
   expect(iso).toEqual([
     { type: 'pagehide', target: 'window', capture: false, via: 'addEventListener' },
     { type: 'change', target: 'document', capture: true, via: 'addEventListener' },
+    // F19 (WP8b, ADR-0012): read-only same-document address-change listeners, added with the observer.
+    { type: 'popstate', target: 'window', capture: false, via: 'addEventListener' },
+    { type: 'navigatesuccess', target: '[object Navigation]', capture: false, via: 'addEventListener' },
   ]);
   expect(main).toEqual([]);
 }
@@ -423,6 +428,42 @@ test('F41 round 6: a color-scheme meta mentioning dark gives no contrast figure 
     await card.locator('summary').click();
     console.log(`[observation] xr5 ${r.f}${r.dark ? ' (prefers dark)' : ''}: ${(await card.getByTestId('prominence-contrast').innerText()).trim().slice(0, 300)}`);
     await expect(card.getByTestId('prominence-contrast')).toContainText(r.want);
+    expect(errors).toEqual([]);
+    await panel.close(); await page.close();
+  }
+});
+
+/**
+ * F41 declared font weight and family (their own rows, never folded into the size figure) and the
+ * tightened size chain, in real Chromium with real fonts: a bold headline vs a light renewal price
+ * (same CSS size); a variable @font-face, a web font with no face of the declared weight (the browser
+ * synthesises it) and font-variation-settings make the weight 'not measured'; a real 700 face
+ * measures (control); font-size-adjust and small caps make the size 'not measured'. The picture
+ * check states its availability explicitly (no LanguageModel image support in this Chromium) and is
+ * never run; the measured rows do not depend on it.
+ */
+const F41W: { f: string; weight: string; size?: string; family?: string }[] = [
+  { f: 'weight', weight: 'Font weight the page’s styles set: renewal terms 300 (light), headline price 700 (bold).', size: 'the renewal terms are about the same size as the headline price', family: 'Font family the page’s styles name: the same list for both' },
+  { f: 'variable', weight: 'Font weight the page’s styles set: not measured for the headline price and the renewal terms', size: 'the renewal terms are about the same size as the headline price' },
+  { f: 'synth', weight: 'Font weight the page’s styles set: not measured for the renewal terms (', family: 'renewal terms Solo, headline price' },
+  { f: 'synth-control', weight: 'Font weight the page’s styles set: renewal terms 700 (bold), headline price 700 (bold).' },
+  { f: 'fvs', weight: 'Font weight the page’s styles set: not measured for the renewal terms (', size: 'the renewal terms are about the same size as the headline price' },
+  { f: 'fsa', weight: 'renewal terms 300 (light), headline price 700 (bold).', size: 'Text size the page’s styles set: not measured for the renewal terms (' },
+  { f: 'smallcaps', weight: 'renewal terms 300 (light), headline price 700 (bold).', size: 'Text size the page’s styles set: not measured for the renewal terms (' },
+];
+test('F41 font weight/family rows and size-chain probes: bold vs light measured; variable, synthesised and variation-set weights and adjusted/small-caps sizes fail closed; controls measure', async () => {
+  test.setTimeout(300_000);
+  for (const p of F41W) {
+    const title = `Checkout · Lumenfold f41w ${p.f} (fictional)`;
+    const { page, panel, errors, tabId } = await measure(`prominence-f41w-${p.f}.html`, title);
+    const card = panel.getByTestId('prominence');
+    console.log(`[observation] f41w ${p.f}: ${(await card.innerText()).replace(/\s+/g, ' ').replace(/^How prominent.*?headline price\? /, '').replace(/This is a measurement.*$/, '').slice(0, 900)}`);
+    await expect(card.getByTestId('prominence-weight')).toContainText(p.weight);
+    await expect(card.getByTestId('prominence-weight')).toContainText('It is not part of the size figure above; what is drawn may differ (not checked).');
+    if (p.size) await expect(card.getByTestId('prominence-size')).toContainText(p.size);
+    if (p.family) await expect(card.getByTestId('prominence-family')).toContainText(p.family);
+    await expect(card.getByTestId('prominence-picture')).toHaveText(/^Picture check (unavailable on this device|: not part of this version)\. Only the measurements above are shown\.$/);
+    if (p.f === 'weight') await expectReadOnly(page, tabId);
     expect(errors).toEqual([]);
     await panel.close(); await page.close();
   }

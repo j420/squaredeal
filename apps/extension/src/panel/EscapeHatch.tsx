@@ -2,7 +2,7 @@
  * F36 Escape Hatch (rules-only slice). On a cancellation screen the USER opened, a user-clicked
  * read of the visible text is classified by the pure @sd/extract classifyCancelStep and shown as
  * "what this screen appears to be", with the exact page wording it relied on and neutral guidance
- * on what to look for. N7 (on-device classification) is not used here.
+ * on what to look for. N7 (on-device classification) only assists as a labelled suggestion; see below.
  *
  * Never: a link, a URL, a step count, a button that acts on the page, or an automatic record.
  * Unknown → "I can't tell — which screen is this?"; the answer is kept as the user's own report.
@@ -14,11 +14,32 @@
  * Binding (review of 64c94f7): the result is bound to the capture's revision and site. A revision
  * notice for the read tab clears it; the add-to-record offer is refused when the read page's site
  * differs from the saved record's site, re-checked at click time.
+ *
+ * Observed steps vs the full path: the screens the user has read in this panel session are listed
+ * in read order ("Screens you have read so far"), in memory only (gone when the panel closes;
+ * nothing is stored or sent), with no numbering and a fixed sentence that Square Deal only knows
+ * the screens read — it never knows or implies how many remain. A read on a different site starts
+ * a new list.
+ *
+ * Unknown screen: when a record was saved for the SAME site, the checkout page's own cancellation
+ * wording saved with that record is shown verbatim ("What the checkout page said about cancelling")
+ * — quotes only (no link, no URL made clickable, no paraphrase), and only quotes that re-validate
+ * exactly against the evidence saved with the record, from the same page revision the record was
+ * saved from, on visible text. Anything else (another site, unknown site, failed load) shows nothing.
+ *
+ * N7 assist (optional `localClassify`, the panel's GuardedLocalModel port: ONLY_ON_DEVICE, guarded,
+ * metered without content): run only when the rules found no cue at all; its answer is checked by
+ * @sd/extract validateN7 and, if every cue is an exact visible whole sentence, shown as a labelled
+ * SUGGESTION. The screen stays "I can't tell"; only the user's own answer can back a record event,
+ * and an "effective" answer from the model is never accepted.
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import type { CaptureResult, Instant } from '@sd/domain';
-import { classifyCancelStep, type CancelStepResult, type CancelStepUnknownReason, type KnownCancelStep } from '@sd/extract';
-import { deriveStatus, type RecordStore } from '@sd/records';
+import { checkRef, normalizeText, type CaptureResult, type Evidence, type Fact, type InferenceOutcome, type Instant } from '@sd/domain';
+import {
+  buildN7Payload, classifyCancelStep, n7Applicable, validateN7,
+  type CancelStepResult, type CancelStepUnknownReason, type KnownCancelStep, type N7Suggestion,
+} from '@sd/extract';
+import { deriveStatus, type LoadedReceipt, type RecordStore } from '@sd/records';
 import { TimeText } from '@sd/ui';
 import { createCaptureOrchestrator, type CaptureOrchestrator } from '../capture/orchestrator.js';
 import { capturePort, merchantKeyFor } from './adapters.js';
@@ -54,10 +75,69 @@ export const UNKNOWN_TEXT: Readonly<Record<CancelStepUnknownReason, string>> = {
 
 export const ASK_TEXT = 'I can’t tell — which screen is this?';
 export const CHANGED_TEXT = 'The page changed after it was read, so this result was cleared. Read the screen again.';
+export const SEEN_HEADING = 'Screens you have read so far';
+export const SEEN_NOTE = 'Square Deal only knows the screens you have read; it doesn’t know how many more there are.';
+export const CHECKOUT_SAID_HEADING = 'What the checkout page said about cancelling';
+export const CHECKOUT_DISAGREED = 'The saved checkout wording disagreed with itself about cancelling, so Square Deal doesn’t say which applies:';
+export const N7_HEADING = 'Suggestion from the on-device model (not checked by Square Deal’s rules)';
+export const N7_UNAVAILABLE = 'The on-device model was not used for this screen (not available on this device, or its answer could not be checked).';
 const ANSWERS: readonly (KnownCancelStep | 'none')[] = ['account_page', 'retention_offer', 'confirm_request', 'request_received', 'effective_confirmation', 'none'];
 const ANSWER_TEXT = (a: KnownCancelStep | 'none'): string => (a === 'none' ? 'None of these' : KIND_TEXT[a]);
 
 type Done = { kind: 'done'; seq: number; result: CancelStepResult; readAt: Instant; revision: string; site: string };
+/** One screen the user read in this panel session (memory only). */
+export type SeenScreen = { seq: number; site: string; revision: string; kind: KnownCancelStep | 'unknown'; answer: KnownCancelStep | 'none' | null };
+/** Append a read: a different site starts a new list; re-reading the same page revision replaces its entry. */
+export function addSeen(list: readonly SeenScreen[], s: SeenScreen): SeenScreen[] {
+  const last = list[list.length - 1];
+  if (last && last.site !== s.site) return [s];
+  if (last && last.revision === s.revision) return [...list.slice(0, -1), { ...s, answer: last.answer }];
+  return [...list, s];
+}
+export function seenText(s: SeenScreen): string {
+  if (s.kind !== 'unknown') return `Appeared to be: ${KIND_TEXT[s.kind]}`;
+  return s.answer === null ? 'A screen Square Deal didn’t recognise' : `A screen Square Deal didn’t recognise — your answer: ${ANSWER_TEXT(s.answer)}`;
+}
+
+const CANCEL_FACTS = ['effectiveOn', 'processing', 'cutoff', 'inclusivity', 'accessEnd'] as const;
+/** What the saved checkout said about cancelling: stated wording, and wording that disagreed (conflict facts). */
+export type CheckoutCancelQuotes = { stated: string[]; disagreeing: string[] };
+/**
+ * The checkout page's own cancellation wording saved with a record: refs of the cancellation facts
+ * (every key of the domain Cancellation), each re-validated exactly (checkRef) against the evidence
+ * saved with the record, visible text only, and only from the page revision the record was saved
+ * from. Stated facts (observed/derived/not_applicable) go to `stated`; a 'conflict' fact's refs go to
+ * `disagreeing` (shown labelled, never as a statement of the terms; a quote cited by both goes to
+ * `disagreeing` only). Verbatim (normalized
+ * whitespace), de-duplicated, at most 6 each. Pure.
+ */
+export function receiptCancellationQuotes(l: Pick<LoadedReceipt, 'receipt' | 'evidence'>): CheckoutCancelQuotes {
+  const registry = new Map<string, Evidence>(l.evidence.map((e) => [e.id, e]));
+  const stated: string[] = [];
+  const disagreeing: string[] = [];
+  // The record keeps four cancellation facts; access end lives only in the saved offer snapshot,
+  // used only when that snapshot is of the very page revision the record was saved from.
+  const snap = l.receipt.offer && l.receipt.offer.revision === l.receipt.decision.offerRevision ? l.receipt.offer.cancellation : null;
+  const facts: Fact<unknown>[] = [];
+  for (const k of CANCEL_FACTS) {
+    const f = k === 'accessEnd' ? snap?.accessEnd : l.receipt.cancellation[k];
+    if (f !== undefined) facts.push(f as Fact<unknown>);
+  }
+  for (const f of facts) {
+    const out = f.kind === 'conflict' ? disagreeing : f.kind === 'observed' || f.kind === 'derived' || f.kind === 'not_applicable' ? stated : null;
+    if (!out || !('refs' in f)) continue;
+    for (const r of f.refs) {
+      const ev = registry.get(r.evidenceId);
+      if (!ev || ev.visibility !== 'visible' || ev.revision !== l.receipt.decision.offerRevision) continue;
+      if (!checkRef(r, registry).ok) continue;
+      const q = normalizeText(r.quote);
+      if (!out.includes(q)) out.push(q);
+    }
+  }
+  // Conflict wins: a quote that any conflicting fact cites is shown only under the 'disagreed' line,
+  // never as plain checkout wording (both sides of the disagreement stay together). Cap after filtering.
+  return { stated: stated.filter((q) => !disagreeing.includes(q)).slice(0, 6), disagreeing: disagreeing.slice(0, 6) };
+}
 type ReadState = { kind: 'idle' } | { kind: 'busy' } | { kind: 'failed'; message: string } | { kind: 'changed' } | Done;
 
 /** The panel's capture path for this card: a user-clicked read plus revision notices for the read tab. */
@@ -72,6 +152,8 @@ export type EscapeHatchProps = {
   /** The receipt saved in this session, if any. Mount with `key={receiptId}`. */
   receiptId: string | null;
   clock: () => Instant;
+  /** N7: the panel's guarded on-device port for the cancel-step prompt (null/absent → rules only). */
+  localClassify?: ((payload: unknown) => Promise<InferenceOutcome<unknown>>) | null;
 };
 
 /** Which user-report event (if any) this screen may offer — the only place that decides it. */
@@ -95,9 +177,10 @@ export function sitesMatch(readSite: string, receiptSite: string): boolean {
 }
 
 /** The saved record's site, as recorded at save time (offer scope merchant key = host). */
-type ReceiptSite = { kind: 'loading' } | { kind: 'ok'; site: string } | { kind: 'failed' };
+type ReceiptSite = { kind: 'loading' } | { kind: 'ok'; site: string; cancelQuotes: CheckoutCancelQuotes } | { kind: 'failed' };
+type N7State = { seq: number; s: { kind: 'running' } | N7Suggestion };
 
-export function EscapeHatch({ reader, records, receiptId, clock }: EscapeHatchProps): ReactNode {
+export function EscapeHatch({ reader, records, receiptId, clock, localClassify = null }: EscapeHatchProps): ReactNode {
   const id = useId();
   const [st, setSt] = useState<ReadState>({ kind: 'idle' });
   const [choice, setChoice] = useState<KnownCancelStep | 'none' | null>(null);
@@ -105,6 +188,8 @@ export function EscapeHatch({ reader, records, receiptId, clock }: EscapeHatchPr
   const [adding, setAdding] = useState(false);
   const [added, setAdded] = useState<string | null>(null);
   const [receiptSite, setReceiptSite] = useState<ReceiptSite>({ kind: 'loading' });
+  const [seen, setSeen] = useState<SeenScreen[]>([]);
+  const [n7, setN7] = useState<N7State | null>(null);
   const seq = useRef(0);
   const current = useRef<ReadState>(st);
   current.current = st;
@@ -118,7 +203,7 @@ export function EscapeHatch({ reader, records, receiptId, clock }: EscapeHatchPr
   useEffect(() => {
     if (receiptId === null) return undefined;
     let live = true;
-    records.loadReceipt(receiptId).then((l) => { if (live) setReceiptSite({ kind: 'ok', site: l.receipt.scope.merchantKey }); }, () => { if (live) setReceiptSite({ kind: 'failed' }); });
+    records.loadReceipt(receiptId).then((l) => { if (live) setReceiptSite({ kind: 'ok', site: l.receipt.scope.merchantKey, cancelQuotes: receiptCancellationQuotes(l) }); }, () => { if (live) setReceiptSite({ kind: 'failed' }); });
     return () => { live = false; };
   }, [records, receiptId]);
 
@@ -126,7 +211,23 @@ export function EscapeHatch({ reader, records, receiptId, clock }: EscapeHatchPr
     const mine = ++seq.current;
     setSt({ kind: 'busy' }); setChoice(null); setAnswer(null); setAdded(null);
     reader.read().then(
-      (c) => { if (seq.current === mine) setSt({ kind: 'done', seq: mine, result: classifyCancelStep(c), readAt: clock(), revision: c.revision, site: merchantKeyFor(c) }); },
+      (c) => {
+        if (seq.current !== mine) return;
+        const result = classifyCancelStep(c);
+        const site = merchantKeyFor(c);
+        setSt({ kind: 'done', seq: mine, result, readAt: clock(), revision: c.revision, site });
+        setSeen((l) => addSeen(l, { seq: mine, site, revision: c.revision, kind: result.kind, answer: null }));
+        setN7(null);
+        if (localClassify && n7Applicable(result)) {
+          const payload = buildN7Payload(c);
+          if (payload.kind !== 'ok') { setN7({ seq: mine, s: { kind: 'unavailable', reason: 'input_too_large' } }); return; }
+          setN7({ seq: mine, s: { kind: 'running' } });
+          localClassify(payload.records).then(
+            (out) => { if (seq.current === mine) setN7({ seq: mine, s: validateN7(c, result, out) }); },
+            () => { if (seq.current === mine) setN7({ seq: mine, s: { kind: 'unavailable', reason: 'sdk_error' } }); },
+          );
+        }
+      },
       (e: unknown) => { if (seq.current === mine) setSt({ kind: 'failed', message: e instanceof Error && e.name === 'PanelCaptureError' ? e.message : 'the page could not be read' }); },
     );
   };
@@ -134,6 +235,12 @@ export function EscapeHatch({ reader, records, receiptId, clock }: EscapeHatchPr
   const done = st.kind === 'done' ? st : null;
   const offer = done ? offerFor(done.result, answer) : null;
   const sameSite = done !== null && receiptSite.kind === 'ok' && sitesMatch(done.site, receiptSite.site);
+  const checkoutSaid: CheckoutCancelQuotes = done !== null && done.result.kind === 'unknown' && sameSite && receiptSite.kind === 'ok' ? receiptSite.cancelQuotes : { stated: [], disagreeing: [] };
+  const n7Now = done !== null && n7 !== null && n7.seq === done.seq ? n7.s : null;
+  const useAnswer = (a: KnownCancelStep | 'none' | null): void => {
+    setAnswer(a); setAdded(null);
+    if (done) setSeen((l) => l.map((x) => (x.seq === done.seq ? { ...x, answer: a } : x)));
+  };
 
   const add = (kind: CancelReport, from: Done): void => {
     if (receiptId === null || adding) return;
@@ -178,6 +285,28 @@ export function EscapeHatch({ reader, records, receiptId, clock }: EscapeHatchPr
             <>
               <p><strong>{ASK_TEXT}</strong></p>
               <p className="sd-muted">{UNKNOWN_TEXT[done.result.reason]}</p>
+              {n7Now?.kind === 'running' ? <p className="sd-muted">Asking the on-device model…</p> : null}
+              {n7Now?.kind === 'suggested' ? (
+                <div className="sd-n7">
+                  <p className="sd-muted">{N7_HEADING}: {KIND_TEXT[n7Now.suggestion]}. It relied on:</p>
+                  <ul className="sd-list">{n7Now.refs.map((r) => <li key={`${r.evidenceId}:${r.start}`}><q>{r.quote}</q></li>)}</ul>
+                  <p className="sd-muted">A suggestion only: choose your answer below.</p>
+                </div>
+              ) : null}
+              {n7Now?.kind === 'unavailable' || n7Now?.kind === 'refused' ? <p className="sd-muted">{N7_UNAVAILABLE}</p> : null}
+              {checkoutSaid.stated.length > 0 || checkoutSaid.disagreeing.length > 0 ? (
+                <section aria-labelledby={`${id}-cs`}>
+                  <h4 className="sd-receipt__h" id={`${id}-cs`}>{CHECKOUT_SAID_HEADING}</h4>
+                  <p className="sd-muted">From the record you saved; the merchant may have changed its terms since.</p>
+                  {checkoutSaid.stated.length > 0 ? <ul className="sd-list">{checkoutSaid.stated.map((q) => <li key={q}><q>{q}</q></li>)}</ul> : null}
+                  {checkoutSaid.disagreeing.length > 0 ? (
+                    <>
+                      <p className="sd-muted">{CHECKOUT_DISAGREED}</p>
+                      <ul className="sd-list sd-list--disagreeing">{checkoutSaid.disagreeing.map((q) => <li key={q}><q>{q}</q></li>)}</ul>
+                    </>
+                  ) : null}
+                </section>
+              ) : null}
               {done.result.cues.length > 0 ? (
                 <>
                   <p className="sd-muted">Wording found (not used):</p>
@@ -192,7 +321,7 @@ export function EscapeHatch({ reader, records, receiptId, clock }: EscapeHatchPr
                     <label htmlFor={`${id}-a-${a}`}>{ANSWER_TEXT(a)}</label>
                   </div>
                 ))}
-                <button type="button" className="sd-button sd-button--secondary" disabled={choice === null} onClick={() => { setAnswer(choice); setAdded(null); }}>Use my answer</button>
+                <button type="button" className="sd-button sd-button--secondary" disabled={choice === null} onClick={() => useAnswer(choice)}>Use my answer</button>
               </fieldset>
               {answer !== null ? (
                 <p role="status">Your answer: {ANSWER_TEXT(answer)}. This is your report; Square Deal did not check it.{answer !== 'none' ? ` ${GUIDANCE[answer]}` : ''}</p>
@@ -214,6 +343,14 @@ export function EscapeHatch({ reader, records, receiptId, clock }: EscapeHatchPr
             </>
           ) : null}
           {added ? <p role="status">{added}</p> : null}
+        </section>
+      ) : null}
+
+      {seen.length > 0 ? (
+        <section aria-labelledby={`${id}-seen`}>
+          <h3 className="sd-receipt__h" id={`${id}-seen`}>{SEEN_HEADING}</h3>
+          <ul className="sd-list sd-escape__seen">{seen.map((x) => <li key={x.seq}>{seenText(x)}</li>)}</ul>
+          <p className="sd-muted">{SEEN_NOTE} Kept in this panel only.</p>
         </section>
       ) : null}
     </div>

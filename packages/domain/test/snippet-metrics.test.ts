@@ -16,6 +16,7 @@ describe('SnippetMetricsSchema', () => {
     expect(SnippetSchema.parse({ ...BASE, metrics: FULL }).metrics).toEqual(FULL);
     expect(SnippetMetricsSchema.parse({})).toEqual({});
     expect(SnippetMetricsSchema.parse({ fontPx: 32 })).toEqual({ fontPx: 32 });
+    expect(SnippetMetricsSchema.parse({ fontWeight: 700, fontFamily: '"Fictional Sans", sans-serif' })).toEqual({ fontWeight: 700, fontFamily: '"Fictional Sans", sans-serif' });
   });
   it.each([
     ['extra key (score)', { ...FULL, score: 3 }],
@@ -36,6 +37,14 @@ describe('SnippetMetricsSchema', () => {
     ['box beyond bound', { box: { left: 0, top: MAX_METRIC_COORD_PX + 1, width: 10, height: 10 } }],
     ['box extra key', { box: { left: 0, top: 0, width: 10, height: 10, selector: '#x' } }],
     ['viewport not boolean', { inInitialViewport: 'yes' }],
+    ['weight 0 (unknown must be absent)', { fontWeight: 0 }],
+    ['weight > 1000', { fontWeight: 1001 }],
+    ['weight fractional', { fontWeight: 450.5 }],
+    ['weight keyword', { fontWeight: 'bold' }],
+    ['family empty', { fontFamily: '' }],
+    ['family too long', { fontFamily: 'F'.repeat(201) }],
+    ['family with control character', { fontFamily: 'Arial\u0000' }],
+    ['family non-ASCII', { fontFamily: 'Ünïcode' }],
   ])('rejects %s', (_n, m) => {
     expect(SnippetSchema.safeParse({ ...BASE, metrics: m }).success).toBe(false);
   });

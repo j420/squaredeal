@@ -259,3 +259,41 @@ test.describe('F35 Before you pay when the check cannot run (WP4)', () => {
     await panel.close();
   });
 });
+
+// ── F01 per-case rows (WP8) ─────────────────────────────────────────────────────────────────────
+test.describe('F01 each conflicting case shows its changed condition, consequence, own evidence and assumptions (WP8)', () => {
+  test('trial A, request at renewal − 24 h: ranked case rows, each with its own page quotes and Show on page; assumptions labelled; no "smallest" claim', async () => {
+    const { store, panel, errors } = await openChecked({ scenario: 'trial-annual-a' });
+    await setRequest(panel, T + 6 * DAY);
+    const crash = panel.locator('.sd-crash').first();
+    const box = crash.locator('details.sd-witnesses');
+    await box.locator('summary').click();
+    const list = box.getByRole('list', { name: 'Conflicting cases, most consequential first' });
+    const rows = list.locator(':scope > li.sd-witness');
+    await expect(rows).toHaveCount(2); // budget ($0.00) and renewal preference: definite (one processing time within 72 h violates)
+    // Same $119.88 charge → the engine metric ties → stable constraint order (max_total before recurrence).
+    expect(await rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-constraint')))).toEqual(['max_total', 'recurrence']);
+    for (const row of await rows.all()) {
+      await expect(row.locator('.sd-scenario__tag').first()).toHaveText('✕ Conflicts');
+      await expect(row.locator('.sd-witness__changed')).toHaveText('What changes from your plan: Your plan as entered, if the merchant takes 24 h to process the cancellation.');
+      const assumptions = await row.getByRole('list', { name: 'Assumptions in this case' }).locator('li').allTextContents();
+      expect(assumptions.length).toBeGreaterThan(0);
+      for (const a of assumptions) expect(a).toMatch(/^Assumed: /);
+      const quotes = await row.locator('.sd-quote__text').allTextContents();
+      expect(quotes).toContain('“Cancellation requests are processed within 72 hours”');
+      expect(quotes).toContain('“then $119.88/year”');
+      await expect(row.getByRole('button', { name: 'Show on page' }).first()).toBeVisible();
+    }
+    await expect(rows.first()).toContainText('Your budget: Modeled total $119.88 is over your budget of $0.00.');
+    await expect(rows.nth(1)).toContainText('Your renewal preference: A renewal charge of $119.88 falls on');
+    expect(await text(box)).not.toMatch(/\b(smallest|minimum|minimal|fewest|closest)\b/i);
+    await expect(box).toContainText('among the cases we modeled — not every possible case');
+    // A row's own Show on page selects that exact quote on the store page.
+    const priceRow = rows.nth(1).locator('.sd-quote', { hasText: '“then $119.88/year”' }).first();
+    await priceRow.getByRole('button', { name: 'Show on page' }).click();
+    await expect.poll(async () => store.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('then $119.88/year');
+    console.log(`[observation] F01 rows: ${JSON.stringify(await rows.allTextContents())}`);
+    expect(errors).toEqual([]);
+    await panel.close();
+  });
+});

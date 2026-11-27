@@ -21,7 +21,8 @@ export type CashFlow = {
   certainty: 'modeled';
 };
 
-export type TraceStep = { step: string; detail: string; refs?: EvidenceRef[] };
+/** `field` (optional, structured): the epistemic field an interpretation/conflict step is about — never parse `detail`. */
+export type TraceStep = { step: string; detail: string; refs?: EvidenceRef[]; field?: string };
 
 /** Choice made for one epistemic field in a world: an alternative id, or the environment value. */
 export type WorldChoices = Readonly<Record<string, string>>;

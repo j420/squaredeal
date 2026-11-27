@@ -17,6 +17,8 @@ export const PROMISE_COPY = {
   accessNote: 'Access may end when you cancel.',
   none: 'No “cancel anytime” wording was found on this page, so there is nothing to test.',
   footer: 'This is a model-based check of the page’s own terms against each other. It is not legal advice and not a statement by the merchant. “Cancel anytime” is never read as a free exit.',
+  /** F03: shown beside the results — a result is about the page's terms as modeled, never about the law or a merchant undertaking. */
+  scope: 'Each result describes the page’s terms as modeled for that cancellation time. It is not a ruling on your rights and not a commitment by the merchant.',
   casesLabel: 'Cancellation times tested',
   requested: 'Cancel requested ',
   effectiveBy: 'Takes effect by ',

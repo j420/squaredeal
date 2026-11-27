@@ -225,7 +225,13 @@ export type TrueTotal = {
   assumptions: string[];
 };
 
-export type ExpectationCheck = { constraintId: ConstraintId; status: 'consistent' | 'mismatch' | 'uncertain'; detail: string };
+/**
+ * F15: `refs` are the exact evidence refs behind this row (F25), collected deterministically from
+ * the worlds that decide it: a mismatch cites its definite witness worlds, a consistent row every
+ * relevant world, an uncertain row only the worlds where the expectation is not met or unknown —
+ * and none when the uncertainty comes from coverage alone. Canonical order, deduplicated.
+ */
+export type ExpectationCheck = { constraintId: ConstraintId; status: 'consistent' | 'mismatch' | 'uncertain'; detail: string; refs: EvidenceRef[] };
 
 export class EngineInputError extends Error {
   constructor(readonly issues: string[]) { super(`invalid engine input: ${issues.join('; ')}`); this.name = 'EngineInputError'; }

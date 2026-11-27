@@ -84,6 +84,19 @@ describe('PanelController.previewSelection/applySelection (F08)', () => {
     expect(c.currentRevision).toBe(after.capture.revision);
   });
 
+  it('F19 (review): a result marked not observed stays not observed after a selection from another page is applied', async () => {
+    const { c, reads } = setup();
+    await c.check();
+    expect(ready(c).unobserved).toBe(false);
+    c.markUnobserved(); // the user left the checkout to read the help page
+    expect(ready(c).unobserved).toBe(true);
+    reads.push(help('Cancellation takes effect at the time we receive your request.'));
+    await use(c);
+    const s = ready(c);
+    expect(s.hunt.last).toMatchObject({ kind: 'used' }); // the selection really was combined
+    expect(s.unobserved).toBe(true); // ...and combining it never makes the checkout "watched" again
+  });
+
   it('a contradicting sentence becomes a conflict (UNRESOLVED), citing both sides — never a silent preference', async () => {
     const snips = PAGE.map((s) => (s.id === 'eff' ? { ...s, text: 'Cancellation takes effect when processing is complete.' } : s));
     const { c, reads } = setup([page(snips)]);

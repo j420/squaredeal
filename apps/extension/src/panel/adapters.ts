@@ -2,7 +2,7 @@
  * Real adapters from the panel controller's ports to the packages (lane A wiring). No UI here.
  *
  *  - extract: @sd/extract (rules → validate → merge → compile; N1 payload builder).
- *  - local:   GuardedLocalModel.generate(N1_EXTRACT_PROMPT, payload) — the guard refuses before any
+ *  - local:   GuardedLocalModel.generate(N1_EXTRACT_PROMPT / N7_CLASSIFY_PROMPT, payload) — the guard refuses before any
  *             model object exists when on-device AI is unavailable; never a cloud path.
  *  - capture: the capture orchestrator, on the tab chosen by a TabTarget resolved inside the user
  *             gesture (side panel: the active tab; full-tab fallback: the tab the user picked).
@@ -10,7 +10,7 @@
  * which can contain page URLs.
  */
 import type { CaptureResult, InferenceOutcome, Instant, OfferProposal, SelectionResult } from '@sd/domain';
-import { N1_EXTRACT_PROMPT, buildN1Payload, compileOffer, mergeRulesAndModel, rulesClaims, rulesExtract, validateProposal } from '@sd/extract';
+import { N1_EXTRACT_PROMPT, N7_CLASSIFY_PROMPT, type N7Proposal, buildN1Payload, compileOffer, mergeRulesAndModel, rulesClaims, rulesExtract, validateProposal } from '@sd/extract';
 import type { CaptureOrchestrator, CaptureErrorCode } from '../capture/orchestrator.js';
 import type { SelectionErrorCode, SelectionOrchestrator } from '../capture/selection-orchestrator.js';
 import type { CapturePort, ExtractPort, LocalModelPort, SelectionPort } from './controller.js';
@@ -26,6 +26,11 @@ export const extractPort: ExtractPort = {
 
 export function localModelPort(model: { generate(p: typeof N1_EXTRACT_PROMPT, payload: unknown): Promise<InferenceOutcome<OfferProposal>> }): LocalModelPort {
   return { generate: (payload) => model.generate(N1_EXTRACT_PROMPT, payload) };
+}
+
+/** F36 × N7: the same guarded on-device model, cancel-step prompt (ONLY_ON_DEVICE; never a cloud path). */
+export function cancelStepLocalPort(model: { generate(p: typeof N7_CLASSIFY_PROMPT, payload: unknown): Promise<InferenceOutcome<N7Proposal>> }): LocalModelPort {
+  return { generate: (payload) => model.generate(N7_CLASSIFY_PROMPT, payload) };
 }
 
 export const CAPTURE_ERROR_COPY: Readonly<Record<CaptureErrorCode | 'no_tab', string>> = {

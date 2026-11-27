@@ -8,6 +8,8 @@
  *  2. navigation or reload AFTER a finished check keeps that result (F08: the Evidence Hunter reads
  *     another page of the site in the same tab while the checkout result stays usable); the panel's
  *     page-left filter (panel/page-left-filter.ts) forwards page-left notices only while in flight.
+ *     Kept is not current (WP8b, ADR-0012): the panel then says the result is no longer being
+ *     watched, and 'Show on page' is withdrawn.
  *  3. fake adapter, not real inference: the CI fake local adapter is held for 3 s
  *     (`?sdFakeLocal=in_cloud&sdFakeDelayMs=3000`), the merchant changes the total mid-call, and the
  *     late result is rejected: the panel never shows a result for the old page.
@@ -20,6 +22,9 @@ const TITLE = 'Checkout · Brightline Annual (fictional)';
 const INTERRUPTED = 'the page changed while it was being checked. Check it again.';
 /** DecisionFlow's capture status for a STALE result (phase 'stale'). */
 const STALE = `The page changed since it was read (${TITLE}). Check it again before relying on the result.`;
+/** DecisionFlow's capture status for a kept result whose page was left (F19 WP8b). */
+const UNWATCHED = `You left the page this was read from (${TITLE}), so it is no longer being watched. Changes made there since are not seen. Check it again before relying on the result.`;
+const UNWATCHED_RESULT = 'Not being watched: this result is for the page as it was when it was read. It may have changed since.';
 
 let e: Env;
 test.beforeAll(async () => { e = await launch(); });
@@ -41,18 +46,80 @@ async function pickFixtureTab(panel: Page): Promise<void> {
   await expect(option).toHaveCount(1);
   await select.selectOption({ label: (await option.textContent()) ?? '' });
 }
+async function confirmIntent(panel: Page): Promise<void> {
+  await panel.getByLabel('Most you want to pay in total (US dollars, optional)').fill('0.00');
+  await panel.getByLabel('Check charges up to (UTC)').fill('2027-12-01T00:00');
+  await panel.getByRole('button', { name: 'Review requirements' }).click();
+  await panel.getByRole('button', { name: 'Confirm requirements' }).click();
+}
 const lane = (panel: Page) => panel.locator('.sd-lane').filter({ hasText: 'On this device' }).locator('.sd-lane__label');
 
-test('F19 × F08: navigating the checked tab after a FINISHED check keeps the result (not stale), as the Evidence Hunter requires', async () => {
+test('F19 × F08: navigating the checked tab after a FINISHED check keeps the result (not stale) but says it is no longer being watched', async () => {
   const { page } = await openFixture(e, FIXTURE);
   const { panel, errors } = await openPanel();
   await pickFixtureTab(panel);
   await panel.getByRole('button', { name: 'Check this page' }).click();
   await expect(panel.getByText(`Read: ${TITLE}`)).toBeVisible({ timeout: 15_000 });
+  await expect(panel.getByText(UNWATCHED)).toHaveCount(0); // watched while the page is still there
   await page.goto(`${SHOP}/honest-trial.html`);
+  await expect(panel.getByText(UNWATCHED)).toBeVisible({ timeout: 10_000 });
+  await expect(panel.getByText(`Read: ${TITLE}`)).toHaveCount(0); // never shown as plainly current
+  await expect(panel.getByText(STALE)).toHaveCount(0); // kept (F08), not STALE
+  await expect(panel.getByRole('button', { name: 'Show on page' })).toHaveCount(0); // nothing there answers for it
+  // A fresh, user-initiated check of the new page is observed again.
+  await panel.getByRole('button', { name: 'Check this page' }).click();
+  await expect(panel.getByText(UNWATCHED)).toHaveCount(0, { timeout: 15_000 });
+  expect(errors).toEqual([]);
+  await panel.close();
+});
+
+test('F19 (WP8b): a RELOAD after a finished check marks the kept result as no longer being watched; a re-check observes it again', async () => {
+  const { page } = await openFixture(e, FIXTURE);
+  const { panel, errors } = await openPanel();
+  await pickFixtureTab(panel);
+  await panel.getByRole('button', { name: 'Check this page' }).click();
+  await expect(panel.getByText(`Read: ${TITLE}`)).toBeVisible({ timeout: 15_000 });
+  await confirmIntent(panel);
+  const card = panel.getByRole('region', { name: 'Crash test result' });
+  await expect(card).toBeVisible();
+  await expect(panel.getByTestId('result-unwatched')).toHaveCount(0);
+  await page.reload();
+  await expect(panel.getByText(UNWATCHED)).toBeVisible({ timeout: 10_000 });
+  // The verdict is still shown (kept), but only behind the qualifier, which precedes it.
+  await expect(panel.getByTestId('result-unwatched')).toContainText(UNWATCHED_RESULT);
+  await expect(card).toBeVisible();
+  const qualifier = await panel.getByTestId('result-unwatched').elementHandle();
+  expect(await card.evaluate((c, q) => q !== null && (q.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0, qualifier)).toBe(true);
+  await expect(panel.getByText(STALE)).toHaveCount(0);
+  // After the reload the new document has no content script; a total change there is NOT seen,
+  // which is exactly why the panel must not claim it is watching.
+  await page.evaluate(() => { document.getElementById('total')!.textContent = 'Due today: $1.00'; });
   await panel.waitForTimeout(1500);
+  await expect(panel.getByText(UNWATCHED)).toBeVisible();
+  await panel.getByRole('button', { name: 'Check this page' }).click();
+  await expect(panel.getByText(`Read: ${TITLE}`)).toBeVisible({ timeout: 15_000 });
+  await expect(panel.getByText(UNWATCHED)).toHaveCount(0);
+  await expect(panel.getByText(UNWATCHED_RESULT)).toHaveCount(0);
+  expect(errors).toEqual([]);
+  await panel.close();
+});
+
+test('F19 (WP8b): an SPA address change with an identical DOM (history.pushState) after a finished check → the shown result goes STALE', async () => {
+  const { page } = await openFixture(e, FIXTURE);
+  const { panel, errors } = await openPanel();
+  await pickFixtureTab(panel);
+  await panel.getByRole('button', { name: 'Check this page' }).click();
+  await expect(panel.getByText(`Read: ${TITLE}`)).toBeVisible({ timeout: 15_000 });
+  await confirmIntent(panel);
+  // Negative: a fragment-only change (an in-page anchor) is not a new page.
+  await page.evaluate(() => { history.pushState(null, '', '#terms'); });
+  await panel.waitForTimeout(2000);
   await expect(panel.getByText(`Read: ${TITLE}`)).toBeVisible();
   await expect(panel.getByText(STALE)).toHaveCount(0);
+  await page.evaluate(() => { history.pushState(null, '', '/panel-honest-trial.html?step=confirm'); });
+  await expect(panel.getByText(STALE)).toBeVisible({ timeout: 10_000 });
+  await expect(panel.getByRole('button', { name: 'Save a record on this device' })).toBeDisabled();
+  await expect(panel.getByRole('button', { name: 'Show on page' })).toHaveCount(0);
   expect(errors).toEqual([]);
   await panel.close();
 });

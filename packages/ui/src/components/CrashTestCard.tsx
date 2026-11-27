@@ -7,8 +7,10 @@ import { useId, type ReactNode } from 'react';
 import type { Evidence, EvidenceRef, Intent, Offer } from '@sd/domain';
 import type { EngineDecision } from '@sd/engine';
 import { reconcileExpectations } from '@sd/engine';
-import { decisionView, expectationsView, type LineStatus, type Pill } from '../view-model.js';
+import { decisionView, expectationsView, witnessRowsView, type LineStatus, type Pill } from '../view-model.js';
 import { QuoteList } from './EvidenceQuote.js';
+import { MaterialWording } from './MaterialWording.js';
+import { materialLines } from '../material-refs.js';
 import { PackTests, type PackTestsInput } from './PackTests.js';
 import { Notice, TimeText } from './primitives.js';
 
@@ -45,7 +47,14 @@ const LINE_TAG: Readonly<Record<LineStatus, { icon: string; word: string }>> = {
 export function CrashTestCard(p: CrashTestCardProps): ReactNode {
   const v = decisionView({ decision: p.decision, ...(p.offer ? { offer: p.offer } : {}), ...(p.intent ? { intent: p.intent } : {}), exitPlan: p.exitPlan ?? null, registry: p.registry });
   const id = useId();
-  const expectations = p.intent ? expectationsView(reconcileExpectations(p.decision), p.intent, p.decision.state) : [];
+  const expectations = p.intent ? expectationsView(reconcileExpectations(p.decision), p.intent, p.decision.state, p.registry) : [];
+  const witnesses = witnessRowsView(p.decision, p.offer, p.intent);
+  // F25: the exact wording behind each material line (refs from the engine's own cash flows/facts).
+  const material = materialLines(p.decision, p.offer, p.intent);
+  const wording = (definite: boolean, sentence: string): ReactNode => (
+    <MaterialWording sentence={sentence} quotes={material.find((m) => m.definite === definite && m.sentence === sentence)?.quotes ?? []}
+      registry={p.registry} currentRevision={p.currentRevision} onShowOnPage={p.onShowOnPage} />
+  );
   return (
     <section className={`sd-card sd-crash sd-crash--${v.pill.tone}`} aria-labelledby={`${id}-t`}>
       <header className="sd-card__head">
@@ -85,23 +94,59 @@ export function CrashTestCard(p: CrashTestCardProps): ReactNode {
       {v.conflicts.length > 0 ? (
         <>
           <h4 className="sd-subhead">What conflicts</h4>
-          <ul className="sd-list">{v.conflicts.map((c) => <li key={c}>{c}</li>)}</ul>
+          <ul className="sd-list">{v.conflicts.map((c) => <li key={c}>{c}{wording(true, c)}</li>)}</ul>
         </>
       ) : null}
       {v.possibleConflicts.length > 0 ? (
         <>
           <h4 className="sd-subhead">May conflict — depends on the cases above</h4>
-          <ul className="sd-list">{v.possibleConflicts.map((c) => <li key={c}>{c}</li>)}</ul>
+          <ul className="sd-list">{v.possibleConflicts.map((c) => <li key={c}>{c}{wording(false, c)}</li>)}</ul>
         </>
+      ) : null}
+      {witnesses.rows.length > 0 ? (
+        <details className="sd-details sd-witnesses">
+          <summary>Each conflicting case, with its evidence</summary>
+          {witnesses.note ? <p className="sd-muted">{witnesses.note}</p> : null}
+          <ol className="sd-witness-list" aria-label="Conflicting cases, most consequential first">
+            {witnesses.rows.map((r) => (
+              <li key={r.key} className={`sd-witness sd-witness--${r.definite ? 'conflict' : 'may_conflict'}`} data-constraint={r.constraintId}>
+                <p className="sd-witness__consequence">
+                  <span className="sd-scenario__tag"><span aria-hidden="true">{r.definite ? '✕ ' : '! '}</span>{r.word}</span>{' '}
+                  <strong>{r.requirement}:</strong> {r.consequence}
+                </p>
+                <p className="sd-witness__changed"><span className="sd-witness__label">What changes from your plan: </span>{r.changed}</p>
+                {r.assumptions.length > 0 ? (
+                  <ul className="sd-list sd-witness__assumptions" aria-label="Assumptions in this case">
+                    {r.assumptions.map((a) => <li key={a}>{a}</li>)}
+                  </ul>
+                ) : null}
+                {r.quotes.length > 0 ? (
+                  <div className="sd-witness__source">
+                    <p className="sd-muted">The page text behind this case:</p>
+                    <QuoteList quotes={r.quotes} registry={p.registry} currentRevision={p.currentRevision} onShowOnPage={p.onShowOnPage} />
+                  </div>
+                ) : <p className="sd-muted sd-witness__source">No page quote backs this case on its own.</p>}
+              </li>
+            ))}
+          </ol>
+        </details>
       ) : null}
       {expectations.length > 0 ? (
         <>
           <h4 className="sd-subhead">What you asked for vs what the terms say</h4>
           <ul className="sd-expectations">
             {expectations.map((e) => (
-              <li key={e.key} className={`sd-expectation sd-expectation--${e.status}`}>
-                <span className="sd-scenario__tag"><span aria-hidden="true">{e.status === 'consistent' ? '✓ ' : e.status === 'mismatch' ? '✕ ' : '? '}</span>{e.word}</span>{' '}
-                <strong>{e.requirement}:</strong> {e.text}
+              <li key={e.key} className={`sd-expectation sd-expectation--${e.status}`} data-basis={e.basis}>
+                <p className="sd-expectation__line">
+                  <span className="sd-scenario__tag"><span aria-hidden="true">{e.status === 'consistent' ? '✓ ' : e.status === 'mismatch' ? '✕ ' : '? '}</span>{e.word}</span>{' '}
+                  <strong>{e.requirement}:</strong> {e.text}
+                </p>
+                {e.quotes.length > 0 ? (
+                  <details className="sd-details sd-expectation__source">
+                    <summary>Text behind this row</summary>
+                    <QuoteList quotes={e.quotes} registry={p.registry} currentRevision={p.currentRevision} onShowOnPage={p.onShowOnPage} />
+                  </details>
+                ) : null}
               </li>
             ))}
           </ul>

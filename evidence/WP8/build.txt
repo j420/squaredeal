@@ -1,0 +1,52 @@
+== build
+
+> square-deal@0.1.0 build /home/user/squaredeal
+> node apps/extension/build.mjs all && pnpm --filter @sd/web build
+
+[build] release: BLOCKED — apps/extension/firebase.web-config.local.json not present (owner action).
+[content] /home/user/squaredeal/apps/extension/dist/test/content.js (215788 bytes; demo-store origins: http://shop.sd-fixture.test)
+[content] harness: /home/user/squaredeal/apps/extension/dist/test/test-pages/capture/capture-harness.html
+[build] test: /home/user/squaredeal/apps/extension/dist/test
+[content] /home/user/squaredeal/apps/extension/dist/control/content.js (215759 bytes; demo-store origins: none)
+[build] control: /home/user/squaredeal/apps/extension/dist/control
+[build] RESULT: release BLOCKED — not a releasable build.
+
+> @sd/web@0.1.0 build /home/user/squaredeal/apps/web
+> vite build
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:18:21). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+vite v8.3.8 building client environment for production...
+transforming...
+✓ 292 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/hybrid/index.html                            0.77 kB │ gzip:   0.41 kB
+dist/preview/index.html                           0.78 kB │ gzip:   0.41 kB
+dist/studio/index.html                            0.96 kB │ gzip:   0.44 kB
+dist/store/index.html                             0.99 kB │ gzip:   0.45 kB
+dist/THIRD_PARTY_NOTICES.inputs.json              4.48 kB │ gzip:   0.77 kB
+dist/THIRD_PARTY_NOTICES.txt                    123.42 kB │ gzip:  12.67 kB
+dist/assets/store-DVfVB6Th.css                    0.32 kB │ gzip:   0.20 kB
+dist/assets/app-root-CILpAZDd.css                 2.39 kB │ gzip:   0.90 kB
+dist/assets/studio-Kf9gqGNT.css                   2.68 kB │ gzip:   1.06 kB
+dist/assets/store-DlJbWc4W.css                    4.52 kB │ gzip:   1.57 kB
+dist/assets/app-B6suH6tx.css                     11.95 kB │ gzip:   3.16 kB
+dist/assets/hybrid-B1sm4yy3.js                    0.50 kB │ gzip:   0.33 kB
+dist/assets/preview-CHiM-Sb6.js                   0.53 kB │ gzip:   0.35 kB
+dist/assets/modulepreload-polyfill-P2Xu9kJm.js    0.67 kB │ gzip:   0.38 kB
+dist/assets/preload-helper-7y9sWmk5.js            1.61 kB │ gzip:   0.82 kB
+dist/assets/store-Dv7RzTxx.js                    11.18 kB │ gzip:   3.38 kB
+dist/assets/app-root-D5nPGHMQ.js                 24.42 kB │ gzip:   8.75 kB
+dist/assets/pack-CwEbVsp0.js                     29.09 kB │ gzip:  10.67 kB
+dist/assets/store-CsfaunSz.js                    35.94 kB │ gzip:   9.99 kB
+dist/assets/studio-CmsxA5pT.js                   51.26 kB │ gzip:  16.48 kB
+dist/assets/src-CJ2litKD.js                      65.38 kB │ gzip:  22.06 kB
+dist/assets/app-B8E0Topk.js                      88.70 kB │ gzip:  33.74 kB
+dist/assets/firebase-public-Q6swECfC.js          89.90 kB │ gzip:  28.78 kB
+dist/assets/jsx-runtime-Db-_YT-E.js             218.77 kB │ gzip:  68.25 kB
+dist/assets/src-DW7630gG.js                     385.70 kB │ gzip: 116.86 kB
+
+✓ built in 287ms
+EXIT 0
