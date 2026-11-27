@@ -1,0 +1,5 @@
+verify:release — control: no fixture pack (OK)
+verify:release — control: no cloud adapter, no fake local adapter (OK)
+verify:release — security report: OK (21 passed in 4 spec file(s), bound to source 523157691c4b…)
+verify:release — test: OK (20 files, tree sha256 7b52783ac10b3b99…)
+verify:release — release build: BLOCKED (owner Firebase web config not provided). Not a pass.

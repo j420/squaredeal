@@ -1,0 +1,30 @@
+Adversarial self-review (27 Nov 2026). Each plant was applied to the built tree or sources, verify:release run,
+then reverted; the tree was rebuilt and verify:release re-run clean (control/test OK, security report OK).
+
+A: cloud adapter prompt id planted in TEST panel chunk
+   verify:release — test: FAIL
+   - assets/panel-*.js: public cloud adapter code in a private bundle (C1_interpretPublicPolicy)
+B: hybrid mode selection planted in CONTROL panel chunk
+   verify:release — control: FAIL (cloud separation / fake adapter)
+   - assets/panel-*.js: cloud/hybrid inference mode selected (mode:L.PREFER_ON_DEVICE)
+C: cloud endpoint planted in TEST panel chunk
+   - assets/panel-*.js: cloud AI endpoint named (generativelanguage.googleapis.com)
+D: fake-adapter switch planted in CONTROL
+   - assets/panel-*.js: CI fake local adapter in control build (sdFakeLocal)
+E: security report edited after stamping ("unexpected": 0 -> 1)
+   - security report does not match its stamp (altered or replaced after the run)
+   - security report has 1 failing test(s)
+F: a security spec changed after the run
+   - security report is stale: sources, security specs, fixtures or config changed since it ran
+G: stamp missing
+   - security report missing: run `pnpm test:security` (writes .reports/security/) before verify:release
+H: SOURCE leak — packages/ai-local/src/guarded-adapter.ts switched to InferenceMode.PREFER_ON_DEVICE (never committed), test build rebuilt
+   - security report is stale: ...
+   - assets/src-*.js: cloud/hybrid inference mode selected (mode:L.PREFER_ON_DEVICE)
+   Note: the security suite itself would still pass here (the guard refuses before model creation in this
+   Chromium), so the bundle scan is the layer that catches this regression.
+
+Mutation checks of the new e2e specs (reverted afterwards):
+- lane.ts reverted to the pre-WP2 mapping → provenance-labels.spec.ts: the 3 fake-adapter cases fail ("Rules only" shown).
+- capture.ts pagehide notice removed → nav-stale.spec.ts: the in-flight navigation case fails.
+- page-left filter absent (notice always forwarded) → evidence-hunter/evidence-attacks: 40 failures (F08 cross-page flow).
