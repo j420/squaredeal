@@ -19,7 +19,7 @@
  * callers pass `{ evaluate, planExits }` from @sd/engine.
  */
 import {
-  CONSTRAINT_IDS, addDuration, epochSec, instantFromEpochSec, isDeterminate, minorOf, scopeApplies,
+  CONSTRAINT_IDS, addDuration, epochSec, instantFromEpochSec, isDeterminate, minorOf, scopeApplies, validToReached,
   type Applicability, type Cancellation, type ClauseFact, type ConstraintId, type Decision, type EvidenceRef, type Fact,
   type Instant, type Intent, type Offer, type OfferOption, type PackTrust, type Plan, type PolicyPack, type ScenarioCandidate, type TimeRef,
 } from '@sd/domain';
@@ -154,6 +154,8 @@ export function packToEngineHints(inp: PackToEngineHintsInput): EngineHints {
   const regionFact = pack.clauseFacts.find((f) => f.key === 'scope.region');
   let applicability = scopeApplies(pack.scope, inp.offer.scope);
   if (applicability !== 'does_not_apply' && regionFact && inp.offer.scope.region !== undefined && inp.offer.scope.region !== regionFact.value) applicability = 'does_not_apply';
+  // F26: a pack whose validTo has passed by the clock the tests run at applies nothing (same rule as the importer).
+  if (pack.scope.validTo !== undefined && validToReached(pack.scope.validTo, now)) applicability = 'does_not_apply';
   const canMerge = trust === 'bundled-reviewed' && applicability === 'applies';
   const merged = canMerge ? applyReviewedFacts(inp.offer, pack.clauseFacts) : { offer: inp.offer, applied: [] };
   const offer = merged.offer;

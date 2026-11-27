@@ -122,6 +122,13 @@ describe('importPack', () => {
     const stale = await fakeBuiltPack({ validTo: '2026-12-01T00:00:00Z' });
     const r = await importPack(enc(JSON.stringify(stale)), [], { now: '2027-01-01T00:00:00Z' });
     expect(!r.ok && r.reasons).toContain('scope:stale');
+    // F26: stale is the ONLY reason → identity and scope kept (no facts, no candidates); still not ok.
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.expired).toMatchObject({ packId: stale.packId, version: stale.version, digest: stale.digest, trust: 'imported-candidate', scope: { validTo: '2026-12-01T00:00:00Z' } });
+    expect(!r.ok && r.expired && ('clauseFacts' in r.expired || 'scenarioCandidates' in r.expired)).toBe(false);
+    // Exactly at validTo it is already stale (shared exclusive rule); one second before it is not.
+    expect(await importPack(enc(JSON.stringify(stale)), [], { now: '2026-12-01T00:00:00Z' })).toMatchObject({ ok: false, reasons: ['scope:stale'] });
+    expect((await importPack(enc(JSON.stringify(stale)), [], { now: '2026-11-30T23:59:59Z' })).ok).toBe(true);
     const p = await fakeBuiltPack();
     const wrongRegion = await withDigest({ ...p, scope: { ...p.scope, region: 'GB' } });
     const r2 = await importPack(enc(JSON.stringify(wrongRegion)), [], { now: NOW });

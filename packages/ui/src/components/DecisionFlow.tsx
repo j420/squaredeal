@@ -11,6 +11,7 @@ import type { LocalLaneInput, PackInput, PrivacyEvent } from '../provenance.js';
 import { BeforeYouPay } from './BeforeYouPay.js';
 import { Clarification } from './Clarification.js';
 import { ConsentReplay } from './ConsentReplay.js';
+import { replayBasis } from '../consent-replay.js';
 import { CrashTestCard } from './CrashTestCard.js';
 import { ExitPlan } from './ExitPlan.js';
 import { FutureLab } from './FutureLab.js';
@@ -124,7 +125,7 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
             {p.consentReplay && offer ? (
               <details className="sd-details">
                 <summary>Choose for yourself, with nothing preselected</summary>
-                <ConsentReplay key={`${offer.id}|${offer.revision}`} offer={offer} total={p.total} stale={stale} {...shared} />
+                <ConsentReplay key={replayBasis(offer, p.registry)} offer={offer} total={p.total} stale={stale} {...shared} />
               </details>
             ) : null}
           </Step>

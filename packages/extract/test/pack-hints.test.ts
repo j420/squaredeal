@@ -5,7 +5,7 @@ import type { PolicyPack, ScenarioCandidate } from '@sd/domain';
 import { buildPack, packToEngineHints, validateCloudClauseFacts, validateScenarioCandidates } from '../src/pack/index.js';
 import { FITNESS, NOW, Q, cancelTiming, engine, fitnessOffer, goodC1, intent, scope } from './pack-fixtures.js';
 
-async function pack(cands: unknown[], over: { merchantKey?: string } = {}): Promise<PolicyPack> {
+async function pack(cands: unknown[], over: { merchantKey?: string; validTo?: string } = {}): Promise<PolicyPack> {
   const f = validateCloudClauseFacts(goodC1(), FITNESS);
   const c = validateScenarioCandidates({ scenarioCandidates: cands }, FITNESS, f.accepted);
   expect(c.verdicts.every((v) => v.ok)).toBe(true);
@@ -100,4 +100,38 @@ describe('packToEngineHints', () => {
       return h.state === plain[k] && h.candidates.every((c) => c.witnesses.every((w) => !w.definite));
     }), { numRuns: 40, seed: 20261126 });
   }, 60000);
+
+  /**
+   * F26: a bundled-REVIEWED pack whose validTo has passed by the clock the hints run at must merge
+   * nothing, even when the page itself was read before validTo (scopeCheck compares validTo only
+   * with offer.scope.observedAt, so this guard is the one that blocks the merge). Shared exclusive
+   * rule: blocked at exactly validTo; one second before it still applies (control).
+   */
+  it('an expired reviewed pack merges no clause facts and cites no pack version (observedAt < validTo <= now)', async () => {
+    const VALID_TO = '2026-12-01T00:00:00Z';
+    const p = await pack([cancelTiming()], { validTo: VALID_TO });
+    const offer = fitnessOffer(); // read at NOW = 2026-11-26, before validTo
+    expect(Date.parse(offer.scope.observedAt) < Date.parse(VALID_TO)).toBe(true);
+    const run = (now: string) => {
+      const seen: (string[] | undefined)[] = [];
+      const rec: typeof engine = {
+        evaluate: (i) => { seen.push(i.packVersions); return engine.evaluate(i); },
+        planExits: (i) => { seen.push(i.packVersions); return engine.planExits(i); },
+      };
+      return { h: packToEngineHints({ pack: p, trust: 'bundled-reviewed', offer, intent: intent(), now, engine: rec }), seen };
+    };
+    for (const now of [VALID_TO, '2026-12-02T00:00:00Z']) {
+      const { h, seen } = run(now);
+      expect(h.applicability).toBe('does_not_apply');
+      expect(h.appliedFacts).toEqual([]);
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every((v) => Array.isArray(v) && v.length === 0)).toBe(true); // packVersions empty in every engine call
+      expect(h.candidates.every((c) => c.status === 'not_applicable')).toBe(true);
+    }
+    // Control: one second before validTo the same pack applies and its reviewed facts are merged.
+    const { h, seen } = run('2026-11-30T23:59:59Z');
+    expect(h.applicability).toBe('applies');
+    expect(h.appliedFacts.length).toBeGreaterThan(0);
+    expect(seen.every((v) => Array.isArray(v) && v.length === 1 && v[0] === 'pk_fitness-test@0.1.0')).toBe(true);
+  });
 });

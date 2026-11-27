@@ -3,7 +3,7 @@
  * local timestamps are integrity hints, NOT independent authentication.
  */
 import { z } from 'zod';
-import { InstantSchema } from './time.js';
+import { InstantSchema, epochSec, type Instant } from './time.js';
 
 export const SourceKindSchema = z.enum(['checkout', 'advertisement', 'policy', 'help', 'confirmation', 'invoice', 'cancel', 'user_report']);
 export type SourceKind = z.infer<typeof SourceKindSchema>;
@@ -96,18 +96,38 @@ export function checkRef(ref: EvidenceRef, registry: ReadonlyMap<string, Evidenc
   return { ok: true, start: first, end: first + q.length };
 }
 
+/**
+ * The ONE validity-end rule (F26/F23), shared by the pack importer, scope applicability and the
+ * panel's pack age: validity is the half-open interval [validFrom, validTo). `validTo` is EXCLUSIVE:
+ * at exactly validTo, and after it, the scope is out of date (fail closed at the boundary).
+ * Compared as UTC epoch seconds (explicit, never string order).
+ */
+export function validToReached(validTo: Instant, at: Instant): boolean {
+  return epochSec(at) >= epochSec(validTo);
+}
+/** validFrom is inclusive: not yet valid only strictly before it. */
+export function beforeValidFrom(validFrom: Instant, at: Instant): boolean {
+  return epochSec(at) < epochSec(validFrom);
+}
+
 /** Scope applicability: a policy fact applies to an offer only if every *stated* scope key agrees. */
 export type Applicability = 'applies' | 'does_not_apply' | 'unknown';
-export function scopeApplies(fact: SourceScope, target: SourceScope): Applicability {
-  if (fact.merchantKey !== target.merchantKey) return 'does_not_apply';
+/** Why a scope does not apply. 'expired': merchant, plan and region agree, but validTo has passed. */
+export type ScopeMismatch = 'merchant' | 'plan' | 'region' | 'expired' | 'not_yet_valid';
+export function scopeCheck(fact: SourceScope, target: SourceScope): { applicability: Applicability; mismatch: ScopeMismatch | null } {
+  const no = (mismatch: ScopeMismatch) => ({ applicability: 'does_not_apply' as const, mismatch });
+  if (fact.merchantKey !== target.merchantKey) return no('merchant');
   let unknown = false;
   for (const k of ['planId', 'region'] as const) {
     const a = fact[k], b = target[k];
-    if (a !== undefined && b !== undefined && a !== b) return 'does_not_apply';
+    if (a !== undefined && b !== undefined && a !== b) return no(k === 'planId' ? 'plan' : 'region');
     if (a !== undefined && b === undefined) unknown = true; // fact is plan-scoped; target plan unknown
   }
-  if (fact.validTo !== undefined && fact.validTo < target.observedAt) return 'does_not_apply'; // stale
-  if (fact.validFrom !== undefined && fact.validFrom > target.observedAt) return 'does_not_apply';
+  if (fact.validTo !== undefined && validToReached(fact.validTo, target.observedAt)) return no('expired');
+  if (fact.validFrom !== undefined && beforeValidFrom(fact.validFrom, target.observedAt)) return no('not_yet_valid');
   if (fact.language !== target.language) unknown = true;
-  return unknown ? 'unknown' : 'applies';
+  return { applicability: unknown ? 'unknown' : 'applies', mismatch: null };
+}
+export function scopeApplies(fact: SourceScope, target: SourceScope): Applicability {
+  return scopeCheck(fact, target).applicability;
 }

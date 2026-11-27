@@ -9,7 +9,7 @@
  * merchant or the consumer, never changes the offer, the price or the terms, and never writes to the
  * merchant page.
  */
-import { isDeterminate, refsOf, type EvidenceRef, type Offer } from '@sd/domain';
+import { isDeterminate, refsOf, type Evidence, type EvidenceRef, type Offer } from '@sd/domain';
 import { fieldDescriptors } from '@sd/engine';
 import { quotesForFields, type QuoteRef } from './view-model.js';
 
@@ -25,8 +25,16 @@ export type ReplayChoice = {
   quotes: QuoteRef[];
 };
 export type ReplayAddOn = ReplayChoice & {
-  /** The page's optional fact says this add-on is required; `requiredQuotes` are that fact's own words. */
+  /** The add-on's optional fact says it is required (from any source; see `requiredBy`). */
   required: boolean;
+  /**
+   * Who says it is required. 'page': at least one ref resolves (in the registry) to page/merchant
+   * evidence. 'you': every resolvable ref is the user's own clarification answer (sourceKind
+   * 'user_report'). 'unknown': the refs could not be resolved (no registry, unknown ids), so it is
+   * never presented as the page's words. null when not required.
+   */
+  requiredBy: 'page' | 'you' | 'unknown' | null;
+  /** Only page/merchant evidence refs: a user report is never quoted as the page. */
   requiredQuotes: EvidenceRef[];
 };
 
@@ -69,6 +77,10 @@ export const REPLAY_COPY = {
   noAddOns: 'The page lists no add-ons.',
   incomplete: 'The page may offer more options than were read.',
   requiredNote: 'The page says this is required:',
+  /** Required only because of the user's own clarification answer: never presented as the page's words. */
+  requiredNoteYou: 'You said this is required. The page’s own words about this were not found.',
+  /** Required, but where that came from could not be checked: not presented as the page's words. */
+  requiredNoteUnknown: 'Marked as required, but where that came from could not be checked.',
   confirm: 'Confirm my choice',
   skip: 'Skip this',
   again: 'Choose again',
@@ -113,20 +125,58 @@ function quotesWithPrefix(offer: Offer, prefix: string): QuoteRef[] {
   return quotesForFields(offer, fieldDescriptors(offer).map((d) => d.id).filter((id) => id.startsWith(prefix)));
 }
 
-export function consentReplayView(offer: Offer): ConsentReplayView {
+/**
+ * Split refs by the source of the evidence they cite. Only refs that resolve in the registry to a
+ * non-user source are page evidence; user reports and unresolvable refs never are.
+ */
+function bySource(refs: readonly EvidenceRef[], registry?: ReadonlyMap<string, Evidence>): { page: EvidenceRef[]; user: number; unresolved: number } {
+  const page: EvidenceRef[] = [];
+  let user = 0, unresolved = 0;
+  for (const r of refs) {
+    const ev = registry?.get(r.evidenceId);
+    if (!ev) unresolved++;
+    else if (ev.sourceKind === 'user_report' || ev.captureMethod === 'user_report') user++;
+    else page.push(r);
+  }
+  return { page, user, unresolved };
+}
+
+/**
+ * `registry` tells page evidence from the user's own clarification answers (sourceKind
+ * 'user_report'). Without it, no ref can be shown as the page's words.
+ */
+export function consentReplayView(offer: Offer, registry?: ReadonlyMap<string, Evidence>): ConsentReplayView {
   const on = names(offer.options.map((o) => o.label), 'option');
   const an = names(offer.addOns.map((a) => a.label), 'add-on');
   return {
     options: offer.options.map((o, i) => ({ id: o.id, label: on[i]?.label ?? o.label, name: on[i]?.name ?? '', quotes: quotesWithPrefix(offer, `option:${o.id}.`) })),
     addOns: offer.addOns.map((a, i) => {
       const required = isDeterminate(a.optional) && a.optional.value === false;
+      const src = required ? bySource(refsOf(a.optional), registry) : null;
+      const requiredBy = !src ? null : src.page.length > 0 ? 'page' : src.user > 0 && src.unresolved === 0 ? 'you' : 'unknown';
       return {
         id: a.id, label: an[i]?.label ?? a.label, name: an[i]?.name ?? '', quotes: quotesWithPrefix(offer, `addon:${a.id}.`),
-        required, requiredQuotes: required ? refsOf(a.optional) : [],
+        required, requiredBy, requiredQuotes: src?.page ?? [],
       };
     }),
     optionsComplete: offer.optionsComplete,
   };
+}
+
+/**
+ * A stable, exact key for everything the replay view and comparison read: the offer's options and
+ * add-ons (labels, facts and their evidence refs), the page's selection, what extraction could not
+ * observe, and the source kind of each cited evidence id. It is the canonical JSON itself (bounded
+ * by the offer's size limits), so two different bases can never collide. Used as the component key,
+ * so a confirmed result never outlives the offer it compared (e.g. after a clarification answer
+ * changes an add-on's optional fact without changing offer.id or offer.revision).
+ */
+export function replayBasis(offer: Offer, registry?: ReadonlyMap<string, Evidence>): string {
+  const parts = JSON.stringify([offer.options, offer.addOns]);
+  const ids = new Set<string>();
+  for (const m of parts.matchAll(/"evidenceId":"(ev_[a-z0-9_-]+)"/g)) if (m[1]) ids.add(m[1]);
+  const sources = [...ids].sort().map((id) => `${id}=${registry?.get(id)?.sourceKind ?? '?'}`);
+  return JSON.stringify([offer.id, offer.revision, offer.selectedOptionId, offer.optionsComplete, [...offer.unsupported].sort(), parts, sources]);
 }
 
 /** Toggle an add-on in a selection (pure; returns a new selection in the offer's add-on order). */
@@ -142,8 +192,8 @@ export function toggleAddOn(offer: Offer, sel: ReplaySelection, addOnId: string)
  * observed is described as "could not be read" and keeps the result from being "same". Never
  * computes a score.
  */
-export function compareReplay(offer: Offer, sel: ReplaySelection): ReplayComparison {
-  const v = consentReplayView(offer);
+export function compareReplay(offer: Offer, sel: ReplaySelection, registry?: ReadonlyMap<string, Evidence>): ReplayComparison {
+  const v = consentReplayView(offer, registry);
   const unsupported = new Set(offer.unsupported);
   const optName = (id: string): string => v.options.find((o) => o.id === id)?.name ?? 'an option not listed here';
 
@@ -189,8 +239,12 @@ export function compareReplay(offer: Offer, sel: ReplaySelection): ReplayCompari
       lines.push(ticked ? `You ticked ${name}; the page had it unticked.` : `You left ${name} unticked; the page had it ticked.`);
     } else if (ticked) matches.push(`You ticked ${name}, matching the page.`);
     if (required && !ticked) {
+      // Never "same" with a required add-on left unticked; but only page evidence is "the page says".
       differs = true;
-      lines.push(`You left ${name} unticked; the page says it is required.`);
+      const by = v.addOns[i]?.requiredBy;
+      lines.push(by === 'page' ? `You left ${name} unticked; the page says it is required.`
+        : by === 'you' ? `You left ${name} unticked; you said it is required.`
+          : `You left ${name} unticked; it is marked as required, but where that came from could not be checked.`);
     }
   }
 

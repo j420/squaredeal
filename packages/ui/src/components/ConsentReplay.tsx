@@ -8,7 +8,7 @@
 import { useId, useState, type ReactNode } from 'react';
 import type { Evidence, EvidenceRef, Offer } from '@sd/domain';
 import type { TrueTotal as TrueTotalData } from '@sd/engine';
-import { REPLAY_COPY, compareReplay, consentReplayView, toggleAddOn, EMPTY_SELECTION, type ReplayComparison, type ReplaySelection } from '../consent-replay.js';
+import { REPLAY_COPY, compareReplay, consentReplayView, replayBasis, toggleAddOn, EMPTY_SELECTION, type ReplayComparison, type ReplaySelection } from '../consent-replay.js';
 import { trueTotalView } from '../view-model.js';
 import { QuoteList } from './EvidenceQuote.js';
 import { Notice } from './primitives.js';
@@ -48,16 +48,24 @@ function UnchangedTotals({ total, offer, stale }: { total: TrueTotalData; offer:
 
 export function ConsentReplay(p: ConsentReplayProps): ReactNode {
   const id = useId();
-  const v = consentReplayView(p.offer);
+  const v = consentReplayView(p.offer, p.registry);
   const [sel, setSel] = useState<ReplaySelection>(EMPTY_SELECTION);
   const [phase, setPhase] = useState<Phase>('choosing');
   const [result, setResult] = useState<ReplayComparison | null>(null);
   const [needOption, setNeedOption] = useState(false);
+  // The comparison follows the CURRENT offer: when anything it reads changes (e.g. a clarification
+  // answer makes an add-on required), a recorded result and the selection are dropped (React's
+  // "adjust state when a prop changes" pattern; DecisionFlow also keys this component on it).
+  const basis = replayBasis(p.offer, p.registry);
+  const [seenBasis, setSeenBasis] = useState(basis);
+  if (seenBasis !== basis) {
+    setSeenBasis(basis); setSel(EMPTY_SELECTION); setResult(null); setNeedOption(false); setPhase('choosing');
+  }
   const quoteProps = { registry: p.registry, currentRevision: p.currentRevision, onShowOnPage: p.onShowOnPage };
 
   const confirm = (): void => {
     if (v.options.length > 0 && sel.optionId === null) { setNeedOption(true); return; }
-    const c = compareReplay(p.offer, sel);
+    const c = compareReplay(p.offer, sel, p.registry);
     setNeedOption(false);
     setResult(c);
     setPhase('confirmed');
@@ -111,8 +119,13 @@ export function ConsentReplay(p: ConsentReplayProps): ReactNode {
                   </div>
                   {a.required ? (
                     <div className="sd-muted" id={`${id}-a-${a.id}-req`}>
-                      <p>{REPLAY_COPY.requiredNote}</p>
-                      <ul className="sd-list">{a.requiredQuotes.map((q, i) => <li key={i}>{`“${q.quote}”`}</li>)}</ul>
+                      {a.requiredBy === 'page' ? (
+                        <>
+                          <p>{REPLAY_COPY.requiredNote}</p>
+                          {/* Page/merchant evidence only: the user's own answer is never quoted as the page. */}
+                          <ul className="sd-list">{a.requiredQuotes.map((q, i) => <li key={i}>{`“${q.quote}”`}</li>)}</ul>
+                        </>
+                      ) : <p>{a.requiredBy === 'you' ? REPLAY_COPY.requiredNoteYou : REPLAY_COPY.requiredNoteUnknown}</p>}
                     </div>
                   ) : null}
                 </div>

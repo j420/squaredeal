@@ -10,7 +10,8 @@
  *  - a MAIN-world MutationObserver on the store sees ZERO mutations outside the demo harness UI
  *    from before the check to the end, and the store's DOM is byte-identical;
  *  - zero egress beyond the same page in the same Chromium with NO extension (differential rule),
- *    no forbidden host, no page text; zero console errors;
+ *    no forbidden host, no page text; same-origin requests to the fixture server are only the
+ *    store's own page load and static assets, none carrying page text; zero console errors;
  *  - axe: no serious/critical violations on the panel with the replay open and a result shown.
  */
 import { test, expect, chromium, type Page } from '@playwright/test';
@@ -110,6 +111,7 @@ for (const { scenario, label, meal } of SCENARIOS) {
   test(`F14 panel, ${label}: nothing preselected; a different choice is described neutrally; store unchanged (0 mutations); zero egress; axe clean`, async () => {
     const sinkBefore = e.sink.hits.length;
     const udpBefore = e.sink.udp.length;
+    const reqBefore = e.fixtures.requests.length;
     const store = await openStore(scenario);
     await watchStore(store);
     const storeBefore = await storeState(store);
@@ -179,6 +181,13 @@ for (const { scenario, label, meal } of SCENARIOS) {
       .filter((h) => !BASELINE_HOSTS.has(h.host) || FORBIDDEN_HOST.test(h.host) || PAGE_TEXT.some((t) => h.text.includes(t)));
     expect(leaks.map((h) => `${h.host} ${h.first}`)).toEqual([]);
     expect(e.sink.udp.slice(udpBefore).filter((u) => PAGE_TEXT.some((t) => u.bytes.toString('latin1').includes(t)))).toEqual([]);
+    // Same-origin requests to the fixture server (the sink above never sees these): only the store's
+    // own page load and static assets, and no request line carries page text.
+    const sameOrigin = e.fixtures.requests.slice(reqBefore);
+    console.log(`[observation] ${scenario} fixture-server requests during the run: ${JSON.stringify(sameOrigin)}`);
+    expect(sameOrigin.filter((r) => !/^shop\.sd-fixture\.test\/(store\/|assets\/[A-Za-z0-9_.-]+|favicon\.ico)$/.test(r))).toEqual([]);
+    const decoded = (r: string): string => { try { return decodeURIComponent(r); } catch { return r; } };
+    expect(sameOrigin.filter((r) => PAGE_TEXT.some((t) => r.includes(t) || decoded(r).includes(t)))).toEqual([]);
     expect(errors, 'zero console errors under the strict CSP + Trusted Types').toEqual([]);
 
     // Sensitivity: the same observer does see a change the store itself makes.

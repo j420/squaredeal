@@ -5,9 +5,9 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { Offer } from '@sd/domain';
+import type { Evidence, Fact, Offer } from '@sd/domain';
 import { ConsentReplay, REPLAY_COPY, compareReplay, consentReplayView, shortLabel } from '../src/index.js';
-import { bannedIn } from './cases.js';
+import { bannedIn, registryFor } from './cases.js';
 import { compileOffer, rulesClaims } from '../../extract/src/index.js';
 import { CTX, capture, checkbox, giftWrap, mealKit, radio } from '../../extract/test/fixtures.js';
 import { addOn, caseAOffer, caseAIntro, caseAOneTime, obs, option, usd } from '../../engine/test/fixtures.js';
@@ -129,16 +129,93 @@ describe('required add-ons', () => {
   });
   it('shows a neutral note with the page’s own words, stays unchecked, and leaving it unticked is never "same"', () => {
     const o = offer();
-    render(<ConsentReplay offer={o} />);
+    render(<ConsentReplay offer={o} registry={registryFor(o)} />);
     const box = screen.getByRole('checkbox', { name: 'Service fee' }) as HTMLInputElement;
     expect(box.checked).toBe(false);
     const note = document.getElementById(box.getAttribute('aria-describedby') ?? '');
     expect(note?.textContent).toContain(REPLAY_COPY.requiredNote);
     expect(note?.textContent).toContain('“A service fee applies to every order”');
-    const r = compareReplay(o, { optionId: 'intro', addOnIds: [] });
+    const r = compareReplay(o, { optionId: 'intro', addOnIds: [] }, registryFor(o));
     expect(r.status).toBe('different');
     expect(r.lines).toContain('You left “Service fee” unticked; the page says it is required.');
     expect(bannedIn(r.lines.join(' '))).toEqual([]);
-    expect(compareReplay(o, { optionId: 'intro', addOnIds: ['svc'] }).status).toBe('same');
+    expect(compareReplay(o, { optionId: 'intro', addOnIds: ['svc'] }, registryFor(o)).status).toBe('same');
+  });
+});
+
+/**
+ * F14 truthfulness: "required" is presented as the page's words only when it rests on page
+ * evidence. A clarification answer is a user report (sourceKind 'user_report', text "You said: …",
+ * exactly as PanelController.answer() records it) and is never quoted as the page.
+ */
+describe('required add-ons: page evidence vs the user’s own answer', () => {
+  const USER_TEXT = 'You said: No';
+  const userEv = (o: Offer): Map<string, Evidence> => {
+    const reg = registryFor(o);
+    for (const [id, ev] of reg) if (id === 'ev_user_1') reg.set(id, { ...ev, sourceKind: 'user_report', captureMethod: 'user_report', sanitizedOrigin: 'user', normalizedText: USER_TEXT });
+    return reg;
+  };
+  const withOptional = (optional: Fact<boolean>): Offer => caseAOffer({
+    options: [caseAIntro(), caseAOneTime()],
+    addOns: [addOn('svc', { label: 'Service fee', amount: obs(usd(199), '$1.99 service fee'), optional, initiallySelected: true })],
+  });
+  const userRef = { evidenceId: 'ev_user_1', quote: USER_TEXT };
+  const pageRef = { evidenceId: 'ev_checkout', quote: 'A service fee applies to every order' };
+  const note = (): string => {
+    const box = screen.getByRole('checkbox', { name: 'Service fee' });
+    return document.getElementById(box.getAttribute('aria-describedby') ?? '')?.textContent ?? '';
+  };
+
+  it('page-only evidence: the page’s own words, "the page says it is required"', () => {
+    const o = withOptional({ kind: 'observed', value: false, refs: [pageRef] });
+    const reg = userEv(o);
+    expect(consentReplayView(o, reg).addOns[0]).toMatchObject({ required: true, requiredBy: 'page', requiredQuotes: [pageRef] });
+    render(<ConsentReplay offer={o} registry={reg} />);
+    expect(note()).toContain(REPLAY_COPY.requiredNote);
+    expect(note()).toContain(`“${pageRef.quote}”`);
+    expect(compareReplay(o, { optionId: 'intro', addOnIds: [] }, reg).lines).toContain('You left “Service fee” unticked; the page says it is required.');
+  });
+
+  it('user-only evidence: "You said this is required", never "The page says" and never the user’s words in quotes', () => {
+    const o = withOptional({ kind: 'observed', value: false, refs: [userRef] });
+    const reg = userEv(o);
+    expect(reg.get('ev_user_1')?.sourceKind).toBe('user_report');
+    expect(consentReplayView(o, reg).addOns[0]).toMatchObject({ required: true, requiredBy: 'you', requiredQuotes: [] });
+    render(<ConsentReplay offer={o} registry={reg} />);
+    expect(note()).toBe(REPLAY_COPY.requiredNoteYou);
+    expect(note()).not.toContain('The page says');
+    expect(note()).not.toContain(USER_TEXT);
+    const r = compareReplay(o, { optionId: 'intro', addOnIds: [] }, reg);
+    expect(r.status).toBe('different'); // never "same" with a required add-on left unticked
+    expect(r.lines).toContain('You left “Service fee” unticked; you said it is required.');
+    expect(r.lines.join(' ')).not.toContain('the page says');
+    // Confirmed in the component too.
+    fireEvent.click(screen.getByRole('radio', { name: 'intro' }));
+    fireEvent.click(screen.getByRole('button', { name: REPLAY_COPY.confirm }));
+    const t = screen.getByTestId('replay-result').textContent ?? '';
+    expect(t).toContain('you said it is required');
+    expect(t).not.toContain('the page says');
+    expect(bannedIn(`${note()} ${t}`)).toEqual([]);
+  });
+
+  it('mixed evidence: only the page ref is quoted as the page; the user report is left out', () => {
+    const o = withOptional({ kind: 'observed', value: false, refs: [pageRef, userRef] });
+    const reg = userEv(o);
+    const a = consentReplayView(o, reg).addOns[0]!;
+    expect(a).toMatchObject({ requiredBy: 'page', requiredQuotes: [pageRef] });
+    render(<ConsentReplay offer={o} registry={reg} />);
+    expect(note()).toContain(REPLAY_COPY.requiredNote);
+    expect(note()).toContain(`“${pageRef.quote}”`);
+    expect(note()).not.toContain(USER_TEXT);
+  });
+
+  it('no registry (sources cannot be checked): never "the page says", never a quote', () => {
+    const o = withOptional({ kind: 'observed', value: false, refs: [pageRef] });
+    expect(consentReplayView(o).addOns[0]).toMatchObject({ required: true, requiredBy: 'unknown', requiredQuotes: [] });
+    render(<ConsentReplay offer={o} />);
+    expect(note()).toBe(REPLAY_COPY.requiredNoteUnknown);
+    const r = compareReplay(o, { optionId: 'intro', addOnIds: [] });
+    expect(r.status).toBe('different');
+    expect(r.lines.join(' ')).not.toContain('the page says');
   });
 });

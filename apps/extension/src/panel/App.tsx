@@ -17,7 +17,7 @@ import type { CaptureResult, EvidenceRef, Instant, Intent, LocalCapability } fro
 import { scanPatterns } from '@sd/extract';
 import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type LocalLaneInput, type PackInput, type PackTestsInput, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
 import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
-import type { PanelController, PanelState, PackTests } from './controller.js';
+import type { PanelController, PanelState, PackNotUsed, PackTests } from './controller.js';
 import { observeRecords } from './observed-records.js';
 import { SubscriptionsLedger } from './SubscriptionsLedger.js';
 import { ReceiptPanel } from './ReceiptPanel.js';
@@ -193,8 +193,18 @@ function TabPicker({ target, onPick }: { target: TabTargetApi; onPick: () => voi
   );
 }
 
-/** Pack identity for the provenance strip, only when the pack's tests ran on this offer. */
-export function packInput(t: PackTests | null | undefined): PackInput {
+/**
+ * Pack identity for the provenance strip: when the pack's tests ran on this offer, or (F26) when a
+ * pack for this offer was not used because it is out of date — then labelled as such, never as used.
+ */
+export function packInput(t: PackTests | null | undefined, notUsed?: PackNotUsed | null): PackInput {
+  if (!t && notUsed) {
+    return {
+      packId: notUsed.packId, version: notUsed.version, trust: notUsed.trust, digest: notUsed.digest, provider: notUsed.provider,
+      ...(notUsed.tooling !== undefined ? { tooling: notUsed.tooling } : {}),
+      builtAt: notUsed.builtAt, validTo: notUsed.validTo, now: notUsed.now, notUsed: notUsed.reason,
+    };
+  }
   return t ? {
     packId: t.packId, version: t.version, trust: t.trust, digest: t.digest, provider: t.provider, ...(t.tooling !== undefined ? { tooling: t.tooling } : {}),
     // F26: pack age, aged by the controller clock the tests ran at.
@@ -301,7 +311,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
         registry={registry}
         currentRevision={controller.currentRevision}
         local={lane}
-        pack={packInput(result?.packTests)}
+        pack={packInput(result?.packTests, result?.packNotUsed)}
         packTests={packTestsInput(result?.packTests)}
         privacyEvents={events}
         clock={clock}

@@ -18,7 +18,7 @@ import { packAge } from '@sd/ui';
 import { PanelController } from '../src/panel/controller.js';
 import { capturePort, extractPort, merchantKeyFor } from '../src/panel/adapters.js';
 import { App, PrivacyLog, packInput, type TabTargetApi } from '../src/panel/App.js';
-import { loadBundledPack, type LoadedPack } from '../src/panel/bundled-pack.js';
+import { loadBundledPack, loadBundledPackStatus, type ExpiredPack, type LoadedPack } from '../src/panel/bundled-pack.js';
 
 const PACK_TEXT = readFileSync('apps/extension/src/panel/packs/pk_sd-fixture-shop-brightline.json', 'utf8');
 const REV1 = `sha256:${'1'.repeat(64)}`;
@@ -32,8 +32,8 @@ const FULL: S[] = [
   { id: 'fees', role: 'notice', text: 'Price includes all taxes and fees.' },
   { id: 'tz', role: 'notice', text: 'All times are UTC.' },
 ];
-const capture = (capturedAt: Instant): CaptureResult => CaptureResultSchema.parse({
-  type: 'sd.captureResult', requestId: 'req_test0001', sanitizedUrl: 'http://shop.sd-fixture.test/checkout', revision: REV1,
+const capture = (capturedAt: Instant, url = 'http://shop.sd-fixture.test/checkout'): CaptureResult => CaptureResultSchema.parse({
+  type: 'sd.captureResult', requestId: 'req_test0001', sanitizedUrl: url, revision: REV1,
   capturedAt, language: 'en', title: 'Fictional checkout', controls: [],
   snippets: FULL.map((s, i) => ({ evidenceId: `ev_${s.id}`, role: s.role, text: s.text, visibility: 'visible', order: i })),
   coverage: { crossOriginFrames: 0, truncated: false, excludedSensitiveFields: 0 },
@@ -46,11 +46,11 @@ let host: HTMLElement | null = null;
 afterEach(() => { act(() => root?.unmount()); host?.remove(); root = null; host = null; vi.restoreAllMocks(); });
 
 /** capturedAt: when the page was read; now: the controller/panel clock when the tests are computed. */
-function setup(pack: LoadedPack | null, capturedAt: Instant, now: Instant) {
-  const page = capture(capturedAt);
+function setup(pack: LoadedPack | null, capturedAt: Instant, now: Instant, expiredPack: ExpiredPack | null = null, url?: string) {
+  const page = capture(capturedAt, url);
   const orchestrator = { captureActiveTab: async () => page, onRevisionChanged: () => () => undefined };
   const target: TabTargetApi = { mode: 'side_panel', picked: null, listTabs: async () => [] };
-  const controller = new PanelController({ capture: capturePort(orchestrator, async () => 7), extract: extractPort, local: null, now: () => now, merchantKeyFor, pack });
+  const controller = new PanelController({ capture: capturePort(orchestrator, async () => 7), extract: extractPort, local: null, now: () => now, merchantKeyFor, pack, expiredPack });
   host = document.createElement('main');
   document.body.append(host);
   const r = createRoot(host);
@@ -107,21 +107,91 @@ describe('panel: pack age in the provenance strip (F26)', { timeout: 30_000 }, (
     expect(lane?.className).toContain('sd-lane--warning');
   });
 
-  it('a pack whose validTo has passed by the controller clock is labelled out of date', async () => {
-    // The page was read (and the pack validated) before validTo; the result is computed after it.
-    const READ_AT = '2027-11-19T12:00:00Z';
-    const NOW = '2027-11-21T00:00:00Z';
-    const pack = await loadBundledPack(READ_AT, PACK_TEXT);
-    expect(pack).not.toBeNull();
-    const { el, controller } = setup(pack, READ_AT, NOW);
-    await confirm(el, controller, '2028-12-01T00:00');
-    const expected = packAge('2026-11-20T00:00:00Z', '2027-11-20T00:00:00Z', NOW);
-    expect(expected).toEqual({ text: 'Built 366 days ago (2026-11-20); out of date since 2027-11-20 — its tests should not be relied on.', stale: true, ageDays: 366 });
+  /** The lane names the pack, says it is out of date since validTo and was not used; no pack test ran. */
+  function expectOutOfDateNotUsed(el: HTMLElement, c: PanelController, now: Instant): void {
+    const s = c.state;
+    if (s.phase !== 'ready') throw new Error(s.phase);
+    expect(s.packTests).toBeNull(); // fail closed: none of its tests were applied
+    expect(s.packNotUsed).toEqual({
+      packId: 'pk_sd-fixture-shop-brightline', version: '1.2.0', trust: 'bundled-unreviewed', digest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
+      provider: 'developer-authored', tooling: expect.any(String), builtAt: '2026-11-20T00:00:00Z', validTo: '2027-11-20T00:00:00Z', now, reason: 'expired',
+    });
+    const expected = packAge('2026-11-20T00:00:00Z', '2027-11-20T00:00:00Z', now, 'expired');
+    expect(expected?.text).toMatch(/^Built \d+ days ago \(2026-11-20\); out of date since 2027-11-20 and was not used: none of its tests were applied\.$/);
     const lane = packLane(el);
     expect(text(lane)).toContain('pk_sd-fixture-shop-brightline v1.2.0');
     expect(text(lane)).toContain(expected!.text);
+    expect(text(lane)).not.toContain('No public pack');
+    expect(text(lane)).not.toContain('Only the page itself was used');
     expect(text(lane)).not.toContain('valid until');
     expect(lane?.className).toContain('sd-lane--warning');
+    expect(el.querySelector('.sd-pack-tests')).toBeNull();
+  }
+
+  it('loaded before validTo, checked after it (page read after validTo): out of date and not used', async () => {
+    const LOADED_AT = '2027-11-19T12:00:00Z';
+    const NOW = '2027-11-21T00:00:00Z';
+    const pack = await loadBundledPack(LOADED_AT, PACK_TEXT);
+    expect(pack).not.toBeNull();
+    const { el, controller } = setup(pack, NOW, NOW);
+    await confirm(el, controller, '2028-12-01T00:00');
+    expectOutOfDateNotUsed(el, controller, NOW);
+    expect(text(packLane(el))).toContain('Built 366 days ago (2026-11-20); out of date since 2027-11-20 and was not used');
+  });
+
+  it('page read before validTo, results computed after it by the controller clock: not used either', async () => {
+    const READ_AT = '2027-11-19T12:00:00Z';
+    const NOW = '2027-11-21T00:00:00Z';
+    const pack = await loadBundledPack(READ_AT, PACK_TEXT);
+    const { el, controller } = setup(pack, READ_AT, NOW);
+    await confirm(el, controller, '2028-12-01T00:00');
+    expectOutOfDateNotUsed(el, controller, NOW);
+  });
+
+  it('panel opened after validTo: the importer rejects it only as stale; its identity is kept, none of its tests', async () => {
+    const NOW = '2027-11-21T00:00:00Z';
+    expect(await loadBundledPack(NOW, PACK_TEXT)).toBeNull(); // never a usable pack
+    const status = await loadBundledPackStatus(NOW, PACK_TEXT);
+    expect(status.pack).toBeNull();
+    expect(status.expired).toMatchObject({ packId: 'pk_sd-fixture-shop-brightline', version: '1.2.0', scope: { observedAt: '2026-11-20T00:00:00Z', validTo: '2027-11-20T00:00:00Z' } });
+    // Identity and scope only: no clause facts or scenario candidates travel with it.
+    expect(Object.keys(status.expired!).sort()).toEqual(['digest', 'packId', 'provider', 'scope', 'tooling', 'trust', 'version']);
+    const { el, controller } = setup(status.pack, NOW, NOW, status.expired);
+    await confirm(el, controller, '2028-12-01T00:00');
+    expectOutOfDateNotUsed(el, controller, NOW);
+  });
+
+  it('exactly at validTo (exclusive end, explicit UTC): out of date and not used — never "out of date" with tests applied', async () => {
+    const AT = '2027-11-20T00:00:00Z';
+    // One second before: valid, used, and labelled "valid until".
+    const before = '2027-11-19T23:59:59Z';
+    const p0 = await loadBundledPack(before, PACK_TEXT);
+    expect(p0).not.toBeNull();
+    const a = setup(p0, before, before);
+    await confirm(a.el, a.controller, '2028-12-01T00:00');
+    const s0 = a.controller.state;
+    expect(s0.phase === 'ready' && s0.packTests !== null && s0.packNotUsed === null).toBe(true);
+    expect(text(packLane(a.el))).toContain('valid until 2027-11-20.');
+    expect(text(packLane(a.el))).not.toContain('out of date');
+    act(() => root?.unmount()); host?.remove(); root = null; host = null;
+    // At exactly validTo: the importer, scopeApplies and packAge agree that it has expired.
+    expect(await loadBundledPack(AT, PACK_TEXT)).toBeNull();
+    expect((await loadBundledPackStatus(AT, PACK_TEXT)).expired).not.toBeNull();
+    expect(packAge('2026-11-20T00:00:00Z', '2027-11-20T00:00:00Z', AT)?.stale).toBe(true);
+    // Loaded one second before, page read and result computed exactly at validTo.
+    const b = setup(p0, AT, AT);
+    await confirm(b.el, b.controller, '2028-12-01T00:00');
+    expectOutOfDateNotUsed(b.el, b.controller, AT);
+  });
+
+  it('another merchant’s page: an expired pack that does not apply anyway is not shown (only "expired" is named)', async () => {
+    const NOW = '2027-11-21T00:00:00Z';
+    const status = await loadBundledPackStatus(NOW, PACK_TEXT);
+    const { el, controller } = setup(null, NOW, NOW, status.expired, 'https://other-shop.example.test/checkout');
+    await confirm(el, controller, '2028-12-01T00:00');
+    const s = controller.state;
+    expect(s.phase === 'ready' && s.packTests === null && s.packNotUsed === null).toBe(true);
+    expect(text(packLane(el))).toContain('No public pack');
   });
 
   it('packInput passes no age inputs when there are no pack tests, and never a validTo the pack did not state', () => {

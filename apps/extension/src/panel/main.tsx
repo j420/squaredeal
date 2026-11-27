@@ -17,7 +17,7 @@ import { createSelectionOrchestrator } from '../capture/selection-orchestrator.j
 import { createShowOnPageOrchestrator } from '../capture/show-on-page-orchestrator.js';
 import { FIREBASE_CONFIG } from './config.js';
 import { PanelController } from './controller.js';
-import { loadBundledPack } from './bundled-pack.js';
+import { loadBundledPackStatus } from './bundled-pack.js';
 import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
 import { App, PrivacyLog, type LocalAi, type ShowOnPageApi, type TabChoice, type TabTargetApi } from './App.js';
 import type { DisarmApi } from './DisarmCard.js';
@@ -65,7 +65,8 @@ async function main(): Promise<void> {
   // F08: same tab target, same content script, top frame only; reads the user's own selection.
   const selection = createSelectionOrchestrator((t, m) => chrome.tabs.sendMessage(t, m, { frameId: 0 }));
   // F01/F23: the bundled pack, re-validated now by the shared importer (null → no pack tests).
-  const pack = await loadBundledPack(nowInstant()).catch(() => null);
+  // F26: an expired pack keeps only its identity (shown as out of date); none of its tests are applied.
+  const packs = await loadBundledPackStatus(nowInstant()).catch(() => ({ pack: null, expired: null }));
   const controller = new PanelController({
     capture: capturePort(orchestrator, captureTarget),
     extract: extractPort,
@@ -73,7 +74,8 @@ async function main(): Promise<void> {
     now: () => nowInstant(),
     merchantKeyFor,
     selection: selectionPort(selection, resolveTab),
-    pack,
+    pack: packs.pack,
+    expiredPack: packs.expired,
   });
   // Encrypted persistence is not switched on until verified on the owner's Chrome (records report §7):
   // records live in memory only and the UI says so. Never plaintext on disk.
