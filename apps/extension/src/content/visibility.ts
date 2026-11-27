@@ -30,7 +30,7 @@
  * script never scrolls); an overlay with pointer-events:none is invisible to hit-testing;
  * partial occlusion away from the first line's centre is not detected.
  */
-import { childNodesOf, closest, docElement, docLevel, elementsAt, flatParent, nodeType, pseudoStyle, qsaEl, rectOf, style, tagName, viewport, contains } from './dom.js';
+import { attr, childNodesOf, closest, docElement, docLevel, elementsAt, flatParent, nodeType, pseudoStyle, qsaDoc, qsaEl, rectOf, style, tagName, viewport, contains } from './dom.js';
 
 export const MIN_OPACITY = 0.1;
 export const MIN_FONT_PX = 8;
@@ -92,6 +92,18 @@ export function contrastRatio(fg: Rgba, bg: Rgba): number {
 }
 
 const UNKNOWN = Symbol('unknown');
+
+/**
+ * F41 (pure): is the page canvas positively LIGHT? Only when the root's computed color-scheme is
+ * exactly 'normal' or 'light' and no <meta name="color-scheme"> content mentions 'dark'. A missing
+ * root style or an unreadable meta content (null) is not light. Exported for unit tests.
+ */
+export function canvasIsLight(rootColorScheme: string | null, metaContents: readonly (string | null)[]): boolean {
+  if (rootColorScheme === null) return false;
+  const v = rootColorScheme.trim();
+  if (!(v === 'normal' || v === 'light')) return false;
+  return metaContents.every((c) => c !== null && !/dark/i.test(c));
+}
 
 /** Per-capture memo of element-level facts. Create one per snapshot; the DOM may change between. */
 export class VisibilityOracle {
@@ -242,13 +254,18 @@ export class VisibilityOracle {
     return v;
   }
 
-  /** The root's computed color-scheme is anything but 'normal'/'light' (or unreadable): the canvas may not be white. F41 only. */
+  /**
+   * F41 only: true unless a LIGHT canvas is positively established (review round 6): no
+   * <meta name="color-scheme"> whose content mentions 'dark' (it can make the canvas dark while the
+   * root's computed color-scheme stays 'normal', e.g. 'light dark' under prefers-color-scheme: dark)
+   * and the root's computed color-scheme is exactly 'normal' or 'light'. Any read failure → true.
+   */
   private rootSchemeNotLight(): boolean {
     if (this.rootScheme === undefined) {
       try {
         const root = docElement(this.doc);
-        const v = root ? style(root).getPropertyValue('color-scheme').trim() : '';
-        this.rootScheme = !(v === 'normal' || v === 'light');
+        const metas = qsaDoc(this.doc, 'meta[name]').filter((m) => (attr(m, 'name') ?? '').trim().toLowerCase() === 'color-scheme');
+        this.rootScheme = !canvasIsLight(root ? style(root).getPropertyValue('color-scheme') : null, metas.map((m) => attr(m, 'content')));
       } catch { this.rootScheme = true; }
     }
     return this.rootScheme;

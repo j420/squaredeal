@@ -55,9 +55,12 @@ timing, 1280×720, real Chromium): the user capture of a fully measured 50k-node
 paragraphs is roughly +21–42% (about +200–400 ms) over fffb697; revision rechecks are unchanged.
 
 **White-canvas assumption.** When no element from the text up has an opaque background, the
-declared composite ends on an assumed white canvas. If the root's computed `color-scheme` is
-anything other than `normal` or `light` (the canvas may then be dark), F41 contrast is "not
-measured". The ADR-006 visibility verdict keeps the white-canvas assumption (see
+declared composite ends on an assumed white canvas. F41 uses that only when a light canvas is
+positively established: the root's computed `color-scheme` is exactly `normal` or `light` **and** no
+`<meta name="color-scheme">` content mentions `dark` (a meta can make the canvas dark while the root
+still computes `normal`, e.g. `light dark` under `prefers-color-scheme: dark`). Otherwise, or if
+the meta cannot be read, F41 contrast is "not measured" (coarse: `light dark` is "not measured" even
+for a user who prefers light). The ADR-006 visibility verdict keeps the white-canvas assumption (see
 `known-limitations.md`).
 
 A metric that cannot be established is **absent, never 0**. Metrics are excluded from the evidence
@@ -74,7 +77,8 @@ ADR-006 visibility verdict (review round 4: a round-3 verdict rule dropped visib
 2. **Declared-style contrast** for each text, always under the label "Contrast between the text
    colour and background colour the page's styles set; what is actually drawn may differ (not
    checked)": the WCAG 2.x ratio `(L1 + 0.05) / (L2 + 0.05)` with sRGB relative luminance (linear
-   segment below 0.04045), **truncated** (not rounded) to 2 dp so a ratio just under a reference such
+   segment below 0.04045), **truncated** (not rounded, no epsilon: float error can only err low) to
+   2 dp so a ratio just under a reference such
    as 4.5:1 is never shown as 4.5:1, of the declared colours. Never called plain "contrast" and never
    claimed to be checked against the drawn page (round 3's hit-test was removed in round 4: it
    could not see outlines, decorations, strokes or click-through overlays, and cost too much).
@@ -114,7 +118,9 @@ panel says Square Deal could not confirm it was clearly visible.
 - `apps/extension/test/capture-metrics.test.ts` (jsdom, labelled fake oracle): revision and evidence
   ids unchanged by metrics; opt-in metrics; the collector-level rules (mixed runs, scaling flag,
   line ratio, pseudo-element size, font overrides, pinned, run cap). The colour fail-closed rules in
-  `visibility.ts` are covered **only** by the real-Chromium probes below.
+  `visibility.ts` are covered **only** by the real-Chromium probes below, except the white-canvas
+  rule, which `apps/extension/test/visibility-canvas.test.ts` also covers (real oracle, faked
+  computed styles).
 - `apps/extension/test/prominence-panel.test.tsx`: panel copy, the declared-style label, opacity
   wording, unknowns, copy bans.
 - `tests/e2e/prominence.spec.ts` (real Chromium): buried fixture vs honest equal control (zero
@@ -123,5 +129,6 @@ panel says Square Deal could not confirm it was clearly visible.
   buried/equal fixtures are the only measured references for them); `prominence-probe-b-*.html`
   (round 3) each have a `-control` page; `prominence-rf4-*.html` (round 4) share `rf4-control`, with
   `colbg-control` and `sizeadjustctl` for the table and font cases; `prominence-rf5-*.html` (round
-  5, dark vs light color-scheme) are pairs. The round-4 regression pages `prominence-zfl-*.html` /
+  5, dark vs light color-scheme) are pairs; `prominence-xr5-{meta,metalightdark}.html` (round 6)
+  have `-control` pages with `content="light"`. The round-4 regression pages `prominence-zfl-*.html` /
   `prominence-rf41h-*.html` must capture exactly like their unstyled control.
