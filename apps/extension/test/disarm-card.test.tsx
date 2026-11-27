@@ -41,7 +41,10 @@ async function render(capture: CaptureResult, reply: (m: DisarmRequest) => unkno
   host = document.createElement('div'); document.body.append(host);
   root = createRoot(host);
   await act(async () => { root!.render(<DisarmCard capture={capture} currentRevision={capture.revision} api={api} />); await new Promise((r) => setTimeout(r, 0)); });
-  return { sent, mint, text: () => host!.textContent ?? '', button: (name: string) => [...host!.querySelectorAll('button')].find((b) => b.textContent === name) };
+  const setCurrentRevision = async (rev: string | null) => {
+    await act(async () => { root!.render(<DisarmCard capture={capture} currentRevision={rev} api={api} />); await new Promise((r) => setTimeout(r, 0)); });
+  };
+  return { sent, mint, setCurrentRevision, text: () => host!.textContent ?? '', button: (name: string) => [...host!.querySelectorAll('button')].find((b) => b.textContent === name) };
 }
 const click = async (b: HTMLButtonElement | undefined) => { expect(b).toBeDefined(); await act(async () => { b!.click(); await new Promise((r) => setTimeout(r, 0)); }); };
 const performed = (m: DisarmRequest, after: CaptureResult, observedState = 'unchecked') => ({
@@ -140,5 +143,50 @@ describe('DisarmCard', () => {
     expect(host.textContent).toContain('The page changed since it was checked');
     expect(sent).toHaveLength(0);
     expect(orchestrator.liveTokens()).toBe(0);
+  });
+
+  describe('Undo is revalidated against the current page and the ORIGINAL revision (captured before the preview)', () => {
+    const REV3 = `sha256:${'3'.repeat(64)}`;
+    const replies = (retickRev: string) => (m: DisarmRequest) => m.op === 'untick'
+      ? performed(m, page({ rev: REV2, total: '$0.00', state: 'unchecked' }))
+      : performed(m, page({ rev: retickRev, total: '$4.99', state: 'checked' }), 'checked');
+
+    it('the page changed after "Verified" (panel told of another revision) → Undo refused visibly, nothing minted or sent', async () => {
+      const v = await render(page({ total: '$4.99', state: 'checked' }), replies(REV1));
+      await click(v.button('Preview untick'));
+      await click(v.button('Confirm: untick it'));
+      expect(v.text()).toContain('is now unticked and the page total shows $0.00, as modeled.');
+      await v.setCurrentRevision(REV3); // a later change on the page
+      await click(v.button('Undo (tick it again)'));
+      await click(v.button('Confirm: tick it again'));
+      expect(v.text()).toContain('Not changed. The page changed since it was checked, so nothing was changed. Check the page again.');
+      expect(v.sent).toHaveLength(1); // only the untick
+      expect(v.mint).toHaveBeenCalledTimes(1);
+      expect(v.text()).not.toContain('is now ticked');
+    });
+
+    it('positive control: the panel saw exactly the verified post-untick revision → Undo is sent and verified', async () => {
+      const v = await render(page({ total: '$4.99', state: 'checked' }), replies(REV1));
+      await click(v.button('Preview untick'));
+      await click(v.button('Confirm: untick it'));
+      await v.setCurrentRevision(REV2); // the untick's own revision notice
+      await click(v.button('Undo (tick it again)'));
+      await click(v.button('Confirm: tick it again'));
+      expect(v.sent).toHaveLength(2);
+      expect(v.sent[1]).toMatchObject({ op: 'retick', revision: REV2 });
+      expect(v.text()).toContain(`“${LABEL}” is now ticked and the page total shows $4.99, as modeled.`);
+    });
+
+    it('after Undo the box and total match but the page is NOT back to the original revision → not "Verified"', async () => {
+      const v = await render(page({ total: '$4.99', state: 'checked' }), replies(REV3));
+      await click(v.button('Preview untick'));
+      await click(v.button('Confirm: untick it'));
+      await click(v.button('Undo (tick it again)'));
+      await click(v.button('Confirm: tick it again'));
+      expect(v.sent).toHaveLength(2);
+      expect(v.text()).toContain('The box is ticked again, but the page isn’t back to exactly how Square Deal first read it.');
+      expect(v.text()).not.toContain('Verified');
+      expect(v.text()).not.toContain('as modeled.');
+    });
   });
 });
