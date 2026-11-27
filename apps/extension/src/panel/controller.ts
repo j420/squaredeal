@@ -514,7 +514,9 @@ export class PanelController {
   #packTests(offer: Offer, intent: Intent, now: Instant): PackTests | null {
     const p = this.#deps.pack;
     if (!p || scopeCheck(p.pack.scope, offer.scope).applicability === 'does_not_apply') return null;
-    if (p.pack.scope.validTo !== undefined && validToReached(p.pack.scope.validTo, now)) return null; // F26: never applied once expired
+    // F26 expiry needs no check here: #compute calls this only when #packNotUsed returned null,
+    // which (scope agreeing) means validTo has not been reached by `now`; packToEngineHints also
+    // refuses an expired pack by `now` (tested in packages/extract/test/pack-hints.test.ts).
     try {
       const hints = packToEngineHints({ pack: p.pack, trust: p.trust, offer, intent, now, zone: 'UTC', engine: { evaluate, planExits } });
       if (hints.applicability === 'does_not_apply') return null;
