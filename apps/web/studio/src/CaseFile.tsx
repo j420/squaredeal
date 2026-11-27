@@ -58,7 +58,7 @@ export async function reviewCaseFile(gen: Generator, approval: Approval, json: s
 }
 
 /**
- * The C3 template lines for the records grounding filter (ADR-0008): the fixed letter frame and each
+ * The C3 template lines for the records grounding filter (ADR-0009): the fixed letter frame and each
  * code-owned template body as one line, slots as facts. Written out here independently of the C3
  * renderer, so a renderer change that adds text fails closed (the draft is rejected).
  */

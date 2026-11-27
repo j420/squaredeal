@@ -1,6 +1,6 @@
-# ADR-0008 — Draft grounding: a line allowlist over code-owned templates (F20/F37)
+# ADR-0009 — Draft grounding: a line allowlist over code-owned templates (F20/F37)
 
-**Status:** Accepted (WP5, 27 Nov 2026). This is the "filter spec" that the 26 Nov status audit asked for under the number 0007. ADR-0007 took that number for pack trust, so this ADR takes the next free number.
+**Status:** Accepted (WP5, 27 Nov 2026). This is the "filter spec" that the 26 Nov status audit asked for under the number 0007. ADR-0007 took that number for pack trust, and another lane uses 0008 (hybrid fixture route), so this ADR takes 0009.
 
 ## Context
 A Case File draft is a message the user may send to a merchant. It must never state a fact, date, amount or legal position that the saved evidence does not support. It must also never turn a disclosed renewal into an accusation.

@@ -5,7 +5,7 @@
  *  - discrepancy candidate: "doesn't match what I saved"; asks for clarification; never accuses.
  *  - unresolved: asks which plan/purchase the charge relates to.
  *  - never legal assertions, never assurance words.
- * `checkDraftGrounded` is enforced on every draft (ADR-0008). Allowlist, fail closed: every
+ * `checkDraftGrounded` is enforced on every draft (ADR-0009). Allowlist, fail closed: every
  * non-empty line must be EXACTLY one of the code-owned template lines, with each slot filled by a
  * whole grounding fact string or a usable label — or a quoted verbatim fact (`"<fact>"`). Anything
  * else (an added sentence, a paraphrase, a reordered clause, an edited amount) is rejected. The

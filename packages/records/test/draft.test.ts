@@ -100,7 +100,7 @@ describe('F37/F20 local request draft', () => {
   });
 });
 
-describe('F20 sentence/line grounding (ADR-0008)', () => {
+describe('F20 sentence/line grounding (ADR-0009)', () => {
   const consistent = () => draftFor('intro', charge(1499, '2027-02-26T15:00:00Z', 'plus_monthly')).d;
   const reasonOf = (text: string, facts: Parameters<typeof checkDraftGrounded>[1]) => {
     const g = checkDraftGrounded(text, facts);

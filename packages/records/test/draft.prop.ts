@@ -1,5 +1,5 @@
 /**
- * F20 property (ADR-0008): a draft containing any line that is neither a template line nor a quoted
+ * F20 property (ADR-0009): a draft containing any line that is neither a template line nor a quoted
  * verbatim fact is rejected by checkDraftGrounded — whether the line is inserted, appended to or
  * spliced into an existing template line. The oracle is independent of the matcher: every injected
  * line carries a marker token ("zq…") that occurs in no template text, fact or label (asserted).
