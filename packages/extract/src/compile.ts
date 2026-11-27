@@ -25,11 +25,8 @@
  *    and says each is charged on its ship date (then the first listed series date, absolute);
  *    no cadence → fixedCharges unknown.
  *  - processing "within N hours" → { maxSec: N×3600, maxClosed: true }.
- * optionsComplete (F13, finite completeness signal, `optionsCompleteSignal`): true only when the
- * capture is untruncated with no skipped frames / shadow roots, holds no select control, and its
- * radios form ONE named group (≥2 radios, none disabled, each with a visible label, exactly one
- * checked) whose radios map one-to-one onto the compiled options, with no option claim dropped or
- * cut off. Anything else (including an absent shadow-root count) → false (fail closed).
+ * optionsComplete is always false: a capture never proves every option was seen (WP3 confirmation
+ * review: the positive completeness signal was dropped).
  * Claims are re-checked here (cite + re-derivation); anything failing is dropped, never trusted.
  * Possibly-hidden text in the block of, or next to, a cited snippet downgrades every fact citing it
  * to unknown (ADR-0010): dropping suspicious text never makes a fact more definite.
@@ -39,7 +36,7 @@ import {
   type CaptureResult, type Cancellation, type ChargeSeries, type ExitFee, type Money, type Duration, type Evidence, type EvidenceRef, type Fact,
   type Instant, type Offer, type OfferAddOn, type OfferOption, type OfferProposal, type Recurrence, type SourceScope, type TimeRef,
 } from '@sd/domain';
-import { asClaims, distinctValues, valueKey, type ClaimSet, type Claims, type OptionClaims } from './claims.js';
+import { CANCEL_FIELDS, OPTION_FIELDS, asClaims, distinctValues, valueKey, type ClaimSet, type Claims, type OptionClaims } from './claims.js';
 import {
   deriveAbsence, deriveAddOnAppliesTo, deriveProcessingMaxHours, deriveTrialEndInstant, deriveZone, hasUnparsedRecurrence, type Absence, type Cadence, deriveSeriesCadence, isOneTimePurchaseQuote, sameValue,
   SERIES_CONTEXT_RE, chargedOnShipDate, instantsIn, stripSeriesCadence,
@@ -49,7 +46,7 @@ import { checkCite, groundValue, indexCapture, type CaptureIndex } from './evide
 import { rulesClaims } from './rules.js';
 import { buildScopes } from './scope.js';
 import { HIDDEN_NEXT_TO_CITED, degradeAllFacts, hiddenTextCount } from './hidden-adjacency.js';
-import { candidateQuotes, clauseContext, hasForeignCurrency, lc, moneyTokens, qualifierReason, sentenceSpans } from './text.js';
+import { candidateQuotes, clauseContext, hasForeignCurrency, lc, moneyTokens, qualifierReason } from './text.js';
 import type { Rejection } from './validate.js';
 
 export type CompileContext = { now: Instant; merchantKey: string; zone: 'UTC' };
@@ -253,92 +250,6 @@ function trialEndOf(trial: Claims<number>, scope: readonly ScopeQuote[], idx: Ca
   return { kind: 'absolute', at, cites };
 }
 
-const MONEY_IN_TEXT_RE = /[$€£¥₹]\s?\d|\b(?:usd|eur|gbp|inr|jpy)\s?\d/i;
-const escRe = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/**
- * WP3 review (blocking 2): priced, plan-like text outside the radio group. A visible sentence with a
- * money amount that is not the radios' own text, not an add-on's, not the page total, does not name
- * exactly one radio option and is not cited by a compiled fact may be another option (a plan card
- * without a radio, "Also available …"): the list is then not evidenced complete.
- */
-export function uncoveredPriceText(capture: CaptureResult, idx: CaptureIndex, addOnText: ReadonlySet<string>, cited: ReadonlySet<string>, knownMinor: ReadonlySet<string> = new Set()): string[] {
-  const radios = capture.controls.filter((c) => c.kind === 'radio');
-  const radioLabels = new Set(radios.map((r) => r.labelEvidenceId));
-  const radioIds = new Set(radios.map((r) => r.controlId));
-  const names = radios.map((r) => lc(idx.byId.get(r.labelEvidenceId)?.norm ?? '')).filter((n) => n.length >= 3 && n.length <= 40)
-    .map((n) => new RegExp(`(?<![a-z0-9])${escRe(n)}(?![a-z0-9])`));
-  const out: string[] = [];
-  for (const s of idx.visible) {
-    if (addOnText.has(s.evidenceId) || radioLabels.has(s.evidenceId) || s.role === 'total') continue;
-    if (s.controlId !== undefined && radioIds.has(s.controlId)) continue;
-    const norm = idx.byId.get(s.evidenceId)?.norm ?? '';
-    for (const sp of sentenceSpans(norm)) {
-      const sentence = norm.slice(sp.start, sp.end);
-      if (!MONEY_IN_TEXT_RE.test(sentence)) continue;
-      const named = names.filter((re) => re.test(lc(sentence))).length;
-      if (named === 1) continue;
-      // A sentence whose every amount is one a compiled option or add-on already states (an order
-      // summary restating the selected plan) is not another option; any other or unreadable amount is.
-      const m = moneyTokens(sentence);
-      if (!m.invalid && m.amounts.length > 0 && m.amounts.every((a) => knownMinor.has(a.minor))) continue;
-      if ([...cited].some((k) => { const [ev, q] = k.split('\u0000'); return ev === s.evidenceId && q !== undefined && sentence.includes(q); })) continue;
-      out.push(s.evidenceId);
-      break;
-    }
-  }
-  return out;
-}
-
-/** Minor-unit amounts stated by compiled option / add-on facts (all USD in H). */
-function knownAmounts(options: readonly OfferOption[], addOns: readonly OfferAddOn[]): Set<string> {
-  const out = new Set<string>();
-  const add = (f: Fact<unknown>, pick: (v: never) => Money | null): void => { if (isDeterminate(f)) { const m = pick(f.value as never); if (m) out.add(m.minor); } };
-  for (const o of options) {
-    add(o.dueNow, (v: Money) => v); add(o.extraFees, (v: Money) => v);
-    add(o.fixedCharges, (v: ChargeSeries) => v.amount); add(o.recurring, (v: Recurrence) => v.amount);
-  }
-  for (const a of addOns) add(a.amount, (v: Money) => v);
-  return out;
-}
-
-/** evidenceId + quote of every ref cited by a compiled option or add-on fact. */
-function citedKeys(options: readonly OfferOption[], addOns: readonly OfferAddOn[]): Set<string> {
-  const out = new Set<string>();
-  const facts: Fact<unknown>[] = [
-    ...options.flatMap((o) => [o.quantity, o.dueNow, o.fixedCharges, o.recurring, o.extraFees, o.minimumTermPeriods, o.exitFee] as Fact<unknown>[]),
-    ...addOns.flatMap((a) => [a.amount, a.optional] as Fact<unknown>[]),
-  ];
-  for (const f of facts) for (const r of refsOf(f)) out.add(`${r.evidenceId}\u0000${r.quote}`);
-  return out;
-}
-
-/** Reasons the option list is not evidenced complete (empty = complete). Pure; see the header. */
-export function optionsCompleteSignal(
-  capture: CaptureResult, idx: CaptureIndex, optionLabelIds: readonly string[], opts: { optionClaims: number; optionClaimsDropped: boolean; uncoveredPrice?: readonly string[] },
-): string[] {
-  const why: string[] = [];
-  if ((opts.uncoveredPrice ?? []).length > 0) why.push('uncovered_price_text');
-  const cov = capture.coverage;
-  if (cov.truncated) why.push('capture_truncated');
-  if (cov.crossOriginFrames !== 0) why.push('frames_not_captured');
-  if (cov.shadowRootsSkipped !== 0) why.push('shadow_roots_not_evidenced');
-  if (capture.controls.some((c) => c.kind === 'select')) why.push('select_control');
-  const radios = capture.controls.filter((c) => c.kind === 'radio');
-  if (radios.length < 2) why.push('fewer_than_two_radios');
-  const groups = new Set(radios.map((r) => r.group));
-  if (groups.size !== 1 || groups.has(null) || [...groups][0] === '') why.push('not_one_named_radio_group');
-  if (radios.some((r) => r.disabled)) why.push('disabled_radio');
-  if (radios.some((r) => idx.byId.get(r.labelEvidenceId)?.snippet.visibility !== 'visible')) why.push('radio_label_not_visible');
-  if (radios.filter((r) => r.state === 'checked').length !== 1) why.push('not_exactly_one_checked');
-  const labels = radios.map((r) => r.labelEvidenceId);
-  if (new Set(labels).size !== labels.length) why.push('shared_radio_label');
-  const opt = new Set(optionLabelIds);
-  if (opt.size !== optionLabelIds.length || opt.size !== new Set(labels).size || labels.some((l) => !opt.has(l))) why.push('options_not_one_to_one_with_radios');
-  if (opts.optionClaimsDropped || opts.optionClaims !== optionLabelIds.length) why.push('option_claim_dropped');
-  return why;
-}
-
 /**
  * F10 scoped, evidenced rules for a stated minimum term and an "X% of the remaining charges" exit
  * fee (finite wording, digits only, option scope only, hedged / negated / scoped / other-conditional
@@ -372,17 +283,26 @@ function shortestPerValue(xs: { ev: string; q: string; v: string }[]): TermClaim
   return [...best.values()].map((b) => ({ value: b.v, cite: { evidenceId: b.ev, quote: b.q } }));
 }
 
-/** `untiedFee`: fee wording that is hedged, qualified or not tied to the minimum term (it may apply outside it). */
-export type TermFacts = { minimumTermPeriods: Fact<number> | null; exitFee: Fact<ExitFee> | null; untiedFee: boolean };
+/**
+ * `untiedFee`: fee wording that is hedged, qualified or not tied to the minimum term (it may apply outside it).
+ * `feeSentences` / `termSentences`: keys (evidenceId + NUL + sentence) of the accepted statements, for the
+ * scope-wide fail-closed check in `scopeTermGuards`.
+ */
+export type TermFacts = { minimumTermPeriods: Fact<number> | null; exitFee: Fact<ExitFee> | null; untiedFee: boolean; feeSentences: Set<string>; termSentences: Set<string> };
 
 /** Minimum-term and exit-fee facts from the option's own scope (null = no such wording found). */
 /** The whole sentence around a quote in its snippet (bounded by . ! ? only, so ";" / "," cannot hide a rider). */
 function sentenceAround(norm: string, quote: string): string {
   const at = norm.indexOf(quote);
-  if (at < 0) return quote;
-  let s = at; while (s > 0 && !/[.!?]/.test(norm[s - 1] ?? '')) s--;
-  let e = at + quote.length; while (e < norm.length && !/[.!?]/.test(norm[e] ?? '')) e++;
-  return norm.slice(s, e);
+  if (at < 0) return quote.replace(/[.!?]+$/, '');
+  // Sentence ends: . ! ? followed by whitespace or the end ("$20.00" and "3.5" never split a sentence).
+  let start = 0;
+  for (const m of norm.matchAll(/[.!?]+(?=\s|$)/g)) {
+    const end = (m.index ?? 0) + m[0].length;
+    if (end > at) return norm.slice(start, m.index).trim();
+    start = end;
+  }
+  return norm.slice(start).trim().replace(/[.!?]+$/, '');
 }
 
 /**
@@ -401,6 +321,17 @@ function sentenceShapeOk(sentence: string, allowed: ReadonlySet<string>, label: 
   const words = t.replace(/\d+(?:[.,]\d+)?/g, ' ').replace(/%/g, ' ').match(/[a-z]+/g) ?? [];
   return words.every((w) => allowed.has(w) || label.has(w));
 }
+/**
+ * The fee sentence minus its trigger and its matched fee span may contain only connective words:
+ * "…50% of the remaining monthly charges, you pay the remaining monthly charges" (a second fee in
+ * allowlisted words) is rejected.
+ */
+const FEE_RESIDUAL_WORDS = new Set('you pay an a the is charged applies apply due will be in of minimum term then payable early'.split(' '));
+function feeResidualOk(sentence: string, matched: string): boolean {
+  const rest = sentence.replace(matched, ' ').replace(new RegExp(MIN_TERM_TRIGGER_RE.source, 'g'), ' ').replace(/\b(?:if|when) you cancel early\b/g, ' ');
+  return (rest.match(/[a-z]+/g) ?? []).every((w) => FEE_RESIDUAL_WORDS.has(w));
+}
+
 /** Any other fee with an amount stated in the option's scope may apply on cancellation: the fee is open. */
 const OTHER_FEE_RE = /\b(?:admin(?:istration|istrative)?|processing|handling|service|cancellation|exit|termination|early[- ]\w+) (?:fee|charge)\b[^.!?]*[$€£]\s?\d|[$€£]\s?\d[^.!?]*\b(?:admin(?:istration|istrative)?|processing|handling|cancellation|exit|termination) (?:fee|charge)\b/;
 
@@ -410,6 +341,8 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
   const earlyFees: { ev: string; q: string; v: string }[] = [];
   let untiedFee = false;
   const rejectedTerms = new Set<string>();
+  const feeSentences = new Set<string>();
+  const termSentences = new Set<string>();
   let otherFee = false;
   const label = new Set(lc(labelText).match(/[a-z]+/g) ?? []);
   for (const sq of scope) {
@@ -423,8 +356,8 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
       // Anything but a clean, unhedged fee tied to the minimum term, in an allowed sentence shape, is an open fee.
       if (pct < 1 || pct > 100 || HEDGE_RE.test(around) || !MIN_TERM_TRIGGER_RE.test(around)
         || qualifierReason(sq.norm, sq.quote, false, false, false, MIN_TERM_TRIGGER_RE)
-        || !sentenceShapeOk(sentence, FEE_WORDS, label, new Set([String(pct)]))) untiedFee = true;
-      else { const g = gcd(pct, 100); fees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); }
+        || !sentenceShapeOk(sentence, FEE_WORDS, label, new Set([String(pct)])) || !feeResidualOk(around, f[0])) untiedFee = true;
+      else { const g = gcd(pct, 100); fees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); feeSentences.add(`${sq.evidenceId}\u0000${sentence}`); }
     }
     const fe = f ? null : FEE_EARLY_RE.exec(t);
     if (fe) {
@@ -432,8 +365,8 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
       const around = lc(sentence);
       const EARLY = /\b(?:if|when) you cancel early\b/;
       if (pct < 1 || pct > 100 || HEDGE_RE.test(around) || qualifierReason(sq.norm, sq.quote, false, false, false, EARLY)
-        || !sentenceShapeOk(sentence, FEE_WORDS, label, new Set([String(pct)]))) untiedFee = true;
-      else { const g = gcd(pct, 100); earlyFees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); }
+        || !sentenceShapeOk(sentence, FEE_WORDS, label, new Set([String(pct)])) || !feeResidualOk(around, fe[0])) untiedFee = true;
+      else { const g = gcd(pct, 100); earlyFees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); feeSentences.add(`${sq.evidenceId}\u0000${sentence}`); }
     }
     if (/\bno minimum\b|\bwithout (?:a )?minimum\b/.test(t)) continue;
     // Every term value in the sentence (matchAll): two values in one sentence ("24-month … or a 12-month …") → conflict.
@@ -446,6 +379,7 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
     if (HEDGE_RE.test(lc(sentence)) || qualifierReason(sq.norm, sq.quote, false)
       || !sentenceShapeOk(sentence, TERM_WORDS, label, new Set(found.map((x) => String(x.n))))) { for (const v of values) rejectedTerms.add(v); continue; }
     for (const v of values) if (Number(v.split(':')[0]) >= 1) terms.push({ ev: sq.evidenceId, q: sq.quote, v });
+    termSentences.add(`${sq.evidenceId}\u0000${sentence}`);
   }
   // "early" is tied to the minimum term only when this scope states one; otherwise the fee is open.
   if (earlyFees.length > 0) { if (terms.length > 0) fees.push(...earlyFees); else untiedFee = true; }
@@ -481,7 +415,50 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
     const [num, den] = (fv[0] as string).split('/').map(Number) as [number, number];
     exitFee = { kind: 'observed', value: { kind: 'remaining_fraction', num, den }, refs: refs(feeClaims) };
   } else if (untiedFee) exitFee = unknownF('exitFee', 'an exit fee is stated without a definite trigger tied to the minimum term');
-  return { minimumTermPeriods, exitFee, untiedFee };
+  return { minimumTermPeriods, exitFee, untiedFee, feeSentences, termSentences };
+}
+
+/**
+ * WP3 confirmation review (integrator decision 2/3): scope-wide fail-closed guards. A remaining-fraction
+ * fee or a minimum term is definite only when NO other sentence in the option's scope carries a signal
+ * that could change it. Exempt: the accepted fee/term sentences themselves and the sentences the
+ * deterministic rules already read as this option's price, schedule, total or cancellation terms.
+ *  - fee: the accepted sentence states the fraction exactly once and its period word ("monthly",
+ *    "yearly"/"annual") matches the plan's cadence; no other sentence has an amount, a percentage, a
+ *    digit, a number word, a cost word (cost, pay, charge, fee, plus, also, extra, in addition, double)
+ *    or a footnote marker; and no "no cancellation fee" style statement sits next to fee wording.
+ *  - term: no other sentence speaks of a term, commitment, contract, minimum or "at least" with a
+ *    number or a duration word.
+ */
+const COST_SIGNAL_RE = /[$€£¥₹%*†‡¹²³⁴⁵⁶⁷⁸⁹⁰]|\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half|twice|double|doubled|triple)\b|\b(?:cost|costs|pay|pays|charge|charged|fee|fees|also|extra|additional|in addition|surcharge)\b|\bplus\b(?=\s*(?:[$€£\d]|an?\b|the\b|applicable|tax|vat|fees?|charges?|one|two|half|another))/;
+const TERM_SIGNAL_RE = /\b(?:term|terms|commitment|contract|minimum|at least|lock[- ]?in|runs? for)\b/;
+const DURATION_RE = /\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|eighteen|twenty-four|months?|years?|weeks?)\b/;
+const FEE_MENTION_RE = /\b(?:fee|fees|cost|costs|penalty)\b[^.!?]*\b(?:cancel\w*|early|terminat\w*|leav\w*)\b|\b(?:cancel\w*|early|terminat\w*|leav\w*)\b[^.!?]*\b(?:fee|fees|cost|costs|penalty)\b/;
+const NO_FEE_RE = /\bno (?:cancellation|exit|early[- ](?:exit|termination|cancellation)|termination) fee\b|\bthere is no (?:cancellation |exit |termination )?fee\b/;
+
+export function scopeTermGuards(
+  scope: readonly ScopeQuote[], tf: TermFacts, known: ReadonlySet<string>, recurring: Fact<Recurrence>,
+): { feeOpen: string | null; termOpen: string | null; feeVsAbsence: boolean } {
+  const sentences = new Map<string, { ev: string; text: string }>();
+  for (const sq of scope) { const text = sentenceAround(sq.norm, sq.quote); sentences.set(`${sq.evidenceId}\u0000${text}`, { ev: sq.evidenceId, text }); }
+  const others = [...sentences.entries()].filter(([k]) => !tf.feeSentences.has(k) && !tf.termSentences.has(k) && !known.has(k)).map(([, v]) => lc(v.text));
+  let feeOpen: string | null = null;
+  if (tf.exitFee?.kind === 'observed') {
+    for (const k of tf.feeSentences) {
+      const t = lc(k.split('\u0000')[1] ?? '');
+      if ((t.match(/\d+(?:\.\d+)?\s?%/g) ?? []).length !== 1) feeOpen = 'the fee sentence states more than one percentage';
+      const per = /\bremaining (monthly|yearly|annual)\b/.exec(t)?.[1] ?? null;
+      const cadence = isDeterminate(recurring) ? recurring.value.period : null;
+      const match = per !== null && cadence !== null && ((per === 'monthly' && cadence.unit === 'calendar_month' && cadence.n === 1) || ((per === 'yearly' || per === 'annual') && cadence.unit === 'calendar_year' && cadence.n === 1));
+      if (!match) feeOpen = 'the fee\u2019s period does not match the plan\u2019s billing period';
+    }
+    if (others.some((t) => COST_SIGNAL_RE.test(t))) feeOpen = 'another sentence next to the fee mentions an amount, a number or a cost';
+  }
+  let termOpen: string | null = null;
+  if (tf.minimumTermPeriods?.kind === 'observed' && others.some((t) => TERM_SIGNAL_RE.test(t) && DURATION_RE.test(t))) termOpen = 'another sentence mentions a term or commitment';
+  const allText = [...sentences.values()].map((v) => lc(v.text));
+  const feeVsAbsence = allText.some((t) => NO_FEE_RE.test(t)) && allText.some((t) => !NO_FEE_RE.test(t) && FEE_MENTION_RE.test(t));
+  return { feeOpen, termOpen, feeVsAbsence };
 }
 
 /**
@@ -728,9 +705,7 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     };
   });
   const seenKeys = new Set<string>();
-  const deduped = options.filter((o) => (seenKeys.has(o.optionKey) ? false : (seenKeys.add(o.optionKey), true)));
-  const uniqueOptions = deduped.slice(0, 6);
-  const optionClaimsDropped = options.length !== src.options.length || deduped.length !== options.length || deduped.length !== uniqueOptions.length;
+  const uniqueOptions = options.filter((o) => (seenKeys.has(o.optionKey) ? false : (seenKeys.add(o.optionKey), true))).slice(0, 6);
   if (uniqueOptions.length === 0) throw new RangeError('no valid option to compile');
   const cc = src.cancellation;
   const cancel = {
@@ -765,7 +740,9 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     for (const q of consumed.get(s.evidenceId) ?? []) { const at = t.indexOf(q); if (at >= 0) t = `${t.slice(0, at)}${stripSeriesCadence(q)}${t.slice(at + q.length)}`; }
     return hasUnparsedRecurrence(t);
   });
-  const ruleOptions = rulesClaims(capture)?.options ?? [];
+  const ruleSet = rulesClaims(capture);
+  const ruleOptions = ruleSet?.options ?? [];
+  const ruleCancel = ruleSet?.cancellation;
   const built = prepared.map(({ o, scope, series, trialEnd }) => {
     const own = sc.optionScope(o.labelCite.evidenceId);
     const ids = sc.radios.length === 0 ? allIds : [...(own ?? []), ...pageIds];
@@ -783,6 +760,19 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
       return found;
     };
     option = { ...option, minimumTermPeriods: merge(option.minimumTermPeriods, tf.minimumTermPeriods), exitFee: merge(option.exitFee, tf.exitFee) };
+    // WP3 confirmation review: scope-wide fail-closed guards (see scopeTermGuards).
+    const roFor = ruleOptions.find((r) => r.labelCite.evidenceId === o.labelCite.evidenceId);
+    const known = new Set<string>();
+    for (const cs of [...(roFor ? OPTION_FIELDS.map((f) => roFor[f] as Claims<FieldValue>) : []), ...CANCEL_FIELDS.map((f) => (ruleCancel?.[f] ?? []) as Claims<FieldValue>)]) {
+      for (const c of cs) { const norm = idx.byId.get(c.cite.evidenceId)?.norm ?? ''; known.add(`${c.cite.evidenceId}\u0000${sentenceAround(norm, c.cite.quote)}`); }
+    }
+    const g = scopeTermGuards(scope, tf, known, option.recurring);
+    if (g.feeOpen) { option = { ...option, exitFee: unknownF('exitFee', g.feeOpen) }; unsupported.add(`exit_fee_trigger_not_modelled:${o.optionKey}`); }
+    if (g.termOpen) option = { ...option, minimumTermPeriods: unknownF('minimumTermPeriods', g.termOpen) };
+    if (g.feeVsAbsence && (option.exitFee.kind === 'not_applicable' || option.exitFee.kind === 'observed')) {
+      option = { ...option, exitFee: unknownF('exitFee', 'the page says there is no cancellation fee and also describes a cancellation cost') };
+      unsupported.add(`exit_fee_trigger_not_modelled:${o.optionKey}`);
+    }
     // F28 (WP3): the frozen proposal contract drops disagreeing claims to not_stated, and a model may
     // propose one value. The deterministic rules re-read of the SAME capture keeps disagreements: two
     // different stated renewal amounts or periods for this option (price line vs a terms clause) make
@@ -886,12 +876,9 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     options: built.map((b) => b.option),
     addOns,
     selectedOptionId,
-    optionsComplete: optionsCompleteSignal(capture, idx, uniqueOptions.map((o) => o.labelCite.evidenceId), {
-      optionClaims: src.options.length, optionClaimsDropped,
-      uncoveredPrice: uncoveredPriceText(capture, idx, addOnText, citedKeys(built.map((b) => b.option), addOns), knownAmounts(built.map((b) => b.option), addOns)),
-    }).length === 0
-      // WP3 review: possibly-hidden text may itself be an option, so the list is never complete then.
-      && !unsupported.has('selected_option_not_observed') && !hiddenOnPage,
+    // WP3 confirmation review (integrator decision): a capture can never prove that no other option
+    // exists (plan cards without radios, amounts in words, other steps), so the list is never complete.
+    optionsComplete: false,
     cancellation,
     unsupported: [],
     evidenceIds: evidence.map((e) => e.id),

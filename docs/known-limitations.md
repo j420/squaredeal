@@ -110,7 +110,21 @@ It does not mean it failed.
   may not have seen every option and suggests no switch. When the engine's candidate cap is hit, the
   panel shows only the shown option's own search with a note naming the options not compared; there,
   "No plan works" becomes "Depends", and a working plan is worded "Matches for the option shown" (a
-  scoped claim; coverage stays incomplete). Discount dependencies are not modelled.
+  scoped claim; coverage stays incomplete). Discount dependencies are typed but only fail closed:
+  discount or promo wording, or an unknown/unmet condition, makes that option's prices unknown, so no
+  plan with it is robust. **Complete-list switch advice is not supported:** the absence of other
+  options cannot be proven from page text (plan cards without radios, amounts in words, other steps),
+  so a capture never marks the option list complete (a positive completeness signal was tried in wave 7
+  and dropped after review).
+- **Cost of leaving early (F10) extraction:** a stated minimum term and an "X% of the remaining monthly
+  charges" exit fee are read only from exact, finite English sentence shapes tied to the minimum term,
+  and only when no other sentence in the option's scope carries an amount, a percentage, a number, a
+  cost word or a footnote marker (other than the sentences already read as that option's price,
+  schedule, total or cancellation terms). Any rider, audience scope, alternative or second fee, and a
+  "no cancellation fee" statement next to fee wording, leave the fee or term unknown. Honest pages that
+  add unrelated amounts near the fee will therefore show no total. A no-trial plan's first charge is
+  modelled only from explicit "billed monthly, starting today" / "the first payment … is charged
+  today" wording, and a deadline is never assumed.
 - **Consent Replay (F14):** in the web preview and the extension panel. The "could not be
   read, so it can't be compared" path is unit-tested on the real extractor only; no preview page
   reaches it. No score is given.

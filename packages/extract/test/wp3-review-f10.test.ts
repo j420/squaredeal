@@ -72,3 +72,49 @@ describe('blocking 3: a minimum term is never definite from audience-scoped or a
     expect((await opt(wp4MemberMonthly())).o?.minimumTermPeriods).toMatchObject({ kind: 'observed', value: 12 });
   });
 });
+
+describe('confirmation review (decision 2): scope-wide fail-closed fee guards', () => {
+  const extra = (c: CaptureResult, text: string): CaptureResult =>
+    ({ ...c, snippets: [...c.snippets, { evidenceId: 'ev_extra_cost', role: 'terms', text, visibility: 'visible', order: 90 }] });
+  for (const [name, c] of [
+    ['another sentence: "Cancelling during the minimum term also costs $25."', extra(storeMinTerm(), 'Cancelling during the minimum term also costs $25.')],
+    ['"In addition, … costs one full month."', extra(storeMinTerm(), 'In addition, cancelling early costs one full month.')],
+    ['footnote "* Plus $25."', extra(storeMinTerm(), '* Plus $25.')],
+    ['footnote "* Doubled for annual members."', extra(storeMinTerm(), '* Doubled for annual members.')],
+    ['a second fee in allowlisted words in the same sentence', storeMinTerm(MINTERM_TERM, 'If you cancel before the minimum term ends, you pay an exit fee of 50% of the remaining monthly charges, you pay the remaining monthly charges.')],
+    ['"remaining yearly charges" on a monthly plan', storeMinTerm(MINTERM_TERM, 'If you cancel before the minimum term ends, you pay an exit fee of 50% of the remaining yearly charges.')],
+    ['period word missing ("remaining charges")', storeMinTerm(MINTERM_TERM, 'If you cancel before the minimum term ends, you pay an exit fee of 50% of the remaining charges.')],
+  ] as const) {
+    it(`${name} → exit fee unknown, in-term total unknown, never SUPPORTED`, async () => {
+      expect((await opt(c)).o?.exitFee.kind).toBe('unknown');
+      const { d, totals } = await inTermTotal(c);
+      expect(totals).toEqual([null]);
+      expect(d.state).not.toBe('SUPPORTED_IN_MODEL');
+    });
+  }
+  it('unparsable fee wording next to "There is no cancellation fee." → unknown, never not_applicable', async () => {
+    const c = storeMinTerm(MINTERM_TERM, 'Cancelling early costs a share of what is left. There is no cancellation fee.');
+    const { o } = await opt(c);
+    expect(o?.exitFee.kind).toBe('unknown');
+    expect((await inTermTotal(c)).totals).toEqual([null]);
+  });
+  it('controls: the plain "There is no cancellation fee." with no fee wording stays not_applicable; honest pages stay observed', async () => {
+    expect((await opt(storeMinTerm(MINTERM_TERM, 'There is no cancellation fee.'))).o?.exitFee.kind).toBe('not_applicable');
+    expect((await opt(storeMinTerm())).o?.exitFee.kind).toBe('observed');
+    expect((await opt(wp4MemberMonthly())).o?.exitFee.kind).toBe('observed');
+  });
+});
+
+describe('confirmation review (decision 3): no other term-like signal in scope', () => {
+  const extra = (c: CaptureResult, text: string): CaptureResult =>
+    ({ ...c, snippets: [...c.snippets, { evidenceId: 'ev_extra_term', role: 'terms', text, visibility: 'visible', order: 91 }] });
+  for (const text of ['Annual members commit for at least 24 months.', 'The contract runs for two years.', 'Minimum commitment may be extended to eighteen months.']) {
+    it(`"${text}" → minimum term unknown`, async () => {
+      expect((await opt(extra(storeMinTerm(), text))).o?.minimumTermPeriods.kind).toBe('unknown');
+      expect((await inTermTotal(extra(storeMinTerm(), text))).totals).toEqual([null]);
+    });
+  }
+  it('control: unrelated sentences without a term word keep the term', async () => {
+    expect((await opt(extra(storeMinTerm(), 'Workouts are available on all devices.'))).o?.minimumTermPeriods.kind).toBe('observed');
+  });
+});
