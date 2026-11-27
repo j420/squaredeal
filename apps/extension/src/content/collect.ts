@@ -438,6 +438,16 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   cands.sort((x, y) => x.key[0] - y.key[0] || x.key[1] - y.key[1]);
   cands.forEach((c, i) => { (c as Cand & { order: number }).order = i; });
   const orderOf = (c: Cand): number => (c as Cand & { order: number }).order;
+  // ADR-0010 same-block linkage: a text block (one key[0]; the items of an unmerged line share it)
+  // holding both visible and suspicious runs → every snippet of it carries `block` = its first order.
+  const blockMix = new Map<number, { first: number; vis: boolean; sus: boolean }>();
+  for (const c of cands) {
+    if (!c.block) continue; // policy links and aria-label-only names are not block text
+    const m = blockMix.get(c.key[0]) ?? { first: orderOf(c), vis: false, sus: false };
+    if (c.vis === 'visible') m.vis = true; else m.sus = true;
+    blockMix.set(c.key[0], m);
+  }
+  const blockLink = (c: Cand): number | undefined => { const m = c.block ? blockMix.get(c.key[0]) : undefined; return m && m.vis && m.sus ? Math.min(m.first, 100000) : undefined; };
   let selected = cands;
   const suspiciousCount = cands.filter((c) => c.vis === 'suspicious').length;
   if (cands.length > MAX_SNIPPETS || suspiciousCount > MAX_SUSPICIOUS) {
@@ -499,6 +509,8 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
     const s: Snippet = { evidenceId: idOf.get(c) as string, role: c.role, text: c.text, visibility: c.vis, order: Math.min(orderOf(c), 100000) };
     const owner = ownerOf(c.anchor);
     if (owner) s.controlId = owner;
+    const blk = blockLink(c);
+    if (blk !== undefined) s.block = blk;
     return s;
   });
 

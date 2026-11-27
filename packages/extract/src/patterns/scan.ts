@@ -189,10 +189,11 @@ function detectRenewalNotNearPrice(input: ScanInput): PatternFinding[] {
   const priceQuotes = nearVisible.map((s) => quoteOf(s, normalizeText(s.text), 'price_near')).filter((q): q is ObservedQuote => q !== null);
   const facts = [...firstRenewal, ...priceQuotes];
   if (nearVisible.some((s) => negatesRecurrence(s.text))) return [unknown('renewal_not_near_price', subject, 'price_wording_conflicts', facts)];
+  // Checked before the schedule: hidden text next to the price now also makes the schedule unknown (ADR-0010).
+  if (near.some((s) => s.visibility !== 'visible' && mentionsRecurrence(s.text))) return [unknown('renewal_not_near_price', subject, 'hidden_text_near_price', facts)];
   if (option.recurring.kind !== 'observed' && option.recurring.kind !== 'derived') {
     return [unknown('renewal_not_near_price', subject, 'renewal_not_determined', firstRenewal)];
   }
-  if (near.some((s) => s.visibility !== 'visible' && mentionsRecurrence(s.text))) return [unknown('renewal_not_near_price', subject, 'hidden_text_near_price', facts)];
   if (coverageIncomplete(capture)) return [unknown('renewal_not_near_price', subject, 'capture_incomplete', facts)];
   if (priceQuotes.length === 0) return [unknown('renewal_not_near_price', subject, 'price_not_found', firstRenewal)];
   return [{

@@ -3,7 +3,7 @@
  * the UI tests is produced by calling the actual engine — nothing here hand-crafts a decision.
  */
 import { fieldDescriptors, evaluate, planExits, trueTotal, type EngineDecision, type TrueTotal } from '@sd/engine';
-import { refsOf, type Evidence, type Intent, type Offer } from '@sd/domain';
+import { HIDDEN_NEXT_TO_CITED_REASON, refsOf, type Evidence, type Intent, type Offer } from '@sd/domain';
 import {
   A_NOW, B_NOW, C_S, caseAIntent, caseAIntro, caseAOffer, caseAOneTime, caseBIntent, caseBOffer, caseBPlan, caseCIntent, caseCOffer,
   obs, unk,
@@ -40,6 +40,8 @@ export const honestB = (): Case => mk('honest trial (request-effective)', caseBO
 export const ambiguousB = (): Case => mk('ambiguous trial B', caseBOffer(), caseBIntent(), B_NOW, [caseBPlan()]);
 export const completionB = (): Case => mk('trial B, completion-effective', caseBOffer({ effectiveOn: obs('completion') }), caseBIntent(), B_NOW, [caseBPlan()]);
 export const missingPriceB = (): Case => mk('trial B, renewal price missing', caseBOffer({ effectiveOn: obs('completion') }, { recurring: unk('renewal price') }), caseBIntent(), B_NOW, [caseBPlan()]);
+/** ADR-0010: the renewal was stated, but possibly-hidden text sits next to it, so it was downgraded to unknown. */
+export const hiddenPriceB = (): Case => mk('trial B, renewal next to possibly-hidden text', caseBOffer({ effectiveOn: obs('completion') }, { recurring: { kind: 'unknown', missing: 'recurring', reason: HIDDEN_NEXT_TO_CITED_REASON } }), caseBIntent(), B_NOW, [caseBPlan()]);
 export const inclusiveB = (): Case => mk('trial B, at-or-before cutoff', caseBOffer({ inclusivity: obs('at_or_before') }), caseBIntent(), B_NOW, [caseBPlan()]);
 export const inclusivityUnknownB = (): Case => mk('trial B, inclusivity unknown', caseBOffer({ inclusivity: unk<'before' | 'at_or_before'>() }), caseBIntent(), B_NOW, [caseBPlan()]);
 export const mealKitA = (): Case => mk('meal kit A', caseAOffer(), caseAIntent(), A_NOW, undefined, false);
@@ -61,7 +63,7 @@ export const unavailableB = (): Case => {
 };
 
 export const ALL_CASES: (() => Case)[] = [
-  honestB, ambiguousB, completionB, missingPriceB, inclusiveB, inclusivityUnknownB, mealKitA, unknownPriceA, exitC, exitCInfeasible, exitCUnresolved, staleB, unavailableB,
+  honestB, ambiguousB, completionB, missingPriceB, hiddenPriceB, inclusiveB, inclusivityUnknownB, mealKitA, unknownPriceA, exitC, exitCInfeasible, exitCUnresolved, staleB, unavailableB,
 ];
 
 /** Assurance phrases that must never appear in rendered decision text (REVIEW §4). */

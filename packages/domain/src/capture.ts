@@ -26,6 +26,13 @@ export const SnippetSchema = z.strictObject({
    * (review H5/H4). Structural evidence only; never inferred from wording.
    */
   controlId: z.string().regex(/^ctl_[a-z0-9_-]{1,48}$/).optional(),
+  /**
+   * Same-block linkage for possibly-hidden text (ADR-0010). Present ONLY on snippets of a rendered
+   * text block that holds both 'visible' and 'suspicious' snippets: the `order` of that block's first
+   * snippet, identical for all of them. Lets extraction downgrade a fact cited from a block that also
+   * holds possibly-hidden text. Absent = no such block (the usual case). Structural only.
+   */
+  block: z.number().int().min(0).max(100000).optional(),
 });
 export type Snippet = z.infer<typeof SnippetSchema>;
 

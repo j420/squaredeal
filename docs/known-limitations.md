@@ -164,6 +164,26 @@ It does not mean it failed.
   would stop the content script from loading, so capture would fail closed (the panel reports that it
   couldn't read the page) rather than misread it.
 
+### Possibly-hidden text next to cited text (ADR-0010)
+
+Text the visibility check marks as possibly hidden is never used as evidence. Since ADR-0010, it also makes
+facts unreliable when it sits in the same block as, or directly next to, the text they cite. Those facts
+become unknown, and the panel says "Can't rely on …: text that may be hidden sits next to it on the page".
+This is deliberately fail-closed, and it has these effects:
+
+- A wholly hidden block between two blocks makes the facts cited from **both** neighbours unknown.
+  - The fictional store's hidden-injection scenario (`trial-annual-i`) therefore shows "Depends", not "Conflicts". Its
+    clipped paragraph sits right before the fine print.
+- Benign visually-hidden accessibility text counts too. For example, a 1px-clipped "(opens in a new tab)" inside a
+  terms paragraph makes that paragraph's facts unknown. Real merchant pages may therefore show "Depends" more often than
+  the fixtures do. No allowlist exists, because the merchant controls that text.
+- A control whose only name is an `aria-label` is sorted after all page text. If that name has words, it can make
+  the last captured snippet unreliable.
+- Evidence Hunter selections are appended after the checkout text. If the checkout ends with a wholly hidden block
+  that has words, the first applied selection is treated as its neighbour and becomes unknown.
+- Hidden text further away, in another block and not next to any cited text, does not downgrade facts. It is only
+  reported page-wide ("a term we can't model yet") when it mentions prices, renewal, trials, fees or cancelling.
+
 ## Records and reminders
 
 - **Records are kept in memory only** (`EphemeralRecordStore` in the panel). The panel keeps receipts in
