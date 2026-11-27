@@ -133,6 +133,10 @@ export type PackTests = {
   /** createdWith.provider (and developer tooling note) from the validated pack. */
   provider: LoadedPack['pack']['createdWith']['provider'];
   tooling?: string;
+  /** F26: the validated pack's scope.observedAt (its build/observation time) and scope.validTo (absent = not stated). */
+  builtAt: Instant; validTo?: Instant;
+  /** F26: the controller clock reading these tests were computed at (the pack is aged by it). */
+  now: Instant;
   hints: EngineHints;
 };
 
@@ -478,7 +482,11 @@ export class PanelController {
       const hints = packToEngineHints({ pack: p.pack, trust: p.trust, offer, intent, now, zone: 'UTC', engine: { evaluate, planExits } });
       if (hints.applicability === 'does_not_apply') return null;
       const cw = p.pack.createdWith;
-      return { packId: p.pack.packId, version: p.pack.version, trust: p.trust, digest: p.digest, provider: cw.provider, ...(cw.provider === 'developer-authored' ? { tooling: cw.tooling } : {}), hints };
+      const sc = p.pack.scope;
+      return {
+        packId: p.pack.packId, version: p.pack.version, trust: p.trust, digest: p.digest, provider: cw.provider, ...(cw.provider === 'developer-authored' ? { tooling: cw.tooling } : {}),
+        builtAt: sc.observedAt, ...(sc.validTo !== undefined ? { validTo: sc.validTo } : {}), now, hints,
+      };
     } catch { return null; }
   }
 }

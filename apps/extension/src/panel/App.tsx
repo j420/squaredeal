@@ -195,7 +195,11 @@ function TabPicker({ target, onPick }: { target: TabTargetApi; onPick: () => voi
 
 /** Pack identity for the provenance strip, only when the pack's tests ran on this offer. */
 export function packInput(t: PackTests | null | undefined): PackInput {
-  return t ? { packId: t.packId, version: t.version, trust: t.trust, digest: t.digest, provider: t.provider, ...(t.tooling !== undefined ? { tooling: t.tooling } : {}) } : null;
+  return t ? {
+    packId: t.packId, version: t.version, trust: t.trust, digest: t.digest, provider: t.provider, ...(t.tooling !== undefined ? { tooling: t.tooling } : {}),
+    // F26: pack age, aged by the controller clock the tests ran at.
+    builtAt: t.builtAt, ...(t.validTo !== undefined ? { validTo: t.validTo } : {}), now: t.now,
+  } : null;
 }
 /** The pack tests list for the Crash test (packToEngineHints output, unchanged). */
 export function packTestsInput(t: PackTests | null | undefined): PackTestsInput {
@@ -314,6 +318,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
         onIntentConfirmed={(i) => { setIntent(i); controller.setIntent(i); }}
         onSaveRecord={onSaveRecord}
         promiseTests={result?.promiseTests ?? null}
+        consentReplay
       />
       {/* F29 (step 1 notes) and F10 (step 3) render after the flow: DecisionFlow has no slot for them yet. */}
       {result ? (

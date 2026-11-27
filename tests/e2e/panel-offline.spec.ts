@@ -28,6 +28,15 @@ const hostOf = (h: Hit): string => h.sni ?? (/\r\nHost: ([^\r\n:]+)/i.exec(h.byt
 const FORBIDDEN_HOST = /(sd-canary|firebase|googleapis|generativelanguage|aiplatform|recaptcha|gstatic)/;
 /** Synthetic page text that must never leave: store and fixture strings, figures and canaries. */
 const PAGE_TEXT = ['SDCANARY', 'Brightline', '119.88', 'Fictional demo store', 'renews automatically'];
+/**
+ * F26: the bundled fixture pack's scope is observedAt 2026-11-20T00:00:00Z, validTo 2027-11-20T00:00:00Z.
+ * Expected age = whole UTC days since then by this machine's clock (either side of a midnight
+ * crossed during the run), exactly as packAge words it.
+ */
+const BUILT_MS = Date.parse('2026-11-20T00:00:00Z');
+const AGE_DAYS = [0, 1].map((k) => Math.floor((Date.now() - BUILT_MS) / 86_400_000) + k);
+const ageWords = (d: number): string => (d === 0 ? 'less than a day' : `${d} day${d === 1 ? '' : 's'}`);
+const PACK_AGE = new RegExp(`Built (${AGE_DAYS.map(ageWords).join('|')}) ago \\(2026-11-20\\); valid until 2027-11-20\\.`);
 
 let e: Env;
 /** Hosts the browser contacted on its own right after launch, before any panel or page (differential baseline). */
@@ -134,7 +143,7 @@ test('store trial A: check online, disconnect, mutate (same-meaning paraphrase) 
   await panel.close(); await store.close();
 });
 
-test('fixture shop: re-check after disconnect keeps the outcome and shows the bundled pack version, rules only, zero egress', async () => {
+test('fixture shop: re-check after disconnect keeps the outcome and shows the bundled pack version and age, rules only, zero egress', async () => {
   await openFixture(e, 'panel-honest-trial.html');
   const { panel, errors } = await openPanel();
   await pick(panel, `${FIXTURE_TITLE} — ${SHOP}`);
@@ -144,6 +153,8 @@ test('fixture shop: re-check after disconnect keeps the outcome and shows the bu
   const online = await outcome(panel);
   const packLane = panel.locator('.sd-provenance .sd-lane').nth(1);
   await expect(packLane).toContainText('pk_sd-fixture-shop-brightline v1.2.0');
+  const onlineLaneText = (await packLane.innerText()).replace(/\s+/g, ' ');
+  await expect(packLane.getByText(PACK_AGE)).toBeVisible();
 
   await e.ctx.setOffline(true);
   expect(await panel.evaluate(() => navigator.onLine)).toBe(false);
@@ -158,11 +169,13 @@ test('fixture shop: re-check after disconnect keeps the outcome and shows the bu
   await expect(packLane).toContainText('Fingerprint');
   const laneText = (await packLane.innerText()).replace(/\s+/g, ' ');
   console.log(`[observation] pack lane offline: ${laneText}`);
-  // Pack age: packLaneView renders "Built N days ago …; valid until …" only when builtAt/validTo/now
-  // reach it. The panel's packInput does not pass them yet (controller PackTests has no builtAt), so
-  // the age is recorded here as an observation, not asserted as present.
-  test.info().annotations.push({ type: 'pack-age-in-panel', description: /Built (less than a day|\d+ days?) ago/.test(laneText) ? 'shown' : 'not shown (not wired from controller)' });
-  expect(laneText).not.toMatch(/Built -\d/);
+  // F26 pack age, from the validated pack's scope.observedAt/validTo aged by the panel clock (packAge).
+  // The same text must be visible online and after the disconnect.
+  expect(laneText).toMatch(PACK_AGE);
+  expect(onlineLaneText.match(PACK_AGE)?.[0]).toBeDefined();
+  expect(laneText.match(PACK_AGE)?.[0]).toBe(onlineLaneText.match(PACK_AGE)?.[0]);
+  await expect(packLane.getByText(PACK_AGE)).toBeVisible();
+  expect(laneText).not.toMatch(/Built -\d|out of date|age is unknown/);
 
   await panel.waitForTimeout(1500);
   expect(errors, 'zero console errors under the strict CSP + Trusted Types').toEqual([]);
