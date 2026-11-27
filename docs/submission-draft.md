@@ -107,7 +107,7 @@ Further pieces, each PARTIAL in STATUS and CI-tested in rules-only mode:
   real captures never claim, so on real pages it suggests no switch.
 - **Honest View (F30):** a plain-language restatement only when every word of the quote is accounted
   for; otherwise the quote as written.
-- **Consent Replay (F14, web preview only):** choose the options and add-ons yourself with nothing
+- **Consent Replay (F14, web preview and extension panel):** choose the options and add-ons yourself with nothing
   preselected, and see neutrally whether your choice matches what the page had selected.
 - **Compare offers (F45):** in the public studio, rank fixed fictional offers within one comparable
   class and list the rest as not comparable, with reasons.

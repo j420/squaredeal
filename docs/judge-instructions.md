@@ -102,7 +102,7 @@ panel share one ordinary web page).
 appears only where every word of the cited quote is accounted for; otherwise you see the quote alone
 with a short doubt line such as "Shown as written.".
 
-**Consent Replay (F14, web preview only).**
+**Consent Replay (F14, web preview and extension panel).**
 
 1. With trial A (or `/preview/#s=mealkit-intro-a&t=2026-11-26T12:00Z&m=none`) checked and requirements
    confirmed, open **Choose for yourself, with nothing preselected**.

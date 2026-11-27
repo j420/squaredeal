@@ -73,7 +73,7 @@ It does not mean it failed.
   the *effective-time* and *access-clause* presets on trial A and an unchanged outcome for the
   *paraphrase* preset. The other presets are not recorded as outcome changes. Real Nano on mutated text
   is NOT RUN.
-- **Not mounted in the extension panel:** Consent Replay (F14, web preview only). Promise Tests (F03),
+- Consent Replay (F14) is mounted in both the web preview and the extension panel (since 66f5e0a). Promise Tests (F03),
   My Subscriptions (F38) and the portfolio (F46) are now mounted in the panel; F38/F46 work over the
   in-memory record store only (no persistence).
 - **Cross-merchant compare (F45)** exists only in the public studio, on fixed fictional synthetic
@@ -111,7 +111,7 @@ It does not mean it failed.
   panel shows only the shown option's own search with a note naming the options not compared; there,
   "No plan works" becomes "Depends", and a working plan is worded "Matches for the option shown" (a
   scoped claim; coverage stays incomplete). Discount dependencies are not modelled.
-- **Consent Replay (F14):** web preview only, not mounted in the extension panel. The "could not be
+- **Consent Replay (F14):** in the web preview and the extension panel. The "could not be
   read, so it can't be compared" path is unit-tested on the real extractor only; no preview page
   reaches it. No score is given.
 - **Honest View (F30):** a plain-language restatement is shown only when every word of every cited
