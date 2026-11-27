@@ -14,6 +14,8 @@ It does not mean it failed.
 | Hosted deploy (Firebase Hosting) | **NOT RUN** |
 | Desktop Chrome side-panel flow | **NOT RUN** |
 | GitHub Actions CI | **NOT RUN** (configured only) |
+| Studio Case File (C3) payloads to the cloud | **Not sent**: the real adapter refuses them (lead decision; owner approval needed) |
+| Bundled policy pack | Synthetic developer-authored fixture (AI coding assistant), test build only, **not owner-reviewed** |
 
 ## Real AI runtime
 
@@ -59,22 +61,26 @@ It does not mean it failed.
   end-to-end tests open the panel as a full tab and simulate the `activeTab` grant with host permissions
   for the fictional fixture origin. The real toolbar-click → side panel → `activeTab` flow has to be
   checked manually in desktop Chrome. That check is NOT RUN.
-- **Packs are not loaded by the panel yet** (F23 PARTIAL). The panel and the web preview pass no pack,
-  and no reviewed bundled pack exists, so cloud candidate tests are never run against your intent (F01).
+- **Only a synthetic fixture pack is loaded** (F01, F23 PARTIAL). The test build bundles one pack: a
+  developer-authored synthetic test fixture written with an AI coding assistant, not cloud output and
+  **not owner-reviewed**. It loads as "bundled-unreviewed", so none of its results is definite, and its
+  scope is the test harness's fictional shop origin only (nothing shows on other sites, including a
+  local `localhost` store). Release and control builds ship no pack. No reviewed pack exists, the web
+  preview loads no pack, a studio pack cannot be imported into the panel, and accepted real cloud
+  candidate tests (G0c) are NOT RUN.
 - **Clause mutation (F28) is PARTIAL.** A page change marks the result STALE and a re-check reads the
   new revision; this is proven end to end. STATUS's real-store measurement records outcome changes for
   the *effective-time* and *access-clause* presets on trial A and an unchanged outcome for the
   *paraphrase* preset. The other presets are not recorded as outcome changes. Real Nano on mutated text
   is NOT RUN.
-- **"Show on page" is not implemented** (F25). Evidence quotes are shown in the panel but not
-  highlighted on the merchant page.
-- **Not mounted in the extension panel:** Promise Tests (F03, web preview only), the subscriptions
-  ledger (F38) and the commitment portfolio (F46). F38/F46 are pure logic with unit/property tests and a
-  jsdom-tested component; they have no real-browser run.
+- **Not mounted in the extension panel:** Consent Replay (F14, web preview only). Promise Tests (F03),
+  My Subscriptions (F38) and the portfolio (F46) are now mounted in the panel; F38/F46 work over the
+  in-memory record store only (no persistence).
 - **Cross-merchant compare (F45)** exists only in the public studio, on fixed fictional synthetic
   offers. Comparing your own saved private offers in the extension is not built.
-- **Not started or blocked:** F14, F36, F41 are NOT_STARTED; F44, F47–F50 are BLOCKED on external
-  approvals. F13, F19, F21, F26 are IN_PROGRESS. See the feature table in STATUS.
+- **Not started or blocked:** F41 (Disclosure Score) is NOT_STARTED: there is no rubric or code. F44,
+  F47–F50 are BLOCKED on external approvals. F19, F21 and F26 are IN_PROGRESS. See the feature table in
+  STATUS.
 
 ### Documented residuals of the PARTIAL H slices
 
@@ -94,8 +100,42 @@ It does not mean it failed.
   heuristic. It never clicks Buy and never submits.
 - **Promise Tests (F03):** only exact "cancel anytime" phrases scoped to the selected plan are tested;
   paraphrases are skipped. Region, audience or review words that fall **outside the built-in lists**
-  still pass the scope check. Web preview only.
-- **Subscriptions/portfolio (F38/F46):** see above; persistent storage is off.
+  still pass the scope check. In the web preview and the extension panel; on a local dev server the
+  store's demo controls are read with the page, and the effect of that is untested.
+- **Subscriptions/portfolio (F38/F46):** in-memory record store only; persistent storage is off until
+  the F33 owner restart test.
+- **Option search (F13):** "Switch to <option>" is offered only when the option list is complete and a
+  plan is robust. Real captures never claim a complete option list, so on real pages the panel says it
+  may not have seen every option and suggests no switch. When the engine's candidate cap is hit, the
+  panel shows only the shown option's own search with a note naming the options not compared; there,
+  "No plan works" becomes "Depends", and a working plan is worded "Matches for the option shown" (a
+  scoped claim; coverage stays incomplete). Discount dependencies are not modelled.
+- **Consent Replay (F14):** web preview only, not mounted in the extension panel. The "could not be
+  read, so it can't be compared" path is unit-tested on the real extractor only; no preview page
+  reaches it. No score is given.
+- **Honest View (F30):** a plain-language restatement is shown only when every word of every cited
+  quote is accounted for; otherwise the quote alone is shown with a doubt line (on the store, the trial
+  renewal and the meal-kit "Today's charge" rows are quote-only). The word lists are English only,
+  add-on fields are not restated, and the on-device model explanation (N5) is not built.
+- **Escape Hatch (F36):** rules only, on an exact English whole-sentence allowlist. Most real
+  merchants' confirmation wording will read as unknown, and the panel then asks you which screen it
+  is. A separate brand-name block on the page is not detected (the record's site binding still
+  applies). Tested on the store's fictional 5-screen flow only. On-device classification (N7) is NOT
+  RUN (G0b). STATUS records that one F36 test run was misreported as clean (1 failure at `ffff00b`); it
+  was corrected and re-verified at `813c7a6`.
+- **Case File (F37):** the studio view is synthetic only. The real cloud adapter refuses C3 payloads
+  (lead decision: not widened without owner approval, because edited fields could carry personal
+  data), so a real C3 review is NOT RUN (G0c). The local request draft in the panel is template-based.
+- **Privacy meter (F39):** counts cover this panel only, for this session. The service worker and the
+  content script are not counted. Source per run and approved semantic field bytes are not shown. Real
+  Nano figures are NOT RUN (G0b).
+- **Inference source badge (F40):** the "non-on-device result is discarded" path is proven with a
+  mocked SDK only (logic tests, not inference). Real `on_device` metadata is NOT RUN (G0b).
+- **Offline (F26, IN_PROGRESS):** an offline re-check gives the same outcome rules-only, with zero
+  page-text egress; pack age and staleness are unit-tested but **not shown in the panel**. Offline on
+  real Nano is NOT RUN (G0b).
+- **Disclosure Score (F41, NOT_STARTED):** no rubric and no code. The image verdict part (N6) also
+  needs real multimodal Nano (G0b) and a CSP decision.
 
 - **Capture limits:** text hidden by an overlay is not detected. Contrast against background images or
   gradients, and `oklch()`/`color()` colours, count as unknown and pass. Shadow DOM and iframes are not
@@ -139,7 +179,10 @@ It does not mean it failed.
 - STATUS lists several review fixes as in flight: zone-unknown reminders, correction chains and
   drafts (G4).
 - The merchant request draft is local and template-based. The user copies and sends it themselves. The
-  synthetic cloud drafting step (C3) is NOT STARTED.
+  synthetic cloud review step (C3) exists only as the studio's synthetic Case File view; the real cloud
+  adapter refuses C3 sends, and a real C3 run is NOT RUN (see Case File above).
+- An Escape Hatch event is your own report of what a screen said, added only when you click. It is
+  not a confirmation from the merchant.
 
 ## Privacy testing blind spots
 

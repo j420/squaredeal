@@ -20,7 +20,10 @@ Square Deal is split into two builds that never share an AI runtime:
    validated model output into a data-only *test pack*. **No real cloud call has been made (G0c NOT
    RUN)**; the cloud steps are tested with labelled fake generators only. The studio also has a
    **Compare offers** view (F45) that runs the deterministic engine in the page on fixed fictional
-   offers, with no cloud call.
+   offers, with no cloud call, and a **Case File (synthetic)** view (F37) that shows and freezes the
+   exact C3 payload for two fictional cases. The real cloud adapter **refuses C3 payloads** (they are
+   not in its public allowlist), so the studio does not send them to the cloud. That is a lead
+   decision; widening it needs owner approval.
 
 The **fictional test store** (`apps/web/store`) is a third, static page, and the **web preview**
 (`apps/web/preview`) puts the store and the extension's own capture, rules, engine and panel UI on one
@@ -30,9 +33,15 @@ page, rules-only. Neither has AI, and both have `connect-src 'none'` in their ho
 The bridge between the two halves is the **pack**: a JSON data file (no code) with a SHA-256 digest
 over its canonical (JCS) form. A pack can only add tests and scenarios to the private engine. It
 cannot make a result stronger by itself, and an imported pack is always treated as an unreviewed
-candidate ([`packages/extract/src/pack`](../packages/extract/src/pack)). Current state: the pack
-builder, validator and importer are merged with CI tests, but the extension panel and the web preview do
-**not** yet load packs, and no reviewed pack exists (F23 is PARTIAL in STATUS).
+candidate ([`packages/extract/src/pack`](../packages/extract/src/pack)). Trust comes only from
+provenance ([ADR-0007](ADR/0007-pack-trust-and-provenance.md)): a bundled pack is "bundled-reviewed"
+only if its digest has an owner manifest entry, and none exists. Current state (F01, F23 PARTIAL): the
+**test build** bundles one pack (`apps/extension/src/panel/packs/`), re-validated at panel load with the
+shared importer, and the panel runs its candidate tests against the confirmed intent, on the device.
+That pack is a **developer-authored synthetic test fixture** written with an AI coding assistant, not
+cloud output and **not owner-reviewed**, so it loads as "bundled-unreviewed" and no result from it is
+definite. Release and control builds ship no pack (`verify:release` checks). The web preview loads no
+pack, and a pack exported from the studio cannot be imported into the panel yet.
 
 ```mermaid
 flowchart LR
@@ -45,7 +54,8 @@ flowchart LR
       Nano["Gemini Nano via<br/>Firebase AI Logic<br/>ONLY_ON_DEVICE"]
       Rules["extract: rules +<br/>exact-quote validator"]
       Engine["engine: pure<br/>commitment solver"]
-      Records["records: receipts,<br/>reconciliation, ICS, drift re-check<br/>(in memory in the panel)"]
+      Records["records: receipts,<br/>reconciliation, ICS, drift re-check,<br/>My Subscriptions<br/>(in memory in the panel)"]
+      Fixture["Bundled synthetic fixture pack<br/>(test build only, not owner-reviewed)"]
     end
     Page -- "user click: inject + capture" --> CS
     CS -- "CaptureResult (validated)" --> Panel
@@ -61,13 +71,14 @@ flowchart LR
   subgraph Hosted["Firebase Hosting (public; not deployed yet)"]
     Store["Fictional test store<br/>(no AI, connect-src 'none')"]
     Preview["Web preview<br/>(rules-only, connect-src 'none')"]
-    Studio["Policy studio<br/>+ Compare offers (engine only)"]
+    Studio["Policy studio<br/>+ Compare offers (engine only)<br/>+ Case File (synthetic; C3 not sent)"]
   end
   Cloud["Gemini (cloud) via<br/>Firebase AI Logic + App Check<br/>(real run: NOT RUN)"]
   Studio -- "allowlisted synthetic/public text only" --> Cloud
   Cloud -- "candidate facts / tests" --> Studio
   Studio -- "validated pack (JSON data)" --> PackFile["Pack file"]
-  PackFile -. "planned: import as candidate<br/>(not wired into panel yet)" .-> Engine
+  PackFile -. "planned: import as candidate<br/>(studio pack import not wired)" .-> Engine
+  Fixture -- "candidate tests" --> Engine
   Store -. "opened by the user in a tab" .-> Page
 ```
 
@@ -77,14 +88,14 @@ flowchart LR
 |---|---|---|
 | `packages/domain` | Contracts: money (integer minor units, BigInt), time points with precision and zone, evidence, `Fact<T>`, offer, intent, decision, inference, capture, pack, receipt | Leaf; no IO |
 | `packages/engine` | Pure commitment solver: enumerates modeled worlds, finds witnesses and breakpoints, plans exits, computes totals, ranks clarifications, tests "cancel anytime" promises (F03), compares offers (F45) | Imports only `domain`; no network, DOM, storage, clock or randomness (ESLint + dependency-cruiser) |
-| `packages/extract` | Deterministic rules extractor, proposal validator (exact quotes; numbers re-parsed from the quote), compiler to an `Offer` + evidence registry, N1 prompt spec, and pack build/validate/import | Pure (`extract-pure` rule) |
+| `packages/extract` | Deterministic rules extractor, proposal validator (exact quotes; numbers re-parsed from the quote), compiler to an `Offer` + evidence registry, cancel-screen classifier (F36, `packages/extract/src/cancel-step.ts`), N1 prompt spec, and pack build/validate/import | Pure (`extract-pure` rule) |
 | `packages/ai-local` | Guarded on-device adapter (`firebase/app` + `firebase/ai` only) | Never imports `ai-cloud` |
-| `packages/ai-cloud` | Studio-only cloud adapter and C1/C2 prompt specs | Never imported by the extension |
+| `packages/ai-cloud` | Studio-only cloud adapter (public-corpus allowlist; refuses C3 payloads) and C1/C2/C3 prompt specs | Never imported by the extension |
 | `packages/ui` | Presentational React components and view-models | No AI, network or storage |
-| `packages/records` | Event-sourced receipts, reconciliation, AES-GCM envelope store (not enabled in the panel), ICS builder, request draft, subscriptions ledger and portfolio (F38/F46, not mounted in the panel) | No `ai-local`, `ai-cloud`, `ui`, apps or Firebase imports |
+| `packages/records` | Event-sourced receipts, reconciliation, AES-GCM envelope store (not enabled in the panel), ICS builder, request draft, subscriptions ledger and portfolio (F38/F46, shown in the panel over the in-memory store) | No `ai-local`, `ai-cloud`, `ui`, apps or Firebase imports |
 | `packages/testkit` | Fakes, canaries, egress sink helpers | Never shipped (`testkit-never-shipped` rule + bundle scan) |
-| `apps/extension` | MV3 extension: panel, service worker (side-panel wiring only), on-click content scripts for capture, text selection (Evidence Hunter, F08) and one guarded demo-store action (Disarm, F32) | Permissions exactly `sidePanel`, `scripting`, `activeTab`; no host permissions; `externally_connectable` empty; never imports `ai-cloud` (`extension-no-cloud` rule) |
-| `apps/web` | Fictional store, web preview and policy studio | Separate CSPs per path (`firebase.json`); never imports `ai-local` |
+| `apps/extension` | MV3 extension: panel, service worker (side-panel wiring only), on-click content scripts for capture (also used by the Escape Hatch, F36), text selection (Evidence Hunter, F08), read-only Show on page (F25) and one guarded demo-store action (Disarm, F32) | Permissions exactly `sidePanel`, `scripting`, `activeTab`; no host permissions; `externally_connectable` empty; never imports `ai-cloud` (`extension-no-cloud` rule) |
+| `apps/web` | Fictional store (checkout scenarios and a fictional cancellation flow), web preview (rules-only; Promise Tests, Consent Replay, Show on page) and policy studio (pipeline, Compare offers, Case File) | Separate CSPs per path (`firebase.json`); never imports `ai-local` |
 
 Boundaries are enforced by `.dependency-cruiser.cjs`, `eslint.config.js` and the post-build audit
 `scripts/verify-release.mjs` ([ADR-0002](ADR/0002-boundaries.md)).
@@ -108,7 +119,7 @@ None of this has been exercised against a real on-device model yet: in the build
 `LanguageModel.availability()` reports `unavailable`, so the guard refuses and the rules path runs.
 The real-Chrome canary run with real Nano is part of G0b (NOT RUN).
 
-## The one page action (Disarm, F32)
+## Page actions: Disarm (F32) and Show on page (F25)
 
 The extension is read-only with one exception. On the fictional demo store only (origins fixed at
 build time plus the `/store/` path), Disarm can untick one optional add-on checkbox. It requires a
@@ -116,6 +127,15 @@ preview, a single-use token, a current-revision check, and a page diff showing t
 total changed by exactly the add-on amount. Undo is offered only from a clean verified state. It never
 clicks Buy, never submits a form and never navigates. On any other origin the panel shows guidance
 text only. Residuals are listed in [`known-limitations.md`](known-limitations.md).
+
+**Show on page (F25)** is not a content change. On the user's click, the content script takes a fresh
+snapshot (the revision must match), requires the quote to match exactly once in the visible text, does
+nothing while focus is in a form field, and then only sets the document selection and scrolls. It
+makes no DOM write, adds no CSS or listeners and needs no new permission. The merchant page can
+observe the selection and scroll ([`privacy-threat-model.md`](privacy-threat-model.md), T16). The web
+preview uses the CSS Custom Highlight API instead. The **Escape Hatch (F36)** reuses the on-click
+capture and never acts on the page; it adds a record event only on the user's explicit click, as the
+user's report.
 
 ## Decision states
 

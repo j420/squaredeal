@@ -11,15 +11,22 @@
   came from the deterministic **rules-only** path.
 - **Real Firebase AI Logic cloud + App Check: NOT RUN** (G0c, the owner's Firebase project). The
   studio's cloud steps have been tested only with labelled fake generators.
+- **The studio does not send Case File (C3) payloads to the cloud.** The real cloud adapter refuses
+  them before any request. This is a lead decision; changing it needs owner approval.
 - **Release extension build: BLOCKED** (owner config). You can build and load the **test build** instead.
 - **Hosted deploy: NOT RUN.** Until the owner deploys, run the pages locally (below).
+- **The bundled policy pack** in the test build is a **developer-authored synthetic test fixture**,
+  written with an AI coding assistant. It is in the test build only, it is not cloud output, and it is
+  **not owner-reviewed**, so none of its results is definite.
 
 Everything you see uses **fictional merchants and synthetic text**. Square Deal never places an order,
 never submits a form and never cancels anything. Its results describe a model of the page under stated
 assumptions. They are not legal advice and not a merchant guarantee.
 
-The steps in Parts 1–3 work today from a checkout of the repository, without any owner action. Steps
-marked **[OWNER: …]** need something only the owner can provide.
+The steps in Parts 1–3 work today from a checkout of the repository, without any owner action. They
+are covered by automated tests on the built pages. Part 4 (the extension) is covered by automated
+tests with the panel opened as a tab on a fixture origin; steps that depend on the desktop side panel
+or on the owner are marked **[OWNER: …]**.
 
 ---
 
@@ -59,8 +66,8 @@ extension to use on-device AI on your own pages"*.
 What it is: the extension's own page-reading code, its fixed English rules, the deterministic engine
 and the same panel UI, running in this page. What it is not: there is **no AI model** here (the
 provenance strip always says **Rules only**), it reads only the fictional store on the same page, it
-keeps no records, and it does not demonstrate the extension's isolation (store and panel share one
-ordinary web page).
+keeps no records, it loads no pack, and it does not demonstrate the extension's isolation (store and
+panel share one ordinary web page).
 
 **The core story (annual trial).**
 
@@ -72,21 +79,40 @@ ordinary web page).
    **Confirm requirements**.
 4. **Crash test**: for version A it shows **Conflicts**, naming the $119.88 renewal on the trial end
    date.
-5. **FutureLab** (*Try a different cancellation time*): type an exact UTC time and press Enter, or use
+5. **Show on page (F25).** Under a quoted sentence, click **Show on page**. The store text that the
+   quote came from is highlighted and scrolled into view (CSS Custom Highlight; the page is not
+   rewritten). It works only when the quote matches exactly once in the visible store text; otherwise
+   the panel says why. After you edit the page in the mutation lab, the button goes away and the result
+   is marked stale.
+6. **FutureLab** (*Try a different cancellation time*): type an exact UTC time and press Enter, or use
    the hour/day buttons. The total is recomputed by the engine (no AI): $0.00 before the cutoff,
    $119.88 after the renewal, and a range inside the 72-hour processing window. A time outside the
    horizon gives an inline error.
-6. Pick *version C* (unclear effective time) from **Checkout scenario** and check again: the exit plan
+7. Pick *version C* (unclear effective time) from **Checkout scenario** and check again: the exit plan
    says **Depends**. Pick *version D* (no renewal price): the crash test says **Depends** and never
    treats the price as $0, and *Fill the gap* asks the top open question.
-7. **Judge challenge**: apply a preset or a free edit in the mutation lab. The panel marks the result
+8. **Judge challenge**: apply a preset or a free edit in the mutation lab. The panel marks the result
    **Page changed — check again**. Click **Check this page** to analyse your text. In our real-store
    measurement on version A (STATUS), the *effective-time* and *access-clause* presets changed the
    outcome and the *paraphrase* preset did not. The other presets are not recorded as outcome changes.
-8. **Reset this scenario and the demo clock** restores the page (the panel then shows *Page changed*).
+9. **Reset this scenario and the demo clock** restores the page (the panel then shows *Page changed*).
 
-**Promise Tests (F03, web preview only).** These test exact "You can cancel at any time." wording
-against the page's own processing, deadline and fee terms at three cancellation times.
+**Plain-language view (F30).** After step 3, open **Plain-language view of the terms**. A restatement
+appears only where every word of the cited quote is accounted for; otherwise you see the quote alone
+with a short doubt line such as "Shown as written.".
+
+**Consent Replay (F14, web preview only).**
+
+1. With trial A (or `/preview/#s=mealkit-intro-a&t=2026-11-26T12:00Z&m=none`) checked and requirements
+   confirmed, open **Choose for yourself, with nothing preselected**.
+2. The options and add-ons are listed with nothing ticked, each with the page's own quote. Choose an
+   option (and add-ons if you want) and click **Confirm my choice**.
+3. The panel says neutrally whether your choice is the same as what the page had selected, or names
+   both. There is no score. The store page, its price and its terms do not change. **Skip this** records
+   nothing. Your choice is kept in the panel only; it is not saved or sent.
+
+**Promise Tests (F03).** These test exact "You can cancel at any time." wording against the page's own
+processing, deadline and fee terms at three cancellation times.
 
 1. Open `/preview/#s=stream-monthly-b&t=2026-11-26T12:00Z&m=none`, check the page and confirm
    requirements as in steps 2–3. The **Promise tests: "cancel anytime"** card shows **Holds, Holds,
@@ -97,8 +123,8 @@ against the page's own processing, deadline and fee terms at three cancellation 
    3 Dec 2026 at 12:00 UTC can still be taken, citing the "up to 72 hours to process" sentence.
 3. Paraphrased wording (for example "Cancel whenever you like") is not tested, on purpose.
 
-Promise Tests are not in the extension panel yet. They are a model-based check of the page's terms
-against each other, not a statement by the merchant.
+Promise Tests are a model-based check of the page's terms against each other, not a statement by the
+merchant. The same card is in the extension panel (Part 4).
 
 ## Part 2: the store alone (`/store/`)
 
@@ -107,7 +133,15 @@ analysis and no answer key; a test checks that the store bundle carries no decis
 **Checkout scenario** to see the 14 scenarios (annual trial A–I, meal box A–B, Stream Box A–C) and the
 mutation lab to edit clauses. **Start free trial** and similar buttons only show a notice.
 
+The store also has a **fictional account page with a cancellation flow** (5 screens), used by the
+Escape Hatch in Part 4: click **Open the fictional account page (cancellation flow)** in the demo
+controls, or open `/store/#v=account&c=c1&t=2026-11-26T12:00Z`. Its own buttons (**Cancel plan**,
+**Continue to cancel**, **Confirm cancellation**) only move between screens; nothing is submitted,
+cancelled or sent. **Back to the fictional checkout** returns to the checkout.
+
 ## Part 3: policy studio (`/studio/`)
+
+The studio has three views: **Policy pipeline**, **Compare offers** and **Case File (synthetic)**.
 
 **Compare offers (F45), works without any cloud set-up.** Click **Compare offers**. The view ranks
 fixed, fictional synthetic offers with the deterministic engine running in the page (no cloud call,
@@ -115,6 +149,18 @@ no free-text input). By default the two annual memberships are ranked by worst-c
 then $119.88), and two offers are listed as *Not comparable* with a reason. Choose the intent *One
 box, at most $25* and the billing structure *one-time* to rank the $26.99 one-time box. Each figure
 links to the quote it rests on. Saved private offers in the extension are not part of this.
+
+**Case File (synthetic) (F37), works without any cloud set-up, up to the send step.**
+
+1. Click **Case File (synthetic)**. Choose one of the two fictional cases. The page shows the typed
+   fields that would be sent (dates, amounts, a renewal-terms enum and two fixed fictional labels; no
+   page text, quotes or free text) and *exactly* the canonical JSON payload.
+2. Click **Approve this payload**. Edit one of the fact fields: the approval no longer matches, and the page asks
+   you to approve again.
+3. **Send approved payload (C3)** is disabled with "Disabled: cloud not configured." That is the
+   expected state. Even with the owner's cloud config, the real cloud adapter **refuses** C3 payloads
+   before any request (lead decision; owner approval needed to change it). Drafts shown in our tests
+   come from a generator labelled "Test generator (not a real model)", reachable only in tests.
 
 **Cloud pipeline (C1/C2 → pack).** Without the owner's Firebase config the status line reads **"Cloud
 not configured"**: no cloud request can be made and no AI output is shown. That is the expected state
@@ -131,8 +177,8 @@ today.
    **Export pack JSON**. The pack shows its id, version and digest.
 
 The studio sends only its listed synthetic/public documents and fixed options. It cannot send your own
-text. The extension panel does not import packs yet, so the bridge from a studio pack into the private
-analysis cannot be shown end to end.
+text. The extension panel cannot import a studio pack yet, so the bridge from a studio pack into the
+private analysis cannot be shown end to end.
 
 ---
 
@@ -142,7 +188,8 @@ analysis cannot be shown end to end.
 
 1. After `pnpm build` (Part 0), open `chrome://extensions`, turn on **Developer mode**, click **Load
    unpacked** and choose `apps/extension/dist/test`. Its name is "Square Deal (TEST BUILD — not for
-   release)". It has the same code and CSP as a release, plus developer test pages.
+   release)". It has the same code and CSP as a release, plus developer test pages and the bundled
+   synthetic fixture pack.
 2. Pin Square Deal to the toolbar.
 
 Do **not** load `apps/extension/dist/control`. It has its privacy CSP removed on purpose, for leak tests.
@@ -178,14 +225,40 @@ Chrome has not been verified (NOT RUN). [OWNER: confirm each step below in deskt
 5. Enter requirements as in Part 1 step 3, then **Review requirements** and **Confirm requirements**.
 6. Read the crash test, FutureLab and exit plan as in Part 1. If a question is shown under *Fill the
    gap*, answer it; the next question changes.
-7. **Keep a record.** Click **Save a record on this device**. Then try **I requested cancellation**,
+7. **Show on page (F25).** Click **Show on page** under a quote. Square Deal asks the page to select
+   that sentence and scroll to it. It does nothing if your cursor is in a form field on the page, if the
+   page changed since the check, or if the quote is not exactly once in the visible text; the panel says
+   which. It does not change the page's content, but the page can see the selection and the scroll.
+8. **Promise Tests (F03).** Switch the store to `/store/#s=stream-monthly-b&t=2026-11-26T12:00Z&m=none`,
+   check the page again and confirm requirements: **Holds, Holds, Holds**. With
+   `stream-monthly-c`: **Holds, Holds, Fails**. With `stream-monthly-a` there is nothing to test.
+9. **Keep a record.** Click **Save a record on this device**. Then try **I requested cancellation**,
    **I saw a cancellation confirmation** or **I saw a charge**. A request is not treated as an
    effective cancellation. Try **Ask the merchant** for a local draft you can copy, and **Download
    calendar reminder (.ics)**. Records live in the panel's memory only and are gone when it closes.
+10. **My Subscriptions (F38, with F46).** The **My subscriptions** card lists the saved record, with
+    the next known charge only when every saved scenario agrees, and observed totals per currency.
+    **Delete this record** asks for a second click (**Delete permanently** or **Keep**). Memory only.
+11. **Escape Hatch (F36).** With a record saved, click **Open the fictional account page
+    (cancellation flow)** in the store's demo controls. In the panel, open **Cancelling? See what this
+    screen appears to be** and click **Read this screen**. The panel names what the screen appears to be
+    (for example *An offer to keep your plan*), with the page's quote. It shows no link, no step count
+    and never presses anything on the page. Move through the flow with the page's own buttons and read
+    each screen. On *Request received* the panel offers **Add to my record: I requested cancellation**;
+    on *Cancellation complete*, **Add to my record: I saw a cancellation confirmation**. Nothing is added
+    unless you click, and it is recorded as your report. On a screen it cannot classify (such as the
+    checkout) it asks **I can't tell — which screen is this?**.
 
 On a local dev server the store's own demo-control panel is read along with the page, because the
-content script skips it only on the store origins fixed at build time. Its effect on results there is
-untested.
+content script skips it only on the store origins fixed at build time. Our automated tests ran on a
+fixture origin where it is skipped. Its effect on results on `localhost` (including steps 8 and 11) is
+untested. **[OWNER: confirm steps 7, 8, 10 and 11 on the local or hosted store in desktop Chrome.]**
+
+**Bundled test-pack tests (F01, F23): not visible on the local store.** The bundled fixture pack is
+scoped to the test harness's fictional shop origin, so on `localhost` the panel shows no pack tests.
+In our automated tests on that origin, the crash test shows **Extra tests from a bundled test pack
+(not yet reviewed by the owner)**, says no result from it is definite, and the main result is the same
+with or without it.
 
 ### 4d. Optional: features tested only in the automated harness
 
@@ -195,7 +268,8 @@ desktop Chrome side panel.
 - **Evidence Hunter (F08).** When the panel asks a question, the *Find it in the merchant's terms*
   card asks you to select the answering sentence on the same site and press **Use selected text**,
   then confirm. Text is used only if it is clearly in scope for the checkout plan; otherwise the panel
-  says why it refused. Text from another host is refused.
+  says why it refused. Text from another host is refused, and so is a selection Square Deal made itself
+  with Show on page.
 - **Drift Watch (F34).** After saving a record, edit the plan price with the mutation lab's free edit,
   then click **Check this page again for changes**. The record says *Price change detected* and shows
   the saved and current quotes. Before any edit it says the page is consistent with your saved terms.
@@ -204,6 +278,8 @@ desktop Chrome side panel.
   build on `localhost` shows guidance text only. Fill in once a build for the hosted store origin
   exists.]** On that origin, choose the preselected add-on scenario (version G), **Preview untick**,
   then **Confirm: untick it**; the panel verifies the new total and offers **Undo (tick it again)**.
+
+Not in the extension panel: Consent Replay (F14, web preview only). Not built: Disclosure Score (F41).
 
 ### 4e. Reset
 
