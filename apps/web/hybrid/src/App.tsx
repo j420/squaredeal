@@ -148,13 +148,18 @@ export function App({ status, clock }: { status: HybridUiStatus; clock: () => nu
     current.current = fixtureId;
     setCheck(null); setBaseline(null);
     if (!fixture) return;
-    void verifyFixture(fixture).then((c) => { if (current.current === fixture.id) setCheck(c); });
-    void baselineOutcome(fixture).then((b) => { if (current.current === fixture.id) setBaseline(b.engine); });
+    // Async results never update an unmounted view (or one that has moved to another fixture).
+    let live = true;
+    void verifyFixture(fixture).then((c) => { if (live && current.current === fixture.id) setCheck(c); });
+    void baselineOutcome(fixture).then((b) => { if (live && current.current === fixture.id) setBaseline(b.engine); });
+    return () => { live = false; };
   }, [fixtureId, fixture]);
 
   useEffect(() => {
     if (status.state !== 'ready') return;
-    void status.model.deviceAvailability().then(setDevice);
+    let live = true;
+    void status.model.deviceAvailability().then((d) => { if (live) setDevice(d); });
+    return () => { live = false; };
   }, [status]);
 
   const run = async (mode: HybridMode): Promise<void> => {
