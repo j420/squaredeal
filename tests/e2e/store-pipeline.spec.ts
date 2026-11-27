@@ -42,6 +42,7 @@ const CASES: Case[] = [
   { scenario: 'trial-annual-a', mutation: 'access-clause' },
   { scenario: 'trial-annual-a', mutation: 'remove-price' },
   { scenario: 'trial-annual-a', mutation: 'paraphrase' },
+  { scenario: 'trial-annual-a', mutation: 'change-total' },
   { scenario: 'trial-annual-a', mutation: 'none', access: true },
   { scenario: 'trial-annual-a', mutation: 'access-clause', access: true },
   { scenario: 'mealkit-intro-a', mutation: 'none', meal: true },
@@ -302,6 +303,42 @@ test('F28: a same-meaning paraphrase keeps the rendered outcome of unmutated A',
   const a = await get(A), p = await get('trial-annual-a + paraphrase');
   expect(outcome(p)).toBe(outcome(a));
   expect(p.plain.find((x) => x.topic === 'The renewal price and schedule (Annual)')).toMatchObject({ paraphrase: '', doubt: expect.stringContaining('only the original text is shown') });
+});
+
+// ── WP4 (F28): the change-total preset, and the outcome change of EVERY preset vs unmutated A ──
+test('F28 change-total: the added "Service fee (charged today) $1.99" is never dropped — today’s charge becomes unknown, not $0.00', async () => {
+  const a = await get(A), o = await get('trial-annual-a + change-total');
+  // Baseline A binds today's charge from the page ("Due today $0.00").
+  expect(fig(a, /^Due now/)).toBe('$0.00');
+  // With the fee the rules path cannot bind the page total to the plan, so nothing claims $0.00 today.
+  expect(fig(o, /^Due now/)).toBe('unknown');
+  expect(fig(o, /^Minimum/)).toBe('unknown');
+  expect(o.total.unknowns).toContain('Unknown amounts are not counted as zero.');
+  expect(o.total.unknowns).toMatch(/today’s charge \(Annual\)/);
+  expect(o.before.statements[0]).toBe('Today’s charge is unknown: part of it isn’t stated on the page.');
+  expect(o.before.cost).toMatch(/^Total: Unknown — some charges aren’t stated clearly\./);
+  expect(o.panelText).not.toContain('Today you pay $0.00.');
+  expect(o.crash.pill).not.toBe('Matches');
+  // "There are no other charges." is gone from the page with the fee, so extra fees are not stated as none.
+  expect(o.plain.find((p) => p.topic === 'Shipping, tax and other fees (Annual)')?.doubt ?? '').not.toBe('');
+  expect(outcome(o)).not.toBe(outcome(a));
+});
+
+test('F28 every preset: outcome vs unmutated trial A is recorded; paraphrase holds, every meaning change moves the result', async () => {
+  const a = await get(A), acc0 = await get('trial-annual-a [needs access 6d]');
+  const rows: { preset: string; baseline: string; mutated: string; changed: boolean }[] = [];
+  const row = (preset: string, base: Observation, m: Observation): boolean => {
+    const changed = outcome(m) !== outcome(base) || fig(m, /^Due now/) !== fig(base, /^Due now/) || fig(m, /^Minimum/) !== fig(base, /^Minimum/);
+    rows.push({ preset, baseline: `${outcome(base)} due=${fig(base, /^Due now/)} min=${fig(base, /^Minimum/)}`, mutated: `${outcome(m)} due=${fig(m, /^Due now/)} min=${fig(m, /^Minimum/)}`, changed });
+    return changed;
+  };
+  expect(row('paraphrase', a, await get('trial-annual-a + paraphrase'))).toBe(false);
+  expect(row('effective-time', a, await get('trial-annual-a + effective-time'))).toBe(true);
+  expect(row('access-clause [needs access 6d]', acc0, await get('trial-annual-a + access-clause [needs access 6d]'))).toBe(true);
+  expect(row('remove-price', a, await get('trial-annual-a + remove-price'))).toBe(true);
+  expect(row('change-total', a, await get('trial-annual-a + change-total'))).toBe(true);
+  for (const r of rows) console.log(`[observation] F28 preset ${r.preset}: changed=${r.changed} | A: ${r.baseline} | mutated: ${r.mutated}`);
+  if (OUT) writeFileSync(join(OUT, 'f28-presets.json'), JSON.stringify(rows, null, 2));
 });
 
 // ── WP4 (F12): intent matching on the real meal-kit page ────────────────────────────────────────
