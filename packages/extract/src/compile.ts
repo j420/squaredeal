@@ -44,6 +44,7 @@ import {
   type FieldId, type FieldValue, type Period,
 } from './derive.js';
 import { checkCite, groundValue, indexCapture, type CaptureIndex } from './evidence-index.js';
+import { rulesClaims } from './rules.js';
 import { buildScopes } from './scope.js';
 import { candidateQuotes, clauseContext, hasForeignCurrency, lc, moneyTokens, qualifierReason } from './text.js';
 import type { Rejection } from './validate.js';
@@ -613,6 +614,7 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     for (const q of consumed.get(s.evidenceId) ?? []) { const at = t.indexOf(q); if (at >= 0) t = `${t.slice(0, at)}${stripSeriesCadence(q)}${t.slice(at + q.length)}`; }
     return hasUnparsedRecurrence(t);
   });
+  const ruleOptions = rulesClaims(capture)?.options ?? [];
   const built = prepared.map(({ o, scope, series, trialEnd }) => {
     const own = sc.optionScope(o.labelCite.evidenceId);
     const ids = sc.radios.length === 0 ? allIds : [...(own ?? []), ...pageIds];
@@ -630,6 +632,19 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
       return found;
     };
     option = { ...option, minimumTermPeriods: merge(option.minimumTermPeriods, tf.minimumTermPeriods), exitFee: merge(option.exitFee, tf.exitFee) };
+    // F28 (WP3): the frozen proposal contract drops disagreeing claims to not_stated, and a model may
+    // propose one value. The deterministic rules re-read of the SAME capture keeps disagreements: two
+    // different stated renewal amounts or periods for this option (price line vs a terms clause) make
+    // the renewal a conflict, never one definite value and never "not stated".
+    const ro = ruleOptions.find((r) => r.labelCite.evidenceId === o.labelCite.evidenceId);
+    if (ro) {
+      const amounts = distinctValues(ro.recurringAmount);
+      const periods = distinctValues(ro.recurringPeriod.filter((c) => c.value !== 'one_time'));
+      if (amounts.length > 1 || periods.length > 1) {
+        const cs = (amounts.length > 1 ? ro.recurringAmount : ro.recurringPeriod) as Claims<FieldValue>;
+        option = { ...option, recurring: conflictF(conflictRefs(idx, cs), amounts.length > 1 ? 'the page states different renewal amounts' : 'the page states different renewal periods') };
+      }
+    }
     return { ...b, option };
   });
 

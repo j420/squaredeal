@@ -1,0 +1,48 @@
+/** F28 (WP3): a renewal amount stated in a terms clause is read; disagreeing with the price line → conflict. Synthetic. */
+import { describe, expect, it } from 'vitest';
+import type { CaptureResult, OfferProposal } from '@sd/domain';
+import { compileOffer, mergeRulesAndModel, rulesExtract, validateProposal } from '../src/index.js';
+import { CTX } from './fixtures.js';
+import { storeTrial } from './store-fixtures.js';
+
+const withTerms = (c: CaptureResult, f: (t: string) => string): CaptureResult => ({ ...c, snippets: c.snippets.map((s) => (s.evidenceId === 'ev_fine' || s.evidenceId === 'ev_terms_renewal' ? { ...s, text: f(s.text) } : s)) });
+const withoutPriceLine = (c: CaptureResult): CaptureResult => ({ ...c, snippets: c.snippets.map((s) => (s.evidenceId === 'ev_annual_price' ? { ...s, text: '7-day free trial' } : s)).filter((s) => !['ev_sum_after', 'ev_terms_prices'].includes(s.evidenceId)) });
+async function annual(c: CaptureResult, model: OfferProposal | null = null) {
+  const rules = validateProposal(rulesExtract(c), c).proposal;
+  const offer = (await compileOffer(mergeRulesAndModel(rules, model), c, CTX)).offer;
+  return offer.options.find((o) => o.label === 'Annual');
+}
+const FIVE = (t: string) => t.replace('$119.88', '$5.00');
+
+describe('F28 renewal amount in a terms clause', () => {
+  it('baseline: the price line and the clause agree → one observed renewal (agreement is not a conflict)', async () => {
+    const o = await annual(storeTrial());
+    expect(o?.recurring).toMatchObject({ kind: 'observed', value: { amount: { minor: '11988' } } });
+  });
+
+  it('judge mutation: price line $119.88, clause edited to $5.00 → conflict citing both sides, never one value', async () => {
+    const o = await annual(withTerms(storeTrial(), FIVE));
+    expect(o?.recurring.kind).toBe('conflict');
+    const quotes = o?.recurring.kind === 'conflict' ? o.recurring.refs.map((r) => r.quote).join(' | ') : '';
+    expect(quotes).toContain('$5.00');
+    expect(quotes).toContain('$119.88');
+  });
+
+  it('a model proposal stating only $119.88 cannot hide the clause: still a conflict', async () => {
+    const c = withTerms(storeTrial(), FIVE);
+    const rules = validateProposal(rulesExtract(c), c).proposal;
+    const o = await annual(c, rules); // the same single-value proposal fed again as "model"
+    expect(o?.recurring.kind).toBe('conflict');
+  });
+
+  it('price line removed, clause at $5.00 → the clause is used with its evidence', async () => {
+    const o = await annual(withTerms(withoutPriceLine(storeTrial()), FIVE));
+    expect(o?.recurring).toMatchObject({ kind: 'observed', value: { amount: { currency: 'USD', minor: '500' }, period: { unit: 'calendar_year', n: 1 } } });
+    expect(o?.recurring.kind === 'observed' && o.recurring.refs.every((r) => !r.quote.includes('$119.88'))).toBe(true);
+  });
+
+  it('other conditions on the clause still reject it ("Unless you upgrade …")', async () => {
+    const o = await annual(withTerms(withoutPriceLine(storeTrial()), (t) => FIVE(t).replace('Unless you cancel before then', 'Unless you upgrade before then')));
+    expect(o?.recurring.kind).not.toBe('observed');
+  });
+});

@@ -47,11 +47,20 @@ export function checkCite(cite: Cite, idx: CaptureIndex): CiteCheck {
  * exact visible unique cite → no negating/conditional/scoping qualifier in its clause → the value
  * re-derived from the quote alone.
  */
+/**
+ * F28 (WP3): the cancellation condition of an automatic renewal ("Unless you cancel before then, your
+ * plan renews …: you will be charged $5.00 …") is what makes it a renewal, not a qualifier on its
+ * amount or period. Only this exact phrase (optionally "before then" / "before your trial ends") is
+ * set aside; any other condition, scope or negation in the clause still rejects the quote.
+ */
+export const RENEWAL_CONDITION_RE = /\b(?:unless you cancel|if you (?:have not|haven't|do not|don't) cancel(?:led)?)(?: (?:before|by) (?:then|(?:the end of )?(?:the|your) (?:free )?(?:trial|trial period|billing period|renewal date)(?: ends)?))?\b/;
+const RENEWAL_FIELDS: ReadonlySet<FieldId> = new Set<FieldId>(['recurringAmount', 'recurringPeriod']);
+
 export function groundValue(field: FieldId, cite: Cite, idx: CaptureIndex): { ok: true; cite: Cite; value: FieldValue } | { ok: false; reason: string } {
   const c = checkCite(cite, idx);
   if (!c.ok) return c;
   const norm = idx.byId.get(c.cite.evidenceId)?.norm ?? '';
-  const q = qualifierReason(norm, c.cite.quote, NEGATION_IN_VALUE.has(field), field === 'deadline', field === 'processingMaxHours');
+  const q = qualifierReason(norm, c.cite.quote, NEGATION_IN_VALUE.has(field), field === 'deadline', field === 'processingMaxHours', RENEWAL_FIELDS.has(field) ? RENEWAL_CONDITION_RE : undefined);
   if (q) return { ok: false, reason: q };
   const d = DERIVERS[field](c.cite.quote);
   if (!d.ok) return { ok: false, reason: `value_not_derivable_from_quote:${d.reason}` };
