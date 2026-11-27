@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deriveStatus } from '../src/index.js';
+import { cancelDeadline, cancellationCutoff, computeReminder, deriveStatus, reminderInputFromReceipt } from '../src/index.js';
 import { PURCHASE, RID, ev, receiptFor, usd } from './fixtures.js';
 
 describe('F17 event-sourced status', () => {
@@ -150,3 +150,113 @@ describe('F17 event-sourced status', () => {
 
   it('RID fixture sanity', () => { expect(receiptFor('intro').receiptId).toBe(RID); });
 });
+
+describe('review WP5: deriveStatus feeds the effective cancellation into reconciliation', () => {
+  const intro = receiptFor('intro');
+  const renewal = (over = {}) => ev({ eventType: 'CHARGE_OBSERVED', occurredAt: '2027-02-26T18:30:00Z', amount: usd(1499), planLabel: 'Plus monthly', source: 'user_report', ...over });
+
+  it('a renewal charge after a user-reported effective cancellation → DISCREPANCY_CANDIDATE (clarification), not RENEWAL_OBSERVED', () => {
+    const eff = ev({ eventType: 'CANCEL_EFFECTIVE_OBSERVED', occurredAt: '2027-02-20T00:00:00Z', source: 'user_report' });
+    const c = renewal();
+    const s = deriveStatus([eff, c], { receipt: intro });
+    expect(s.flags).toContain('DISCREPANCY_CANDIDATE');
+    expect(s.flags).not.toContain('RENEWAL_OBSERVED');
+    const rec = s.timeline.find((t) => t.event.id === c.id)?.reconciliation;
+    expect(rec?.modelConsistency).toBe('discrepancy');
+    expect(rec?.reasons).toContain('after_reported_cancellation');
+    // the same charge without the cancellation report is the disclosed renewal
+    expect(deriveStatus([c], { receipt: intro }).flags).toContain('RENEWAL_OBSERVED');
+  });
+
+  it('an effective cancellation without a date → that charge is unresolved (NEEDS_EVIDENCE), never "matches terms"', () => {
+    const eff = ev({ eventType: 'CANCEL_EFFECTIVE_OBSERVED', occurredAt: null, source: 'user_report' });
+    const c = renewal();
+    const s = deriveStatus([eff, c], { receipt: intro });
+    expect(s.timeline.find((t) => t.event.id === c.id)?.reconciliation?.reasons).toEqual(['cancel_effective_time_unknown']);
+    expect(s.flags).toContain('NEEDS_EVIDENCE');
+    expect(s.flags).not.toContain('RENEWAL_OBSERVED');
+  });
+
+  it('userReportDays: a cancellation reported for the renewal day itself leaves that renewal unresolved, never matched or flagged', () => {
+    const eff = ev({ eventType: 'CANCEL_EFFECTIVE_OBSERVED', occurredAt: '2027-02-26T00:00:00Z', source: 'user_report' });
+    const c = renewal({ occurredAt: '2027-02-26T00:00:00Z' });
+    const s = deriveStatus([eff, c], { receipt: intro, userReportDays: true });
+    expect(s.timeline.find((t) => t.event.id === c.id)?.reconciliation).toMatchObject({ modelConsistency: 'unresolved', reasons: ['same_day_as_reported_cancellation'] });
+    // without the day convention the stored instant (00:00) is taken literally → after the cancellation
+    expect(deriveStatus([eff, c], { receipt: intro }).timeline.find((t) => t.event.id === c.id)?.reconciliation?.reasons).toContain('after_reported_cancellation');
+  });
+
+  it('a cancellation REQUEST never changes reconciliation (request received ≠ effective)', () => {
+    const req = ev({ eventType: 'CANCEL_REQUEST_OBSERVED', occurredAt: '2027-02-20T00:00:00Z', source: 'user_report' });
+    expect(deriveStatus([req, renewal()], { receipt: intro }).flags).toContain('RENEWAL_OBSERVED');
+  });
+
+  it('userReportDays: a user-typed day (stored as its start) is a whole-day observation; observed instants are never widened', () => {
+    const noZone = receiptFor('intro', { zone: 'missing' });
+    const day = renewal({ occurredAt: '2027-02-26T00:00:00Z' });
+    const recOf = (events: ReturnType<typeof ev>[], userReportDays: boolean) =>
+      deriveStatus(events, { receipt: noZone, userReportDays }).timeline[0]?.reconciliation?.modelConsistency;
+    expect(recOf([day], true)).toBe('consistent');
+    expect(recOf([day], false)).toBe('unresolved'); // 00:00 UTC is not the modeled day in UTC+14
+    expect(recOf([renewal({ occurredAt: '2027-02-26T00:00:00Z', source: 'observed' })], true)).toBe('unresolved');
+    expect(recOf([renewal({ occurredAt: '2027-02-26T00:00:01Z' })], true)).toBe('unresolved');
+  });
+});
+
+describe('review WP5: deriveStatus exposes the saved cancellation cutoff and deadline', () => {
+  it('evidenced zone: exact cutoff (+3 months), latest safe request = cutoff − 1 s (strict "before", effective on request)', () => {
+    const intro = receiptFor('intro');
+    const d = deriveStatus([], { receipt: intro, now: '2027-01-01T00:00:00Z' }).deadline;
+    expect(d).toEqual({
+      kind: 'known', cutoff: { earliest: '2027-02-26T10:00:00Z', latest: '2027-02-26T10:00:00Z', exact: true },
+      latestSafeRequest: '2027-02-26T09:59:59Z', latestSafeRequestUnknown: null, assumptions: [], passed: 'no',
+    });
+    expect(deriveStatus([], { receipt: intro, now: '2027-02-26T10:00:00Z' }).deadline).toMatchObject({ passed: 'yes' });
+    expect(deriveStatus([], { receipt: intro }).deadline).toMatchObject({ passed: 'now_not_given' });
+    expect(deriveStatus([]).deadline).toEqual({ kind: 'no_receipt' });
+  });
+
+  it('same arithmetic as the calendar reminder (ics.ts) and the ledger cutoff', () => {
+    for (const r of [receiptFor('intro'), receiptFor('intro', { zone: 'missing' })]) {
+      const d = cancelDeadline(r, '2027-01-01T00:00:00Z');
+      const ledger = cancellationCutoff(r, '2027-01-01T00:00:00Z');
+      const ics = computeReminder(reminderInputFromReceipt(r, { bufferSec: '0', dtstamp: '1970-01-01T00:00:00Z' }));
+      if (d.kind !== 'known' || ledger.kind !== 'known' || !ics.ok) throw new Error('expected known deadlines');
+      expect(d.cutoff).toEqual({ earliest: ledger.earliest, latest: ledger.latest, exact: ledger.exact });
+      expect(d.latestSafeRequest).toBe(ledger.latestSafeRequest);
+      expect(d.latestSafeRequest).toBe(ics.at);
+    }
+  });
+
+  it('no evidenced zone: the cutoff is a range over every zone, never a single invented instant; the deadline is the earliest', () => {
+    // A purchase late on 29 Nov UTC is 30 Nov in UTC+5: "+3 months" clamps to 28 Feb at different instants.
+    const r = { ...receiptFor('intro', { zone: 'missing' }), purchaseAt: '2026-11-29T20:00:00Z' };
+    const d = cancelDeadline(r, '2027-02-28T00:00:00Z');
+    if (d.kind !== 'known') throw new Error('expected known');
+    expect(cancelDeadline({ ...r, decision: { ...r.decision, zoneEvidenced: true } })).toMatchObject({ cutoff: { exact: true } });
+    expect(d.cutoff.exact).toBe(false);
+    expect(d.cutoff.earliest < d.cutoff.latest).toBe(true);
+    expect(d.passed).toBe('maybe');
+    expect(d.latestSafeRequest !== null && d.latestSafeRequest < d.cutoff.earliest).toBe(true);
+    expect(d.assumptions.join(' ')).toMatch(/time zone not evidenced/);
+  });
+
+  it('unknown processing (effective on completion): the cutoff is known but the latest safe request is not', () => {
+    const cancel = {
+      effectiveOn: { kind: 'observed' as const, value: 'completion' as const, refs: [{ evidenceId: 'ev_checkout', quote: 'complete once processed' }] },
+      processing: { kind: 'unknown' as const, missing: 'not stated', reason: 'not evidenced' },
+      cutoff: { kind: 'observed' as const, value: { kind: 'absolute' as const, at: '2027-02-20T00:00:00Z' }, refs: [{ evidenceId: 'ev_checkout', quote: 'cancel by 20 Feb 2027' }] },
+      inclusivity: { kind: 'unknown' as const, missing: 'not stated', reason: 'not evidenced' },
+      accessEnd: { kind: 'unknown' as const, missing: 'not stated', reason: 'not evidenced' },
+    };
+    const d = cancelDeadline(receiptFor('intro', { cancel }));
+    expect(d).toMatchObject({ kind: 'known', latestSafeRequest: null, latestSafeRequestUnknown: 'processing_unknown', cutoff: { earliest: '2027-02-20T00:00:00Z', exact: true } });
+  });
+
+  it('cutoff not stated → unknown with a reason; not applicable → none', () => {
+    const base = receiptFor('intro');
+    expect(cancelDeadline({ ...base, cancellation: { ...base.cancellation, cutoff: { kind: 'unknown', missing: 'x', reason: 'y' } } })).toEqual({ kind: 'unknown', reason: 'not_stated' });
+    expect(cancelDeadline({ ...base, cancellation: { ...base.cancellation, cutoff: { kind: 'not_applicable', refs: [] } } })).toEqual({ kind: 'none' });
+  });
+});
+
