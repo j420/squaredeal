@@ -34,8 +34,8 @@ describe('compareProminence', () => {
     const r = compareProminence([head, fine], 'ev_head', 'ev_fine');
     expect(r).toEqual({
       ok: true,
-      headline: { evidenceId: 'ev_head', quote: 'Due today: $0.00', visibility: 'visible', fontPx: 32, contrast: 21, opacity: 1, inInitialViewport: 'yes' },
-      subordinate: { evidenceId: 'ev_fine', quote: 'Then $119.88 per year.', visibility: 'visible', fontPx: 11, contrast: 2.85, opacity: 1, inInitialViewport: 'no' },
+      headline: { evidenceId: 'ev_head', quote: 'Due today: $0.00', visibility: 'visible', fontPx: 32, contrast: 21, drawn: 'not_checked', opacity: 1, inInitialViewport: 'yes' },
+      subordinate: { evidenceId: 'ev_fine', quote: 'Then $119.88 per year.', visibility: 'visible', fontPx: 11, contrast: 2.85, drawn: 'not_checked', opacity: 1, inInitialViewport: 'no' },
       size: { kind: 'known', headlinePx: 32, subordinatePx: 11, ratio: 0.34 },
       distance: { kind: 'known', px: 1400, direction: 'below' },
     });
@@ -64,7 +64,7 @@ describe('compareProminence', () => {
     if (!r.ok) return;
     expect(r.size).toEqual({ kind: 'unknown', missing: ['subordinate'] });
     expect(r.distance).toEqual({ kind: 'unknown', missing: ['subordinate'] });
-    expect(r.subordinate).toMatchObject({ fontPx: null, contrast: null, opacity: null, inInitialViewport: 'unknown' });
+    expect(r.subordinate).toMatchObject({ fontPx: null, contrast: null, drawn: null, opacity: null, inInitialViewport: 'unknown' });
     const both = compareProminence([sn('p', 'a'), sn('q', 'b')], 'ev_p', 'ev_q');
     expect(both).toMatchObject({ size: { kind: 'unknown', missing: ['headline', 'subordinate'] }, distance: { kind: 'unknown', missing: ['headline', 'subordinate'] } });
     // Colour without a background (image behind the text): contrast unknown.
@@ -108,5 +108,11 @@ describe('prominencePair (from a compiled offer)', () => {
     const { offer } = await compileOffer(rulesClaims(c)!, c, CTX);
     const p = prominencePair(offer);
     expect(p.ok).toBe(false);
+  });
+
+  it('drawn: hit-test state passes through; absent state with colours is not_checked (never "clear")', () => {
+    const a = sn('a', 'x', { color: BLACK, background: WHITE, drawnBackdrop: 'clear' });
+    const b = sn('b', 'y', { color: BLACK, background: WHITE });
+    expect(compareProminence([a, b], 'ev_a', 'ev_b')).toMatchObject({ headline: { drawn: 'clear' }, subordinate: { drawn: 'not_checked' } });
   });
 });

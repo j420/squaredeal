@@ -28,7 +28,8 @@ export function sizeWords(ratio: number): string {
 
 const vpWords = (t: Tri): string => (t === 'yes' ? 'on the first screen of the page' : t === 'no' ? 'outside the first screen of the page' : 'not measured');
 const missingWords = (m: readonly ('headline' | 'subordinate')[]): string => m.map((x) => (x === 'headline' ? 'the headline price' : 'the renewal terms')).join(' and ');
-const contrastWords = (s: ProminenceSide): string => (s.contrast === null ? 'not measured' : `${String(Number(s.contrast.toFixed(2)))}:1`);
+const contrastWords = (s: ProminenceSide): string => (s.contrast === null ? 'not measured'
+  : `${String(Number(s.contrast.toFixed(2)))}:1 (${s.drawn === 'clear' ? 'checked against what is drawn at its position' : 'not checked against what is drawn, for example because it was off the screen when read'})`);
 
 function Rows({ c }: { c: ProminenceComparison }): ReactNode {
   const { headline: h, subordinate: u } = c;
@@ -40,9 +41,10 @@ function Rows({ c }: { c: ProminenceComparison }): ReactNode {
           : <>Size: not measured for {missingWords(c.size.missing)} (mixed sizes, scaled or zoomed text, or a size that could not be read).</>}
       </li>
       <li data-testid="prominence-contrast">
-        Text contrast against its background: renewal terms {contrastWords(u)}, headline price {contrastWords(h)}.
+        Contrast of the page&rsquo;s styled text and background colours (what is drawn on screen may differ): renewal terms {contrastWords(u)}, headline price {contrastWords(h)}.
+        {u.drawn === 'clear' || h.drawn === 'clear' ? ' “Checked” means only the text’s own containers were found under it; shadows and click-through layers are not seen.' : null}
         {' '}For reference, WCAG 2 level AA asks for at least 4.5:1 for normal-size text.
-        {u.contrast === null || h.contrast === null ? ' Not measured means the text had mixed colours, an image behind it, or a background that other elements may draw (background drawn by other elements isn’t seen).' : null}
+        {u.contrast === null || h.contrast === null ? ' Not measured means the text had mixed colours or first-line/first-letter styling, an image or filter behind it, or a background that other elements may draw (background drawn by other elements isn’t seen).' : null}
       </li>
       <li data-testid="prominence-distance">
         {c.distance.kind === 'known'
@@ -53,7 +55,7 @@ function Rows({ c }: { c: ProminenceComparison }): ReactNode {
       </li>
       <li data-testid="prominence-viewport">Renewal terms: {vpWords(u.inInitialViewport)}. Headline price: {vpWords(h.inInitialViewport)}.</li>
       {([{ label: 'The renewal terms were', s: u }, { label: 'The headline price was', s: h }] as const).map(({ label, s }) =>
-        s.opacity !== null && s.opacity < 1 ? <li key={label}>{label} drawn at {Math.round(s.opacity * 100)}% opacity (not included in the contrast figure).</li> : null)}
+        s.opacity !== null && s.opacity < 1 ? <li key={label}>{label} drawn at {Math.round(s.opacity * 100)}% opacity (not included in the styled-colour contrast figure).</li> : null)}
       {[u, h].some((s) => s.visibility !== 'visible') ? <li>Square Deal could not confirm that all of this text was clearly visible on the page.</li> : null}
     </ul>
   );
@@ -86,7 +88,7 @@ export function Prominence({ capture, offer, stale }: { capture: CaptureResult; 
                     : 'The text for this comparison is not in this capture.'}
             </p>
           )}
-          <p className="sd-muted"><strong>This is a measurement, not a judgement.</strong> It compares font size, contrast, position and whether the text was on the first screen, as measured on this device from the page&rsquo;s styles. It does not say whether the page is fair or lawful, and it cannot see images, animation, background drawn by other elements, or how the page looks on other screens.</p>
+          <p className="sd-muted"><strong>This is a measurement, not a judgement.</strong> It compares font size, the contrast of the styled text and background colours, position and whether the text was on the first screen, as measured on this device from the page&rsquo;s styles. It does not say whether the page is fair or lawful, and it cannot see images, animation, background drawn by other elements, or how the page looks on other screens.</p>
         </div>
       ) : null}
     </details>

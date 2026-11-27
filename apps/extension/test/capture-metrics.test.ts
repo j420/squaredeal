@@ -11,7 +11,7 @@ import { SnippetSchema, type Snippet } from '@sd/domain';
 import { canonicalJson, sha256Hex, type Json } from '../src/content/digest.js';
 
 type Rgba = { r: number; g: number; b: number; a: number };
-const fake: { colours: { fg: Rgba; bg: Rgba } | null; opacity: number | null; throws: boolean; scaled: boolean; pinned: boolean } = { colours: null, opacity: null, throws: false, scaled: false, pinned: false };
+const fake: { colours: { fg: Rgba; bg: Rgba } | null; opacity: number | null; throws: boolean; scaled: boolean; pinned: boolean; pseudo: { fg: string; fontPx: number }[]; drawn: 'clear' | 'foreign' | 'not_checked' } = { colours: null, opacity: null, throws: false, scaled: false, pinned: false, pseudo: [], drawn: 'clear' };
 vi.mock('../src/content/visibility.js', () => ({
   VisibilityOracle: class {
     verdict(): 'visible' { return 'visible'; }
@@ -19,6 +19,8 @@ vi.mock('../src/content/visibility.js', () => ({
     opacity(): number | null { if (fake.throws) throw new Error('boom'); return fake.opacity; }
     scaled(): boolean { return fake.scaled; }
     pinned(): boolean { return fake.pinned; }
+    pseudoText(): { fg: string; fontPx: number }[] { return fake.pseudo; }
+    drawnBackdrop(): 'clear' | 'foreign' | 'not_checked' { return fake.drawn; }
   },
 }));
 let rectTop = 0;
@@ -41,7 +43,7 @@ let lineScale = 1.2;
     Object.defineProperty(HTMLElement.prototype, 'isContentEditable', { get() { return false; }, configurable: true });
 })();
 const { snapshot, semanticRevision } = await import('../src/content/collect.js');
-beforeEach(() => { fake.colours = null; fake.opacity = null; fake.throws = false; fake.scaled = false; fake.pinned = false; lineScale = 1.2; rectTop = 0; });
+beforeEach(() => { fake.colours = null; fake.opacity = null; fake.throws = false; fake.scaled = false; fake.pinned = false; fake.pseudo = []; fake.drawn = 'clear'; lineScale = 1.2; rectTop = 0; });
 
 const OPTS = { demoStoreOrigins: [] as string[] };
 const page = (headPx: number, finePx: number, fineColour: string): string =>
@@ -58,7 +60,7 @@ describe('F41 capture metrics are measured but never change the revision', () =>
     const s = snapshot(document, OPTS);
     const fine = s.snippets.find((x) => x.text.startsWith('Then $119.88'));
     expect(fine?.metrics).toEqual({
-      fontPx: 11, color: { r: 153, g: 153, b: 153 }, background: { r: 255, g: 255, b: 255 }, opacity: 0.5,
+      fontPx: 11, color: { r: 153, g: 153, b: 153 }, background: { r: 255, g: 255, b: 255 }, drawnBackdrop: 'clear', opacity: 0.5,
       box: { left: 10, top: 0, width: 100, height: 14 }, inInitialViewport: true, // 11 px × 1.2 line box
     });
     expect(s.snippets.find((x) => x.text === 'Due today: $0.00')?.metrics?.fontPx).toBe(32);
@@ -142,5 +144,22 @@ describe('F41 capture metrics are measured but never change the revision', () =>
     document.body.innerHTML = page(32, 11, '#999');
     fake.pinned = true;
     for (const x of snapshot(document, OPTS).snippets) { expect(x.metrics?.box).toBeUndefined(); expect(x.metrics?.inInitialViewport).toBeUndefined(); }
+  });
+
+  it('FAIL CLOSED: a foreign element in the hit-test stack → no colours; off-screen → colours labelled not_checked', () => {
+    fake.colours = { fg: { r: 51, g: 51, b: 51, a: 1 }, bg: { r: 255, g: 255, b: 255, a: 1 } };
+    document.body.innerHTML = page(32, 32, '#333');
+    fake.drawn = 'foreign';
+    for (const x of snapshot(document, OPTS).snippets) expect(x.metrics && ('color' in x.metrics || 'drawnBackdrop' in x.metrics)).toBe(false);
+    fake.drawn = 'not_checked';
+    for (const x of snapshot(document, OPTS).snippets) expect(x.metrics?.drawnBackdrop).toBe('not_checked');
+  });
+
+  it('FAIL CLOSED: a ::first-line/::first-letter with another font-size → fontPx absent', () => {
+    document.body.innerHTML = page(32, 32, '#000');
+    fake.pseudo = [{ fg: 'rgb(0, 0, 0)', fontPx: 11 }];
+    for (const x of snapshot(document, OPTS).snippets) expect(x.metrics?.fontPx).toBeUndefined();
+    fake.pseudo = [{ fg: 'rgb(238, 238, 238)', fontPx: 32 }]; // colour-only pseudo: size still known
+    expect(snapshot(document, OPTS).snippets[0]?.metrics?.fontPx).toBe(32);
   });
 });

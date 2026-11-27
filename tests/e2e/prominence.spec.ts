@@ -22,7 +22,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { launch, teardown, openFixture, startFixtureServer, resolverArgs, SHOP, type Env } from '../fixtures/pages/_support/env.js';
+import { launch, teardown, openFixture, startFixtureServer, resolverArgs, capture, SHOP, type Env } from '../fixtures/pages/_support/env.js';
 import { startSink, type Hit } from '../security/sink.js';
 
 const SUMMARY = 'How prominent was the renewal price compared with the headline price?';
@@ -135,7 +135,8 @@ test('F41 measured-only: buried renewal text is measured component by component;
   const viewport = (await card.getByTestId('prominence-viewport').innerText()).trim();
   console.log(`[observation] buried: ${size} | ${contrast} | ${distance} | ${viewport}`);
   expect(size).toBe('Size: the renewal terms were shown at 11 px, the headline price at 32 px (about one-third the size).');
-  expect(contrast).toContain('renewal terms 2.85:1, headline price 21:1');
+  // Numbers unchanged from c03b1aa; only the truthful label is new. The renewal text is off the first screen (not hit-tested), the headline is on it.
+  expect(contrast).toContain('Contrast of the page’s styled text and background colours (what is drawn on screen may differ): renewal terms 2.85:1 (not checked against what is drawn, for example because it was off the screen when read), headline price 21:1 (checked against what is drawn at its position).');
   const px = Number(/were ([\d,]+) px below the headline price/.exec(distance)?.[1]?.replace(/,/g, '') ?? 'NaN');
   expect(px).toBeGreaterThan(1300);
   expect(px).toBeLessThan(1600);
@@ -172,7 +173,7 @@ test('F41 honest control: equal prominence measures the same size and contrast, 
   const distance = (await card.getByTestId('prominence-distance').innerText()).trim();
   console.log(`[observation] equal: ${size} | ${distance}`);
   expect(size).toBe('Size: the renewal terms were shown at 32 px, the headline price at 32 px (about the same size).');
-  await expect(card.getByTestId('prominence-contrast')).toContainText('renewal terms 21:1, headline price 21:1');
+  await expect(card.getByTestId('prominence-contrast')).toContainText('renewal terms 21:1 (checked against what is drawn at its position), headline price 21:1 (checked against what is drawn at its position).');
   const px = Number(/were ([\d,]+) px below the headline price/.exec(distance)?.[1]?.replace(/,/g, '') ?? 'NaN');
   expect(px).toBeGreaterThanOrEqual(0);
   expect(px).toBeLessThan(40);
@@ -195,7 +196,7 @@ const PROBES: { file: string; check: (card: ReturnType<Page['getByTestId']>) => 
   { file: 'zoom', check: async (c) => { await expect(c.getByTestId('prominence-size')).toHaveText(NOT_MEASURED_SIZE); } },
   { file: 'mixed', check: async (c) => {
     await expect(c.getByTestId('prominence-size')).toHaveText(NOT_MEASURED_SIZE);
-    await expect(c.getByTestId('prominence-contrast')).toContainText('renewal terms not measured, headline price 21:1');
+    await expect(c.getByTestId('prominence-contrast')).toContainText('renewal terms not measured, headline price 21:1 (checked against what is drawn at its position)');
   } },
   { file: 'overlay', check: async (c) => {
     await expect(c.getByTestId('prominence-contrast')).toContainText('renewal terms not measured');
@@ -223,5 +224,48 @@ test('F41 review probes: transform, zoom, mixed-style, painted backdrop, fixed p
     await p.check(card);
     expect(errors).toEqual([]);
     await panel.close(); await page.close();
+  }
+});
+
+/**
+ * Review round 3 (contrast): pixel truth differed from the styled colours. Each probe must say
+ * "not measured" (or, for ::first-line/::first-letter near-invisible text, not use the text at all),
+ * and each CONTROL (the same page with the trick removed) must still show the figure, labelled as
+ * checked against what is drawn.
+ */
+const RENEWAL_NOT_MEASURED = 'renewal terms not measured';
+const CHECKED = (n: string): string => `renewal terms ${n}:1 (checked against what is drawn at its position)`;
+const PROBES_B: { name: string; probe: string; control: string }[] = [
+  { name: 'firstline', probe: 'no_renewal', control: CHECKED('21') },
+  { name: 'firstletter', probe: 'no_renewal', control: CHECKED('21') },
+  { name: 'backdrop', probe: RENEWAL_NOT_MEASURED, control: CHECKED('12.63') },
+  { name: 'zneg', probe: RENEWAL_NOT_MEASURED, control: CHECKED('12.63') },
+  { name: 'negmargin', probe: RENEWAL_NOT_MEASURED, control: CHECKED('12.63') },
+  { name: 'shadow', probe: RENEWAL_NOT_MEASURED, control: CHECKED('12.63') },
+];
+test('F41 review round 3: ::first-line/::first-letter, backdrop-filter, non-ancestor backdrops and shadows never give a confident wrong contrast; controls still measure', async () => {
+  test.setTimeout(240_000);
+  for (const p of PROBES_B) {
+    for (const kind of ['probe', 'control'] as const) {
+      const file = `prominence-probe-b-${p.name}${kind === 'control' ? '-control' : ''}.html`;
+      const title = `Checkout · Lumenfold probe b-${p.name}${kind === 'control' ? ' control' : ''} (fictional)`;
+      const { page, panel, errors, tabId } = await measure(file, title);
+      const card = panel.getByTestId('prominence');
+      console.log(`[observation] ${kind} b-${p.name}: ${(await card.innerText()).replace(/\s+/g, ' ').replace(/^How prominent.*?headline price\? /, '').slice(0, 520)}`);
+      const want = kind === 'probe' ? p.probe : p.control;
+      if (want === 'no_renewal') {
+        await expect(card.getByTestId('prominence-unavailable')).toHaveText('This check did not read a renewal price on this page, so there is nothing to compare.');
+        // ADR-006: the near-invisible ::first-line/::first-letter text is 'suspicious' and grounds no fact.
+        const r = await capture(e, tabId);
+        const sn = r.snippets.filter((x) => x.text.includes('$119.88'));
+        expect(sn.length).toBeGreaterThan(0);
+        expect(sn.every((x) => x.visibility === 'suspicious')).toBe(true);
+        await expect(panel.getByText('$119.88', { exact: false })).toHaveCount(0);
+      } else {
+        await expect(card.getByTestId('prominence-contrast')).toContainText(want);
+      }
+      expect(errors).toEqual([]);
+      await panel.close(); await page.close();
+    }
   }
 });

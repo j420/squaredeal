@@ -109,8 +109,8 @@ export const contains = (a: Node, b: Node): boolean => nodeContains.call(a, b);
 export const byId = (doc: Document, id: string): Element | null => docGetById.call(doc, id);
 export const rectOf = (el: Element): DOMRect => elRect.call(el);
 export const style = (el: Element): CSSStyleDeclaration => gcs(el);
-/** Computed style of a pseudo-element ('::before' / '::after'); read-only (F41 backdrop check). */
-export const pseudoStyle = (el: Element, pseudo: '::before' | '::after'): CSSStyleDeclaration => gcs(el, pseudo);
+/** Computed style of a pseudo-element; read-only (F41 backdrop / ADR-006 first-line checks). */
+export const pseudoStyle = (el: Element, pseudo: '::before' | '::after' | '::first-line' | '::first-letter'): CSSStyleDeclaration => gcs(el, pseudo);
 /** Has a box at all? (display:none on self/ancestor, content-visibility:hidden) — ignores visibility. */
 export const isDisplayed = (el: Element): boolean =>
   elCheckVisibility.call(el, { visibilityProperty: false, checkVisibilityCSS: false, opacityProperty: false, contentVisibilityAuto: false });

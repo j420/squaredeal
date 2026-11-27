@@ -66,13 +66,26 @@ describe('Prominence card', () => {
     open(el);
     const t = el.textContent ?? '';
     expect(el.querySelector('[data-testid="prominence-size"]')?.textContent).toBe('Size: the renewal terms were shown at 11 px, the headline price at 32 px (about one-third the size).');
-    expect(t).toContain('renewal terms 2.85:1, headline price 21:1');
+    expect(t).toContain('Contrast of the page’s styled text and background colours (what is drawn on screen may differ): renewal terms 2.85:1 (not checked against what is drawn, for example because it was off the screen when read), headline price 21:1 (not checked against what is drawn, for example because it was off the screen when read).');
+    expect(t).not.toMatch(/(^|[^’s] )contrast: /i); // never plain "contrast"
     expect(t).toContain('the renewal terms were 1,400 px below the headline price');
     expect(t).toContain('Renewal terms: outside the first screen of the page. Headline price: on the first screen of the page.');
     expect(t).toContain('Renewal terms: “Try 7 days free, then $119.88 per year.”'.replace(/[“”]/g, ''));
     expect(t).toContain('This is a measurement, not a judgement.');
     expect(bannedIn(t)).toEqual([]);
     expect(el.querySelector('[data-testid="prominence-components"]')?.textContent).not.toMatch(/score|unfair|deceptive|illegal|\bfair\b|lawful|compliant/i);
+  });
+
+  it('hit-tested colours say so, with the limit of the check', async () => {
+    const el = await render(cap(
+      { fontPx: 11, color: { r: 153, g: 153, b: 153 }, background: W, drawnBackdrop: 'clear' },
+      { fontPx: 32, color: { r: 0, g: 0, b: 0 }, background: W, drawnBackdrop: 'not_checked' },
+    ));
+    open(el);
+    const t = el.textContent ?? '';
+    expect(t).toContain('renewal terms 2.85:1 (checked against what is drawn at its position), headline price 21:1 (not checked against what is drawn, for example because it was off the screen when read).');
+    expect(t).toContain('shadows and click-through layers are not seen');
+    expect(bannedIn(t)).toEqual([]);
   });
 
   it('missing metrics say "not measured", never 0', async () => {

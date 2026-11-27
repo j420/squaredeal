@@ -23,6 +23,8 @@
  *  - clipped to ≤ 1px² by an ancestor with overflow≠visible or a legacy `clip`;
  *  - foreground/background contrast < 2:1 (colours normalised to sRGB via a detached
  *    OffscreenCanvas, so oklch()/color()/color-mix() are compared, not skipped);
+ *  - a ::first-line / ::first-letter in the chain restyles the text with a colour/fill that is
+ *    unparseable or < 2:1 against the background, or a font-size < 8px (review F41b);
  *  - occluded: when the text's first line box centre is inside the viewport, the top hit-test
  *    element there is neither the text's element nor one of its ancestors.
  *
@@ -100,6 +102,8 @@ export class VisibilityOracle {
   private readonly chainMemo = new Map<Element, boolean>();
   private readonly elementMemo = new Map<Element, boolean>();
   private readonly backdropMemo = new Map<Element, boolean>();
+  private readonly pseudoMemo = new Map<Element, { fg: string; fontPx: number }[]>();
+  private readonly backdropFilterMemo = new Map<Element, boolean>();
   private readonly scaledMemo = new Map<Element, boolean>();
   private readonly pinnedMemo = new Map<Element, boolean>();
   constructor(private readonly doc: Document, private readonly docBox: Box, private readonly roots: ReadonlySet<Element>) {}
@@ -158,7 +162,7 @@ export class VisibilityOracle {
       const fill = cs.getPropertyValue('-webkit-text-fill-color');
       const fg = parseColor(fill && fill !== cs.color ? fill : cs.color);
       const bg = this.background(el);
-      if (!fg || bg === UNKNOWN || this.backdropUnknown(el)) return null;
+      if (!fg || bg === UNKNOWN || this.backdropUnknown(el) || this.backdropFiltered(el) || this.pseudoText(el).length > 0) return null;
       return { fg: over(fg, bg), bg };
     } catch { return null; }
   }
@@ -183,11 +187,77 @@ export class VisibilityOracle {
     }
     if (!v) for (const n of Array.from(childNodesOf(el))) {
       if (nodeType(n) !== Node.ELEMENT_NODE) continue;
-      if (style(n as Element).position !== 'static') { v = true; break; }
+      const c = style(n as Element);
+      // Positioned, shadowed or negatively-margined children can paint outside their own box (over the text's backdrop).
+      if (c.position !== 'static' || (c.boxShadow !== '' && c.boxShadow !== 'none')
+        || [c.marginTop, c.marginRight, c.marginBottom, c.marginLeft].some((m) => Number.parseFloat(m) < 0)) { v = true; break; }
     }
     if (!v) { const own = parseColor(cs.backgroundColor); if (!own || own.a < 1 || cs.backgroundImage !== 'none') v = this.backdropUnknown(flatParent(el)); }
     this.backdropMemo.set(el, v);
     return v;
+  }
+
+  /**
+   * ::first-line / ::first-letter styles in the flattened chain whose colour, -webkit-text-fill-color
+   * or font-size differ from their element's own (they restyle part of the text without changing the
+   * element's computed style). [] = none. Memoised. Used by F41 (colour/size unknown) and by the
+   * ADR-006 verdict (the pseudo text must itself be perceivable).
+   */
+  pseudoText(el: Element | null): { fg: string; fontPx: number }[] {
+    if (!el) return [];
+    const hit = this.pseudoMemo.get(el);
+    if (hit !== undefined) return hit;
+    const cs = style(el);
+    const ownFill = cs.getPropertyValue('-webkit-text-fill-color');
+    const own: { fg: string; fontPx: number }[] = [];
+    for (const p of ['::first-line', '::first-letter'] as const) {
+      let ps: CSSStyleDeclaration;
+      try { ps = pseudoStyle(el, p); } catch { own.push({ fg: '', fontPx: 0 }); continue; } // unreadable: fail closed
+      const fill = ps.getPropertyValue('-webkit-text-fill-color');
+      if (ps.color !== cs.color || fill !== ownFill || ps.fontSize !== cs.fontSize)
+        own.push({ fg: fill && fill !== ps.color ? fill : ps.color, fontPx: Number.parseFloat(ps.fontSize) });
+    }
+    const v = [...own, ...this.pseudoText(flatParent(el))];
+    this.pseudoMemo.set(el, v);
+    return v;
+  }
+
+  /** F41, fail-closed: some element in the flattened chain has a backdrop-filter (what is behind the text is re-painted). Memoised. */
+  backdropFiltered(el: Element | null): boolean {
+    if (!el) return false;
+    const hit = this.backdropFilterMemo.get(el);
+    if (hit !== undefined) return hit;
+    let v: boolean;
+    try {
+      const cs = style(el);
+      const bf = cs.getPropertyValue('backdrop-filter') || cs.getPropertyValue('-webkit-backdrop-filter');
+      v = (bf !== '' && bf !== 'none') || this.backdropFiltered(flatParent(el));
+    } catch { v = true; }
+    this.backdropFilterMemo.set(el, v);
+    return v;
+  }
+
+  /**
+   * F41: hit-test (document.elementsFromPoint, a read) at three points across the text's first line
+   * box. 'foreign': some element in the stack at any point is neither the text's own element nor one
+   * of its ancestors (a backdrop or overlay painted by another element: negative z-index, negative
+   * margins, siblings…); 'clear': every point was hit-tested and only those were found;
+   * 'not_checked': some point is outside the capture-time viewport (the script never scrolls).
+   * Limits: box-shadows, outlines and pointer-events:none layers are not hit-tested.
+   */
+  drawnBackdrop(textParent: Element, line: DOMRect | null): 'clear' | 'foreign' | 'not_checked' {
+    if (!line || !(line.width > 0) || !(line.height > 0)) return 'not_checked';
+    const vp = viewport();
+    const y = line.top + line.height / 2;
+    const rep = docLevel(textParent);
+    for (const f of [0.15, 0.5, 0.85]) {
+      const x = line.left + line.width * f;
+      if (!(x >= 0 && y >= 0 && x < vp.w && y < vp.h)) return 'not_checked';
+      const stack = elementsAt(this.doc, x, y);
+      if (stack.length === 0) return 'foreign';
+      if (stack.some((e) => !(e === rep || contains(e, rep)))) return 'foreign';
+    }
+    return 'clear';
   }
 
   /** F41, fail-closed: some element in the flattened chain is transformed, scaled, rotated or zoomed (CSS px ≠ rendered size). Memoised. */
@@ -238,6 +308,14 @@ export class VisibilityOracle {
       const bg = this.background(el);
       if (!fg || bg === UNKNOWN) ok = false;
       else if (contrastRatio(over(fg, bg), bg) < MIN_CONTRAST) ok = false;
+      else {
+        // ::first-line / ::first-letter restyle part of the text without changing the element's own
+        // computed style: that part must be perceivable too (review F41b), or the text is suspicious.
+        for (const p of this.pseudoText(el)) {
+          const pf = parseColor(p.fg);
+          if (!pf || !(p.fontPx >= MIN_FONT_PX) || contrastRatio(over(pf, bg), bg) < MIN_CONTRAST) { ok = false; break; }
+        }
+      }
     }
     this.elementMemo.set(el, ok);
     return ok;

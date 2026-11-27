@@ -164,6 +164,28 @@ It does not mean it failed.
   would stop the content script from loading, so capture would fail closed (the panel reports that it
   couldn't read the page) rather than misread it.
 
+### F41 prominence measurements (extension, measured-only slice; not a STATUS change)
+
+See [`prominence-rubric.md`](prominence-rubric.md). The N6 cropped-image (vision) part is **NOT RUN**
+and not implemented.
+
+- **Contrast is of the page's styled colours, not pixels.** It is labelled "contrast of the page's
+  styled text and background colours (what is drawn on screen may differ)". Text inside the viewport
+  at capture time is hit-tested at three points on its first line; text outside it is shown as "not
+  checked against what is drawn". Box-shadows, outlines and `pointer-events: none` layers are not
+  hit-tested, so they can still paint a backdrop the check does not see off-screen.
+- **Positioned elements make contrast "not measured" coarsely.** Any positioned, box-shadowed or
+  negatively-margined child of an element between the text and its opaque background (and any
+  painted `::before`/`::after`, `mix-blend-mode` or `backdrop-filter` in the chain) turns contrast
+  off for that text, even when it would not overlap it. On real pages this will often say "not
+  measured".
+- **Size scaling that the checks miss.** Transforms, `scale`, `rotate` and `zoom` are detected, and the
+  rendered first-line height must be 0.9–2.0 × the computed font size. `font-size-adjust` and other
+  non-transform scaling between about 0.78× and 1.6× still pass that ratio rule.
+- **Font family and weight are not accounted for**, so equal CSS sizes can look different.
+- `::first-line` / `::first-letter` restyling makes size and colour "not measured"; near-invisible
+  restyled text (< 2:1 or < 8px) is also 'suspicious' in the capture and grounds no fact (ADR-006).
+
 ## Records and reminders
 
 - **Records are kept in memory only** (`EphemeralRecordStore` in the panel). The panel keeps receipts in
