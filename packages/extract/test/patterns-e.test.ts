@@ -114,8 +114,8 @@ describe('F29 (E) resetting countdown — only an observed reset across two read
   });
 
   it('"N min M sec" wording is compared the same way', async () => {
-    const first = countdownPage('', { text: 'Cart held for 6 min 10 sec' });
-    const now = countdownPage('', { rev: 'cd', text: 'Cart held for 9 min 50 sec' });
+    const first = countdownPage('', { text: 'Offer ends in 6 min 10 sec' });
+    const now = countdownPage('', { rev: 'cd', text: 'Offer ends in 9 min 50 sec' });
     expect(of((await scan(now, first)).result.findings, CD).map((f) => f.status)).toEqual(['observed']);
   });
 
@@ -180,8 +180,7 @@ describe('F29 (E) resetting countdown — review fixes: adjacent cue only; a pos
   it('closed rule: a listed cue directly before the time, a clean end of clause → observed', async () => {
     for (const [a, b] of [
       ['Time left: 07:12', 'Time left: 09:58'], ['Offer expires in 07:12', 'Offer expires in 09:58'], ['Sale ends in 07:12!', 'Sale ends in 09:58!'],
-      ['Deal ends in 0:07:12', 'Deal ends in 0:09:58'], ['Your cart is reserved for 07:12', 'Your cart is reserved for 09:58'], ['Tickets held for 07:12.', 'Tickets held for 09:58.'],
-      ['Cart held for 0 h 10 min', 'Cart held for 0 h 59 min'],
+      ['Deal ends in 0:07:12', 'Deal ends in 0:09:58'], ['Offer ends in 0 h 10 min', 'Offer ends in 0 h 59 min'],
     ] as const) {
       expect(of((await scan(page(b, { rev: 'cd' }), page(a))).result.findings, CD).map((f) => f.status), b).toEqual(['observed']);
     }
@@ -219,15 +218,27 @@ describe('F29 (E) resetting countdown — review fixes: adjacent cue only; a pos
       ['07:12 left to claim this price', '09:58 left to claim this price'],
       ['Only 07:12 left!', 'Only 09:58 left!'],
       ['Tickets reserved for 45:10', 'Tickets reserved for 49:58'],
+      // integrator, review round 3: 'reserved/held for' never qualifies (booking times and booked durations)
+      ['Your cart is reserved for 07:12', 'Your cart is reserved for 09:58'], ['Tickets held for 07:12.', 'Tickets held for 09:58.'],
+      ['Cart held for 0 h 10 min', 'Cart held for 0 h 59 min'],
+      ['Table reserved for 19:45', 'Table reserved for 20:15'], ['Tickets held for 18:15', 'Tickets held for 18:45'],
+      ['Appointment held for 09:45.', 'Appointment held for 10:15.'], ['Table for two reserved for 7:15', 'Table for two reserved for 7:45'],
+      ['Seats reserved for 19:45:00', 'Seats reserved for 20:15:00'], ['Reserved for 07:45 / 2', 'Reserved for 08:15 / 2'],
+      ['Parking reserved for 1 h 0 min', 'Parking reserved for 2 h 0 min'], ['Meeting room reserved for 45 min 0 s', 'Meeting room reserved for 50 min 0 s'],
+      ['Studio held for 1 h 30 min', 'Studio held for 2 h 0 min'],
+      // a date or a day offset after the time points to a clock time
+      ['Sale ends in 14:00 · 30/11', 'Sale ends in 16:00 · 30/11'], ['Sale ends in 14:00 (+1)', 'Sale ends in 16:00 (+1)'],
+      ['Offer ends in 14:00, 2026-12-01', 'Offer ends in 16:00, 2026-12-01'],
     ] as const) await neverObserved(a, b, 'ambiguous');
   });
 
+
   it('confirmation review: minute-only readings use their LOWEST meaning for the elapsed guard', async () => {
     for (const at of ['2026-11-26T00:00:20Z', '2026-11-26T00:00:59Z']) {
-      const f = of((await scan(page('Cart reserved for 0 h 59 min', { rev: 'cd', at }), page('Cart reserved for 0 h 1 min'))).result.findings, CD);
+      const f = of((await scan(page('Offer ends in 0 h 59 min', { rev: 'cd', at }), page('Offer ends in 0 h 1 min'))).result.findings, CD);
       expect(f.map((x) => x.unknownBecause), at).toEqual(['countdown_may_have_elapsed']);
     }
-    const ok = of((await scan(page('Cart reserved for 0 h 59 min', { rev: 'cd', at: '2026-11-26T00:01:00Z' }), page('Cart reserved for 0 h 10 min'))).result.findings, CD);
+    const ok = of((await scan(page('Offer ends in 0 h 59 min', { rev: 'cd', at: '2026-11-26T00:01:00Z' }), page('Offer ends in 0 h 10 min'))).result.findings, CD);
     expect(ok.map((x) => x.status)).toEqual(['observed']);
   });
 
@@ -238,15 +249,15 @@ describe('F29 (E) resetting countdown — review fixes: adjacent cue only; a pos
   });
 
   it('a higher later reading after enough time for the first countdown to end → unknown countdown_may_have_elapsed, never observed', async () => {
-    const first = page('Cart reserved for 0 h 5 min');
-    const now = page('Cart reserved for 23 h 50 min', { rev: 'cd', at: '2026-11-26T00:20:00Z' });
+    const first = page('Offer ends in 0 h 5 min');
+    const now = page('Offer ends in 23 h 50 min', { rev: 'cd', at: '2026-11-26T00:20:00Z' });
     const f = of((await scan(now, first)).result.findings, CD);
     expect(f.map((x) => [x.status, x.unknownBecause, x.suspectedPattern])).toEqual([['unknown', 'countdown_may_have_elapsed', null]]);
     // Exactly at the first remaining time: still unknown (the first countdown may just have ended).
-    const edge = of((await scan(page('Cart reserved for 0 h 6 min', { rev: 'cd', at: '2026-11-26T00:05:00Z' }), page('Cart reserved for 0 h 5 min'))).result.findings, CD);
+    const edge = of((await scan(page('Offer ends in 0 h 6 min', { rev: 'cd', at: '2026-11-26T00:05:00Z' }), page('Offer ends in 0 h 5 min'))).result.findings, CD);
     expect(edge.map((x) => x.unknownBecause)).toEqual(['countdown_may_have_elapsed']);
     // Control: less time passed than the first reading had left → observed.
-    const ok = of((await scan(page('Cart reserved for 23 h 50 min', { rev: 'cd', at: '2026-11-26T00:04:00Z' }), first)).result.findings, CD);
+    const ok = of((await scan(page('Offer ends in 23 h 50 min', { rev: 'cd', at: '2026-11-26T00:04:00Z' }), first)).result.findings, CD);
     expect(ok.map((x) => x.status)).toEqual(['observed']);
   });
 });

@@ -308,10 +308,14 @@ const RELEVANCE_RE = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${RELEVANCE_STEMS
 
 /**
  * F21: deterministic, model-free relevance of a public document — true when any word of the
- * allowlisted text starts with a RELEVANCE_STEMS stem. A keyword heuristic, not understanding:
+ * allowlisted text starts with a RELEVANCE_STEMS stem ('subscri'/'renew' also inside a word, e.g.
+ * 'resubscribe', 'nonrenewal'). A keyword heuristic, not understanding:
  * model output never enters it, so an empty or mis-keyed model answer can never make a relevant
  * document look irrelevant; a document using none of these words is called not relevant.
  */
 export function documentHasPolicyTerms(text: string): boolean {
-  return RELEVANCE_RE.test(text);
+  // Compatibility forms (fullwidth letters) fold to plain ones; soft hyphens and zero-width characters
+  // are removed so they cannot hide a stem. Fails closed: more text can only look relevant, never less.
+  const folded = text.normalize('NFKC').replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, '');
+  return RELEVANCE_RE.test(folded) || /(?:subscri|renew)/i.test(folded);
 }

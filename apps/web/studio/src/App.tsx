@@ -229,7 +229,7 @@ export function App({ cloud, clock }: Props) {
           <h2 id="h4-pack">4. Pack</h2>
           {!pack ? <p className="muted">No pack built yet.</p> : !pack.ok ? (
             pack.issues.includes('no_relevant_terms')
-              ? <p className="fail" role="status">✗ Not relevant: no subscription, renewal, cancellation or region term in this document passed the validator, so no pack was built and nothing can be exported (<code>no_relevant_terms</code>).</p>
+              ? <p className="fail" role="status">✗ Not relevant: none of the subscription words Square Deal looks for (subscription, membership, plan, billing, renew, cancel, trial…) appear in this document, so no pack was built and nothing can be exported (<code>no_relevant_terms</code>).</p>
               : pack.issues.includes('no_validated_terms')
                 ? <p className="fail" role="status">✗ No proposed term passed the validator; no pack built, nothing exported (<code>no_validated_terms</code>).</p>
                 : <p className="fail">✗ Pack not built: <code>{pack.issues.join(', ')}</code></p>

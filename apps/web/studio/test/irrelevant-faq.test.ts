@@ -45,6 +45,19 @@ describe('F21 irrelevant public document (fake adapter, not real inference)', ()
     for (const d of PUBLIC_CORPUS) expect(documentHasPolicyTerms(d.text), d.id).toBe(expected[d.id]);
   });
 
+  it('integrator: each stem alone makes text relevant; fullwidth, soft-hyphen and zero-width forms cannot hide one', async () => {
+    const { RELEVANCE_STEMS } = await import('../src/deps.js');
+    const one: Record<string, string> = {
+      subscri: 'Subscribers get early access.', membership: 'Gym membership is monthly.', plan: 'Pick a plan.', recurring: 'Recurring charges apply.',
+      billed: 'You are billed yearly.', billing: 'Billing happens on the 1st.', renew: 'It renews each year.', 'auto-renew': 'Plans auto-renew.',
+      cancel: 'You can cancel anytime.', unsubscrib: 'Unsubscribe in settings.', terminat: 'Termination is free.', trial: 'Start a free trial.',
+    };
+    for (const stem of RELEVANCE_STEMS) expect(one[stem], `test string for stem ${stem}`).toBeDefined();
+    for (const t of Object.values(one)) expect(documentHasPolicyTerms(t), t).toBe(true);
+    for (const t of ['Ｓｕｂｓｃｒｉｐｔｉｏｎ terms.', 'Sub\u00ADscription terms.', 'Re\u200Bnewal is automatic.', 'You may resubscribe later.', 'Nonrenewal notice.'])
+      expect(documentHasPolicyTerms(t), JSON.stringify(t)).toBe(true);
+  });
+
   it('relevance lexicon: paraphrased subscription terms → relevant; generic or shipping text with broad words → not', () => {
     for (const t of [
       'Your plan continues every month until you stop it.',

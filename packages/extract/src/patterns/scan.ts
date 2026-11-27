@@ -216,9 +216,11 @@ function detectRenewalNotNearPrice(input: ScanInput): PatternFinding[] {
  * CLOSED RULE (lead decision, review round 3). A reading can support an OBSERVED reset only when:
  *  1. a cue from this finite list sits directly before the time token;
  *  2. the token is mm:ss, hh:mm:ss or an explicit-unit shape ('N h M min', 'N min N s');
- *  3. nothing alphabetic follows the token before the end of its clause;
- *  4. after 'reserved for' / 'held for' (which also introduce booking times), only an explicit-unit
- *     shape, or a colon time whose first part is below 24 and that is not a whole or half hour.
+ *  3. nothing alphabetic or numeric follows the token before the end of its clause (a date or a
+ *     '+1' day offset after the time points to a clock time);
+ *  4. 'reserved for' / 'held for' never qualify: they introduce booking times and service durations
+ *     ('Table reserved for 19:45', 'Parking reserved for 1 h 0 min') as often as cart timers, so a
+ *     time after them is at most 'ambiguous' (integrator decision after review round 3).
  * Any other time next to a countdown-like cue (a 'left'/'remaining' after it, a label in front, a
  * word after it, a booking-like time) is at most 'unknown' (countdown_or_clock_time_ambiguous),
  * never observed. This deliberately drops real timers worded otherwise ('Flash sale 07:12 left'):
@@ -228,8 +230,8 @@ const PRE_CUE_RE = /(?:^|[^a-z])(?:offer ends in|sale ends in|deal ends in|ends 
 const BOOKING_CUE_RE = /(?:^|[^a-z])(?:reserved for|held for)\s*$/;
 /** Countdown-LIKE wording that never qualifies on its own: a time with 'left'/'remaining' right after it. */
 const POST_CUE_RE = /^\s*(?:left|remaining)\b/;
-/** Rule 3: no letter after the token before the clause ends. */
-const CLEAN_SUFFIX_RE = /^[^\p{L}.!?;|]*(?:[.!?;|]|$)/u;
+/** Rule 3: no letter or digit after the token before the clause ends. */
+const CLEAN_SUFFIX_RE = /^[^\p{L}\p{N}.!?;|]*(?:[.!?;|]|$)/u;
 /** One time token: mm:ss / hh:mm(:ss) (same shape required across reads), or "N h M min" / "N min M sec" words. */
 const TIME_TOKEN_RE = /(?<![\d:])(\d{1,2}):([0-5]\d)(?::([0-5]\d))?(?![\d:])|(?<!\d)(\d{1,3}) ?(?:h|hrs?|hours?) ?(\d{1,2}) ?(?:m|mins?|minutes?)\b|(?<!\d)(\d{1,3}) ?(?:m|mins?|minutes?) ?(\d{1,2}) ?(?:s|secs?|seconds?)\b/g;
 const CLOCK_SUFFIX_RE = /^\s*(?:a\.?m\.?|p\.?m\.?|utc|gmt)(?![a-z])/i;
@@ -262,11 +264,9 @@ function countdownIn(s: Snippet): CountdownReading | null {
   if (m[1] !== undefined) { shape = m[3] !== undefined ? 'c3' : 'c2'; value = m[3] !== undefined ? (n(m[1]) * 60 + n(m[2])) * 60 + n(m[3]) : n(m[1]) * 60 + n(m[2]); }
   else if (m[4] !== undefined) { shape = 'hm'; value = (n(m[4]) * 60 + n(m[5])) * 60; }
   else { shape = 'ms'; value = n(m[6]) * 60 + n(m[7]); }
-  const colon = m[1] !== undefined;
-  // Rule 4: a colon time after 'reserved/held for' qualifies only if it cannot be a time of day.
-  const wholeOrHalfHour = colon && (m[2] === '00' || m[2] === '30') && (m[3] === undefined || m[3] === '00');
-  const bookingSafe = !BOOKING_CUE_RE.test(before) || !colon || (n(m[1]) < 24 && !wholeOrHalfHour);
-  const kind = pre && CLEAN_SUFFIX_RE.test(after) && bookingSafe ? 'countdown' : 'ambiguous';
+  // Rule 4: a time after 'reserved/held for' may be a booking time or a booked duration: never a countdown.
+  const booking = BOOKING_CUE_RE.test(before);
+  const kind = pre && !booking && CLEAN_SUFFIX_RE.test(after) ? 'countdown' : 'ambiguous';
   // The wording around the time identifies the countdown across reads (time removed, lower-cased).
   const label = `${before}#${after}`.trim();
   // 'N h M min' shows whole minutes: the real remaining time can be up to 59 s less.
