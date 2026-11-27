@@ -78,9 +78,10 @@ It does not mean it failed.
   in-memory record store only (no persistence).
 - **Cross-merchant compare (F45)** exists only in the public studio, on fixed fictional synthetic
   offers. Comparing your own saved private offers in the extension is not built.
-- **Not started or blocked:** F41 (Disclosure Score) is NOT_STARTED: there is no rubric or code. F44,
-  F47–F50 are BLOCKED on external approvals. F19, F21 and F26 are IN_PROGRESS. See the feature table in
-  STATUS.
+- **Not started or blocked:** F41 (Disclosure Score) is NOT_STARTED in STATUS; a measured-only
+  slice (declared-style prominence measurements, no N6 vision) exists, see the F41 section below.
+  F44, F47–F50 are BLOCKED on external approvals. F19, F21 and F26 are IN_PROGRESS. See the feature
+  table in STATUS.
 
 ### Documented residuals of the PARTIAL H slices
 
@@ -134,8 +135,10 @@ It does not mean it failed.
 - **Offline (F26, IN_PROGRESS):** an offline re-check gives the same outcome rules-only, with zero
   page-text egress; pack age and staleness are unit-tested but **not shown in the panel**. Offline on
   real Nano is NOT RUN (G0b).
-- **Disclosure Score (F41, NOT_STARTED):** no rubric and no code. The image verdict part (N6) also
-  needs real multimodal Nano (G0b) and a CSP decision.
+- **Disclosure Score (F41, NOT_STARTED in STATUS):** a measured-only slice (declared-style
+  prominence measurements, rubric in [`prominence-rubric.md`](prominence-rubric.md)) exists; see the
+  F41 section below. The image verdict part (N6) is not built: it needs real multimodal Nano (G0b)
+  and a CSP decision.
 
 - **Capture limits:** text hidden by an overlay is not detected. Contrast against background images or
   gradients, and `oklch()`/`color()` colours, count as unknown and pass. Shadow DOM and iframes are not
@@ -163,6 +166,50 @@ It does not mean it failed.
   long-stable getters such as `tagName` when the content script loads; a future browser that removed one
   would stop the content script from loading, so capture would fail closed (the panel reports that it
   couldn't read the page) rather than misread it.
+
+### F41 prominence measurements (extension, measured-only slice; not a STATUS change)
+
+See [`prominence-rubric.md`](prominence-rubric.md).
+
+- **Declared styles only, never pixels.** Every contrast figure is labelled "contrast between the
+  text colour and background colour the page's styles set; what is actually drawn may differ (not
+  checked)", and every size is "CSS font size (what the page's styles set)". Adversarial CSS can make
+  the rendered page differ (for example a `pointer-events: none` overlay, or a negative-z-index
+  element that is not a direct child of the text's ancestors). The N6 vision/pixel check is **not
+  built and NOT RUN**.
+- **Coarse fail-closed rules.** Positioned, box-shadowed, outlined or negatively-margined children of
+  the text's ancestors (up to the opaque background), text decorations (including link underlines),
+  strokes, text shadows, `display: contents` or inline backgrounds, `background-clip: text`, table
+  column/row backgrounds and `backdrop-filter` make contrast "not measured" even when nothing would
+  change on screen. Any `@font-face` with `size-adjust`/`ascent-override`/`descent-override` makes
+  every CSS font size on the page "not measured". On real pages these will often say "not measured".
+- **Size scaling the checks miss.** `font-size-adjust` and other non-transform scaling between about
+  0.78× and 1.6× pass the 0.9–2.0 line-height ratio rule. Font family and weight are not accounted
+  for.
+- A snippet made of more than 64 text runs (e.g. a long block of many inline elements) is not
+  measured at all (cost bound).
+- **White-canvas assumption.** With no opaque background on the chain, the declared composite
+  assumes a white canvas. F41 says "not measured" when the root's `color-scheme` is not
+  normal/light. The ADR-006 verdict still assumes white: on a dark-scheme page with a transparent
+  root, light default text computes as < 2:1 and is 'suspicious' (grounds nothing; on such pages the
+  check may read no amount at all). Not changed in the F41 slice.
+- **Measured cost.** The user capture is roughly +21–42% (about +200–400 ms) on a fully measured
+  50k-node page of block paragraphs (real Chromium, 1280×720, vs fffb697); revision rechecks are
+  unchanged (they never compute metrics).
+
+### ADR-006 visibility verdict and qualifiers (pre-existing, found in the F41 review)
+
+- **Dropping suspicious text can make an outcome more definite.** A rendered run the verdict marks
+  'suspicious' (e.g. a qualifier in < 2:1 colour, `<span style="color:#f4f4f4">for the first year
+  only</span>` inside a visible price sentence) is split off its block and never grounds a fact. The
+  remaining visible text "Try 7 days free, then $119.88 per year" then compiles to an *observed*
+  renewal price, while the same sentence with the qualifier visible compiles to *unknown* ("renewal
+  price not stated"). Suspicious text is excluded as a premise, but its presence does not yet
+  downgrade the facts its block supports. Not fixed in the F41 slice; reported for a separate
+  ADR-006 change.
+- `::first-line` / `::first-letter` restyling does not change the verdict: near-invisible restyled
+  text can be read as visible. A round-3 attempt to flag it split visible qualifiers off (the
+  problem above) and was reverted in round 4.
 
 ## Records and reminders
 

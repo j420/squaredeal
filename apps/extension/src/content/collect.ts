@@ -26,18 +26,28 @@
  * line containers (their own rules apply). Attribution (controlId) uses the container's DOM position,
  * which is the items' position as well.
  *
+ * F41 measured metrics (Snippet.metrics, optional): font size, composited text/background colour,
+ * effective opacity, document-coordinate box and first-screen overlap of each snippet, from the
+ * style parents and text/line boxes this walk already reads for the visibility verdict plus a few
+ * memoised getComputedStyle reads per style parent and one document.fonts read (see metricsOf).
+ * No DOM writes, no listeners, no hit-tests beyond the visibility verdict's own. DECLARED styles
+ * only, not pixels: adversarial CSS can make what is drawn differ. Fail closed: a metric the runs
+ * disagree on, or that a known construct makes unreliable, is absent, never 0. They
+ * are NOT in the evidence ids or the semantic revision (semanticRevision strips them).
+ *
  * Deterministic: same DOM + layout → same snippets, ids, order and revision.
  */
-import { MAX_SNIPPETS, MAX_SNIPPET_CHARS, type ControlObs, type Snippet } from '@sd/domain';
+import { MAX_METRIC_COORD_PX, MAX_METRIC_FONT_PX, MAX_SNIPPETS, MAX_SNIPPET_CHARS, type ControlObs, type Snippet, type SnippetMetrics } from '@sd/domain';
 import {
   anyShadowRoot, attr, byId, childNodesOf, clientWidth, closest, contains, docBody, docElement, docTitle, docURL, firstLineRect, hasAttr,
   hasChildren, iframeContentDocument, inputChecked, inputDisabled, inputLabels, inputType, isContentEditable, isDisplayed,
   isRendered, labelControl, nodeType, optionText, parentElement, qsaDoc, rectOf, scrollHeight, scrollOffsets, scrollWidth,
-  qsaEl, selectDisabled, selectLabels, selectSelectedOptions, style, tagName, textAssignedSlot, textContentOf, textData, textRect, treeWalker,
+  qsaEl, selectDisabled, selectLabels, selectSelectedOptions, style, tagName, textAssignedSlot, textContentOf, textData, textRect, treeWalker, viewport,
 } from './dom.js';
-import { VisibilityOracle, type Verdict } from './visibility.js';
+import { VisibilityOracle, type Rgba, type Verdict } from './visibility.js';
 import { addCounts, redact, zeroCounts, type RedactionCounts } from './redact.js';
 import { canonicalJson, sha256Hex, type Json } from './digest.js';
+import { lazyGetter } from './lazy.js';
 
 export const MAX_TEXT_NODES = 20_000;
 export const MAX_SUSPICIOUS = 40;
@@ -74,10 +84,14 @@ const INVISIBLE_CHARS = /\p{Cf}/gu; // format chars: soft hyphen, zero-width, bi
 
 const ROLE_RANK: Record<Snippet['role'], number> = { total: 0, price: 1, control_label: 2, terms: 3, button_label: 4, policy_link: 5, notice: 6, heading: 7, other: 8 };
 
-/** `item`: for a run inside a line container, the line item (direct child) it belongs to. */
-type Run = { text: string; vis: Verdict; item?: Element };
+/**
+ * `item`: for a run inside a line container, the line item (direct child) it belongs to.
+ * `sp`/`rect`/`line`: the run's style parent, text box and first line box, already read for the
+ * visibility verdict and kept only so F41 metrics reuse them (no extra geometry reads).
+ */
+type Run = { text: string; vis: Verdict; item?: Element; sp?: Element; rect?: DOMRect; line?: DOMRect | null };
 /** `anchor`: the element whose DOM position attributes the snippet to a control (block, link or control). */
-type Cand = { key: [number, number]; role: Snippet['role']; text: string; vis: Verdict; block: Element | null; anchor: Element | null; forced?: boolean };
+type Cand = { key: [number, number]; role: Snippet['role']; text: string; vis: Verdict; block: Element | null; anchor: Element | null; forced?: boolean; mruns?: readonly Run[] };
 type CtlDraft = { el: Element; kind: ControlObs['kind']; label: Cand; state: string; disabled: boolean; group: string | null };
 /** Ancestors at which the "exactly one control" attribution walk stops (page-level containers). */
 const ATTRIBUTION_STOP = new Set(['BODY', 'HTML', 'MAIN', 'FORM']);
@@ -114,6 +128,134 @@ function sanitizePath(pathname: string, red: (s: string) => string): string {
 }
 
 const normalize = (s: string): string => s.normalize('NFC').replace(INVISIBLE_CHARS, '').replace(/\s+/g, ' ').trim();
+
+/**
+ * F19 semantic revision: SHA-256 over the canonical JSON of the snippets WITHOUT their F41
+ * `metrics` (layout/styling is not meaning) plus the controls. For a capture without metrics this
+ * is byte-for-byte the pre-F41 revision.
+ */
+export function semanticRevision(snippets: readonly Snippet[], controls: readonly ControlObs[]): string {
+  const bare = snippets.map((s) => {
+    if (s.metrics === undefined) return s;
+    const rest: Snippet = { ...s };
+    delete rest.metrics;
+    return rest;
+  });
+  return `sha256:${sha256Hex(canonicalJson({ snippets: bare, controls } as unknown as Json))}`;
+}
+
+const rgb = (c: Rgba): { r: number; g: number; b: number } => ({
+  r: Math.min(255, Math.max(0, Math.round(c.r))), g: Math.min(255, Math.max(0, Math.round(c.g))), b: Math.min(255, Math.max(0, Math.round(c.b))),
+});
+const inCoord = (v: number): boolean => Number.isFinite(v) && Math.abs(v) <= MAX_METRIC_COORD_PX;
+
+/** Rendered first-line height ÷ computed font size outside this range: the CSS px value is not what is drawn (F41, fail closed). */
+/** A snippet made of more text runs than this gets no F41 metrics at all (cost bound; such long mixed blocks are not measured). */
+export const MAX_METRIC_RUNS = 64;
+export const LINE_TO_FONT_MIN = 0.9;
+export const LINE_TO_FONT_MAX = 2.0;
+const sameRgb = (a: { r: number; g: number; b: number }, b: { r: number; g: number; b: number }): boolean => a.r === b.r && a.g === b.g && a.b === b.b;
+
+/**
+ * Read-only, fail-closed check of document.fonts (F41 size): true when any loaded or declared
+ * FontFace has size-adjust ≠ 100% or ascent/descent-override ≠ normal (glyphs then render at
+ * another size than the CSS font size), or when the set cannot be read. Prototype accessors are
+ * resolved lazily (content/lazy.ts) so a page cannot clobber them by named access.
+ */
+const docFonts = lazyGetter<Document, FontFaceSet>(() => Document.prototype, 'fonts');
+const faceSizeAdjust = lazyGetter<FontFace, string>(() => globalThis.FontFace?.prototype, 'sizeAdjust');
+const faceAscent = lazyGetter<FontFace, string>(() => globalThis.FontFace?.prototype, 'ascentOverride');
+const faceDescent = lazyGetter<FontFace, string>(() => globalThis.FontFace?.prototype, 'descentOverride');
+export function fontMetricsOverridden(doc: Document): boolean {
+  try {
+    const set = docFonts(doc);
+    const forEach = (globalThis.FontFaceSet?.prototype as { forEach?: (this: FontFaceSet, cb: (f: FontFace) => void) => void } | undefined)?.forEach;
+    if (!forEach) return true;
+    let any = false;
+    forEach.call(set, (f: FontFace) => {
+      if (any) return;
+      const sa = faceSizeAdjust(f).trim(), a = faceAscent(f).trim(), d = faceDescent(f).trim();
+      if (!(sa === '100%' || sa === '') || !(a === 'normal' || a === '') || !(d === 'normal' || d === '')) any = true;
+    });
+    return any;
+  } catch { return true; }
+}
+
+/**
+ * F41 measured style metrics for the runs of one snippet: DECLARED styles (what the page's CSS
+ * sets), not pixels. Read-only and FAIL-CLOSED: a metric is reported only when EVERY run of the
+ * snippet agrees on it and no known construct makes it differ from what is drawn; otherwise it is
+ * ABSENT, never 0 and never one run standing for the others. Adversarial CSS can still make the
+ * rendered page differ (no pixel check; the N6 vision part is not built).
+ *  - fontPx (CSS font size): every run's computed font-size is equal, no element in any run's
+ *    flattened chain is transformed/scaled/rotated/zoomed, no ::first-line/::first-letter resizes it,
+ *    no FontFace overrides size-adjust/ascent/descent (`fontsOverridden`), and every run's first
+ *    line box is LINE_TO_FONT_MIN..MAX times that size.
+ *  - color/background: every run has an establishable declared composite (see
+ *    VisibilityOracle.textColours for the fail-closed constructs) and all runs are equal.
+ *  - opacity: every run equal.
+ *  - box/inInitialViewport: union of the run boxes; absent when any run is in a fixed/sticky chain.
+ * Reads: the style parents, text boxes and first line boxes the walk already read, plus memoised
+ * getComputedStyle reads of each run's style parent, its pseudo-elements, its ancestors, their
+ * children up to the opaque background and, for table cells, the table's col/colgroup/row
+ * elements; one read of document.fonts per snapshot. No other geometry reads, no hit-tests, no
+ * DOM writes.
+ */
+function metricsOf(runs: readonly Run[], oracle: VisibilityOracle, scroll: { x: number; y: number }, vp: { w: number; h: number } | null, fontsOverridden: boolean): SnippetMetrics | undefined {
+  const out: SnippetMetrics = {};
+  const measured = runs.filter((r) => r.sp !== undefined && normalize(r.text) !== '');
+  if (measured.length > 0 && measured.length === runs.filter((r) => normalize(r.text) !== '').length) {
+    const fonts: number[] = [];
+    let fontOk = !fontsOverridden;
+    for (const r of measured) {
+      const sp = r.sp as Element;
+      let f = Number.NaN;
+      try { f = Number.parseFloat(style(sp).fontSize); } catch { /* unknown */ }
+      let scaled = true;
+      try { scaled = oracle.scaled(sp); } catch { /* unknown: treat as scaled */ }
+      let pseudoSize = true; // a ::first-line/::first-letter with another font-size
+      try { pseudoSize = oracle.pseudoText(sp).some((x) => x.fontPx !== f); } catch { /* unknown: fail closed */ }
+      if (!Number.isFinite(f) || f <= 0 || f > MAX_METRIC_FONT_PX || scaled || pseudoSize) { fontOk = false; break; }
+      const lh = r.line?.height;
+      if (lh === undefined || !(lh / f >= LINE_TO_FONT_MIN && lh / f <= LINE_TO_FONT_MAX)) { fontOk = false; break; }
+      fonts.push(f);
+    }
+    if (fontOk && fonts.every((f) => f === fonts[0])) out.fontPx = Math.round((fonts[0] as number) * 100) / 100;
+
+    let colours: { color: { r: number; g: number; b: number }; background: { r: number; g: number; b: number } } | null = null;
+    let colourOk = true;
+    for (const r of measured) {
+      let c: ReturnType<VisibilityOracle['textColours']>;
+      try { c = oracle.textColours(r.sp as Element); } catch { c = null; }
+      if (!c) { colourOk = false; break; }
+      const x = { color: rgb(c.fg), background: rgb(c.bg) };
+      if (colours && (!sameRgb(colours.color, x.color) || !sameRgb(colours.background, x.background))) { colourOk = false; break; }
+      colours = x;
+    }
+    if (colourOk && colours) { out.color = colours.color; out.background = colours.background; }
+
+    const ops = measured.map((r) => { try { return oracle.opacity(r.sp as Element); } catch { return null; } });
+    if (ops.every((o) => o !== null && o === ops[0])) out.opacity = Math.round((ops[0] as number) * 1000) / 1000;
+  }
+  let pinned = true;
+  try { pinned = runs.some((r) => !r.sp || oracle.pinned(r.sp)); } catch { /* unknown: no box */ }
+  if (pinned) return Object.keys(out).length > 0 ? out : undefined;
+  let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+  for (const run of runs) {
+    const x = run.rect;
+    if (!x || !(x.width > 0) || !(x.height > 0)) continue;
+    l = Math.min(l, x.left + scroll.x); t = Math.min(t, x.top + scroll.y); r = Math.max(r, x.right + scroll.x); b = Math.max(b, x.bottom + scroll.y);
+  }
+  if (inCoord(l) && inCoord(t) && inCoord(r) && inCoord(b) && r > l && b > t) {
+    const left = Math.floor(l), top = Math.floor(t);
+    const box = { left, top, width: Math.max(1, Math.ceil(r) - left), height: Math.max(1, Math.ceil(b) - top) };
+    if (box.width <= MAX_METRIC_COORD_PX && box.height <= MAX_METRIC_COORD_PX) {
+      out.box = box;
+      if (vp && vp.w > 0 && vp.h > 0) out.inInitialViewport = l < vp.w && r > 0 && t < vp.h && b > 0;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 function chunk(text: string): string[] {
   const out: string[] = [];
@@ -175,7 +317,12 @@ function isSensitiveField(el: Element): boolean {
  * on every other origin the attribute is ignored, so a real page cannot use it to hide text.
  */
 export const DEMO_CONTROLS_ATTR = 'data-sd-demo-controls';
-export type SnapshotOptions = { demoStoreOrigins: readonly string[] };
+/**
+ * `metrics: true` also records the F41 metrics. OPT-IN (default false): only the user-initiated
+ * capture reply needs them; revision rechecks, Show on page, selection and the F32 action module
+ * use the snapshot for text/revision only (metrics never change either).
+ */
+export type SnapshotOptions = { demoStoreOrigins: readonly string[]; metrics?: boolean };
 
 /** True when `node` lies inside the demo-store harness UI that this build excludes on this origin. */
 export function isExcludedDemoNode(doc: Document, node: Node, opts: SnapshotOptions): boolean {
@@ -214,6 +361,21 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   if (html && (clipsX(html) || clipsX(body))) docW = Math.min(docW, clientWidth(html));
   const oracle = new VisibilityOracle(doc, { left: 0, top: 0, right: docW, bottom: docH }, roots);
   const scroll = scrollOffsets();
+  let vp: { w: number; h: number } | null = null;
+  try { const v = viewport(); if (Number.isFinite(v.w) && Number.isFinite(v.h)) vp = v; } catch { /* inInitialViewport absent */ }
+  const withMetrics = opts.metrics === true;
+  const fontsOverridden = withMetrics ? fontMetricsOverridden(doc) : true;
+  // Memoised per run list: the chunks of one long block share the same runs (and metrics).
+  const measured = new Map<readonly Run[], SnippetMetrics | undefined>();
+  const measure = (runs: readonly Run[]): SnippetMetrics | undefined => {
+    if (!withMetrics) return undefined;
+    if (runs.length > MAX_METRIC_RUNS) return undefined; // cost bound, fail closed: not measured
+    if (measured.has(runs)) return measured.get(runs);
+    let m: SnippetMetrics | undefined;
+    try { m = metricsOf(runs, oracle, scroll, vp, fontsOverridden); } catch { m = undefined; }
+    measured.set(runs, m);
+    return m;
+  };
 
   // ---- 1. walk rendered text ------------------------------------------------------------
   // Line containers (SP-1, see header): memoised items, or null when `el` is not one.
@@ -316,8 +478,10 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       if (!parent) continue;
       const styleParent = textAssignedSlot(t) ?? parent; // slotted text takes the slot's style
       if (style(styleParent).visibility !== 'visible') continue; // not rendered: never read
-      const vis = oracle.verdict(styleParent, parent, textRect(doc, t), firstLineRect(doc, t), scroll);
-      const run: Run = { text: pendingBreak ? ` ${textData(t)}` : textData(t), vis };
+      const rect = textRect(doc, t);
+      const line = firstLineRect(doc, t);
+      const vis = oracle.verdict(styleParent, parent, rect, line, scroll);
+      const run: Run = { text: pendingBreak ? ` ${textData(t)}` : textData(t), vis, sp: styleParent, rect, line };
       pendingBreak = false;
       const b = nearestBlock(parent);
       const items = b ? lineItems(b) : null;
@@ -350,14 +514,14 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       let s = firstSub;
       if (line) {
         const role = roleOf(block, line);
-        for (const c of chunk(red(line))) cands.push({ key: [key, s++], role, text: c, vis: 'visible', block, anchor: block });
+        for (const c of chunk(red(line))) cands.push({ key: [key, s++], role, text: c, vis: 'visible', block, anchor: block, mruns: runs });
       }
       return s;
     }
-    const groups: Run[] = [];
+    const groups: (Run & { members: Run[] })[] = [];
     for (const r of runs) {
       const last = groups[groups.length - 1];
-      if (last && last.vis === r.vis) last.text = joinRun(last.text, r.text); else groups.push({ ...r });
+      if (last && last.vis === r.vis) { last.text = joinRun(last.text, r.text); last.members.push(r); } else groups.push({ ...r, members: [r] });
     }
     let sub = firstSub;
     const whole = normalize(groups.filter((g) => g.vis === 'visible').map((g) => g.text).join(' '));
@@ -366,7 +530,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       if (!text) continue;
       // Role from the visible text of the block (suspicious runs never set a block's role).
       const role = roleOf(block, g.vis === 'visible' ? whole : text);
-      for (const c of chunk(red(text))) cands.push({ key: [key, sub++], role, text: c, vis: g.vis, block, anchor: block });
+      for (const c of chunk(red(text))) cands.push({ key: [key, sub++], role, text: c, vis: g.vis, block, anchor: block, mruns: g.members });
     }
     return sub;
   };
@@ -383,7 +547,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       if (u.protocol === 'http:' || u.protocol === 'https:') path = sanitizePath(u.pathname, red).slice(0, 120);
     } catch { /* unparsable href: text only */ }
     const text = normalize(path ? `${red(visible)} (link: ${path})` : red(visible)).slice(0, MAX_SNIPPET_CHARS);
-    cands.push({ key: [l.key, 0], role: 'policy_link', text, vis: 'visible', block: null, anchor: a });
+    cands.push({ key: [l.key, 0], role: 'policy_link', text, vis: 'visible', block: null, anchor: a, mruns: l.runs.filter((r) => r.vis === 'visible') });
   }
 
   // ---- 3. controls (state + label; never values) -----------------------------------------
@@ -499,6 +663,9 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
     const s: Snippet = { evidenceId: idOf.get(c) as string, role: c.role, text: c.text, visibility: c.vis, order: Math.min(orderOf(c), 100000) };
     const owner = ownerOf(c.anchor);
     if (owner) s.controlId = owner;
+    // F41 metrics only for the snippets actually kept (after the MAX_SNIPPETS cut), never in rechecks.
+    const metrics = c.mruns ? measure(c.mruns) : undefined;
+    if (metrics) s.metrics = metrics;
     return s;
   });
 
@@ -523,7 +690,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   const language = /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(langRaw) ? langRaw.slice(0, 16) : 'und';
   const title = red(normalize(docTitle(doc))).slice(0, 200);
 
-  const revision = `sha256:${sha256Hex(canonicalJson({ snippets, controls } as unknown as Json))}`;
+  const revision = semanticRevision(snippets, controls); // F41 metrics excluded
   const total = redactions.email + redactions.card + redactions.phone + redactions.address + redactions.iban;
   return {
     snippets, controls, revision, title, language, sanitizedUrl: sanitizedUrl.slice(0, 300),

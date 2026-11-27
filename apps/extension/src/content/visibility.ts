@@ -30,7 +30,7 @@
  * script never scrolls); an overlay with pointer-events:none is invisible to hit-testing;
  * partial occlusion away from the first line's centre is not detected.
  */
-import { closest, docLevel, elementsAt, flatParent, rectOf, style, viewport, contains } from './dom.js';
+import { childNodesOf, closest, docElement, docLevel, elementsAt, flatParent, nodeType, pseudoStyle, qsaEl, rectOf, style, tagName, viewport, contains } from './dom.js';
 
 export const MIN_OPACITY = 0.1;
 export const MIN_FONT_PX = 8;
@@ -99,6 +99,16 @@ export class VisibilityOracle {
   private readonly bgMemo = new Map<Element, Rgba | typeof UNKNOWN>();
   private readonly chainMemo = new Map<Element, boolean>();
   private readonly elementMemo = new Map<Element, boolean>();
+  private readonly backdropMemo = new Map<Element, boolean>();
+  private readonly pseudoMemo = new Map<Element, { fg: string; fontPx: number }[]>();
+  private readonly backdropFilterMemo = new Map<Element, boolean>();
+  private readonly declaredMemo = new Map<Element, boolean>();
+  private readonly declaredMemoB = new Map<Element, boolean>();
+  private readonly tableMemo = new Map<Element, boolean>();
+  private readonly canvasMemo = new Map<Element, boolean>();
+  private rootScheme: boolean | undefined;
+  private readonly scaledMemo = new Map<Element, boolean>();
+  private readonly pinnedMemo = new Map<Element, boolean>();
   constructor(private readonly doc: Document, private readonly docBox: Box, private readonly roots: ReadonlySet<Element>) {}
 
   private effectiveOpacity(el: Element | null): number {
@@ -142,6 +152,206 @@ export class VisibilityOracle {
       || this.chainHides(flatParent(el));
     this.chainMemo.set(el, hides);
     return hides;
+  }
+
+  /**
+   * F41 measurement (read-only): the DECLARED text colour composited over the declared opaque
+   * ancestor background, and that background: what the page's styles set, not pixels. null = not
+   * establishable: an image/gradient background, an unparseable colour, a backdrop other elements
+   * may draw (backdropUnknown), a backdrop-filter, ::first-line/::first-letter restyling, or a
+   * construct that paints over or instead of those colours (declaredUnknown). Never throws.
+   */
+  textColours(el: Element): { fg: Rgba; bg: Rgba } | null {
+    try {
+      const cs = style(el);
+      const fill = cs.getPropertyValue('-webkit-text-fill-color');
+      const fg = parseColor(fill && fill !== cs.color ? fill : cs.color);
+      const bg = this.background(el);
+      if (!fg || bg === UNKNOWN || this.backdropUnknown(el) || this.backdropFiltered(el) || this.pseudoText(el).length > 0 || this.declaredUnknown(el, false)) return null;
+      // The composite assumes a white canvas when no element in the chain is opaque. With a
+      // non-light color-scheme on the root the canvas is not white (review round 5): unknown.
+      if (this.reachesCanvas(el) && this.rootSchemeNotLight()) return null;
+      return { fg: over(fg, bg), bg };
+    } catch { return null; }
+  }
+
+  /**
+   * F41, fail-closed: true when, between `el` and the element whose own background is opaque
+   * (inclusive), something other than that ancestor chain may paint behind the text: a positioned
+   * (non-static) child of a chain element, a ::before/::after with content and a background, or a
+   * mix-blend-mode. The ancestor-only background composite cannot see those. Memoised.
+   */
+  private backdropUnknown(el: Element | null): boolean {
+    if (!el) return false;
+    const hit = this.backdropMemo.get(el);
+    if (hit !== undefined) return hit;
+    const cs = style(el);
+    let v = cs.mixBlendMode !== '' && cs.mixBlendMode !== 'normal';
+    if (!v) for (const p of ['::before', '::after'] as const) {
+      const ps = pseudoStyle(el, p);
+      if (ps.content === 'none' || ps.content === 'normal' || ps.content === '') continue;
+      const c = parseColor(ps.backgroundColor);
+      if (!c || c.a > 0 || ps.backgroundImage !== 'none') { v = true; break; }
+    }
+    if (!v) for (const n of Array.from(childNodesOf(el))) {
+      if (nodeType(n) !== Node.ELEMENT_NODE) continue;
+      const c = style(n as Element);
+      // Positioned, shadowed or negatively-margined children can paint outside their own box (over the text's backdrop).
+      if (c.position !== 'static' || (c.boxShadow !== '' && c.boxShadow !== 'none') || (c.outlineStyle !== '' && c.outlineStyle !== 'none')
+        || [c.marginTop, c.marginRight, c.marginBottom, c.marginLeft].some((m) => Number.parseFloat(m) < 0)) { v = true; break; }
+    }
+    if (!v) { const own = parseColor(cs.backgroundColor); if (!own || own.a < 1 || cs.backgroundImage !== 'none') v = this.backdropUnknown(flatParent(el)); }
+    this.backdropMemo.set(el, v);
+    return v;
+  }
+
+  /**
+   * ::first-line / ::first-letter styles in the flattened chain whose colour, -webkit-text-fill-color
+   * or font-size differ from their element's own (they restyle part of the text without changing the
+   * element's computed style). [] = none. Memoised. F41 only (colour/size "not measured"); it does
+   * NOT affect the ADR-006 verdict (review round 4: a verdict change dropped visible qualifiers).
+   */
+  pseudoText(el: Element | null): { fg: string; fontPx: number }[] {
+    if (!el) return [];
+    const hit = this.pseudoMemo.get(el);
+    if (hit !== undefined) return hit;
+    const cs = style(el);
+    const ownFill = cs.getPropertyValue('-webkit-text-fill-color');
+    const own: { fg: string; fontPx: number }[] = [];
+    for (const p of ['::first-line', '::first-letter'] as const) {
+      let ps: CSSStyleDeclaration;
+      try { ps = pseudoStyle(el, p); } catch { own.push({ fg: '', fontPx: 0 }); continue; } // unreadable: fail closed
+      const fill = ps.getPropertyValue('-webkit-text-fill-color');
+      if (ps.color !== cs.color || fill !== ownFill || ps.fontSize !== cs.fontSize)
+        own.push({ fg: fill && fill !== ps.color ? fill : ps.color, fontPx: Number.parseFloat(ps.fontSize) });
+    }
+    const v = [...own, ...this.pseudoText(flatParent(el))];
+    this.pseudoMemo.set(el, v);
+    return v;
+  }
+
+  /** true when no element from `el` up has an opaque own background (the composite then ends on the assumed white canvas). Memoised. */
+  private reachesCanvas(el: Element | null): boolean {
+    if (!el) return true;
+    const hit = this.canvasMemo.get(el);
+    if (hit !== undefined) return hit;
+    const cs = style(el);
+    const own = parseColor(cs.backgroundColor);
+    const v = !(own && own.a >= 1 && cs.backgroundImage === 'none') && this.reachesCanvas(flatParent(el));
+    this.canvasMemo.set(el, v);
+    return v;
+  }
+
+  /** The root's computed color-scheme is anything but 'normal'/'light' (or unreadable): the canvas may not be white. F41 only. */
+  private rootSchemeNotLight(): boolean {
+    if (this.rootScheme === undefined) {
+      try {
+        const root = docElement(this.doc);
+        const v = root ? style(root).getPropertyValue('color-scheme').trim() : '';
+        this.rootScheme = !(v === 'normal' || v === 'light');
+      } catch { this.rootScheme = true; }
+    }
+    return this.rootScheme;
+  }
+
+  /** F41, fail-closed: some element in the flattened chain has a backdrop-filter (what is behind the text is re-painted). Memoised. */
+  backdropFiltered(el: Element | null): boolean {
+    if (!el) return false;
+    const hit = this.backdropFilterMemo.get(el);
+    if (hit !== undefined) return hit;
+    let v: boolean;
+    try {
+      const cs = style(el);
+      const bf = cs.getPropertyValue('backdrop-filter') || cs.getPropertyValue('-webkit-backdrop-filter');
+      v = (bf !== '' && bf !== 'none') || this.backdropFiltered(flatParent(el));
+    } catch { v = true; }
+    this.backdropFilterMemo.set(el, v);
+    return v;
+  }
+
+  /**
+   * F41, fail-closed (review round 4): true when some element in the flattened chain has a style
+   * that paints over or instead of the declared text/background colours: background-clip text,
+   * a text-decoration line, -webkit-text-stroke, text-shadow, its own outline, an inset
+   * box-shadow, a display:contents element with a background (it paints none), an inline element
+   * with a background over a block-level descendant on the path (its background does not cover
+   * the block), or a table cell whose table has col/colgroup/row/row-group backgrounds. Any read
+   * failure counts as true. `belowBlock`: some element below on the path is block-level. Memoised.
+   */
+  private declaredUnknown(el: Element | null, belowBlock: boolean): boolean {
+    if (!el) return false;
+    const memo = belowBlock ? this.declaredMemoB : this.declaredMemo;
+    const hit = memo.get(el);
+    if (hit !== undefined) return hit;
+    let v: boolean;
+    try {
+      const cs = style(el);
+      const has = (x: string): boolean => x !== '' && x !== 'none';
+      const bgc = parseColor(cs.backgroundColor);
+      const hasBg = !bgc || bgc.a > 0 || has(cs.backgroundImage);
+      const clip = `${cs.getPropertyValue('background-clip')} ${cs.getPropertyValue('-webkit-background-clip')}`;
+      const display = cs.display;
+      const tag = tagName(el).toUpperCase();
+      v = /\btext\b/.test(clip)
+        || has(cs.getPropertyValue('text-decoration-line'))
+        || !(Number.parseFloat(cs.getPropertyValue('-webkit-text-stroke-width') || '0') <= 0)
+        || has(cs.textShadow)
+        || has(cs.outlineStyle)
+        || /\binset\b/.test(cs.boxShadow)
+        || (display === 'contents' && hasBg)
+        || (display === 'inline' && hasBg && belowBlock)
+        || ((display === 'table-cell' || tag === 'TD' || tag === 'TH') && this.tableBackgrounds(el));
+      if (!v) v = this.declaredUnknown(flatParent(el), belowBlock || !(display.startsWith('inline') || display === 'contents'));
+    } catch { v = true; }
+    memo.set(el, v);
+    return v;
+  }
+
+  /** The cell's table has a col, colgroup, row or row group with a background (painted under the cell, outside the ancestor composite's model). */
+  private tableBackgrounds(cell: Element): boolean {
+    const table = closest(cell, 'table');
+    if (!table) return true; // a cell outside a table element (display:table-cell): unknown
+    const hit = this.tableMemo.get(table);
+    if (hit !== undefined) return hit;
+    const v = qsaEl(table, 'col, colgroup, tr, tbody, thead, tfoot').some((e) => {
+      const cs = style(e); const c = parseColor(cs.backgroundColor);
+      return !c || c.a > 0 || (cs.backgroundImage !== '' && cs.backgroundImage !== 'none');
+    });
+    this.tableMemo.set(table, v);
+    return v;
+  }
+
+  /** F41, fail-closed: some element in the flattened chain is transformed, scaled, rotated or zoomed (CSS px ≠ rendered size). Memoised. */
+  scaled(el: Element | null): boolean {
+    if (!el) return false;
+    const hit = this.scaledMemo.get(el);
+    if (hit !== undefined) return hit;
+    let v: boolean;
+    try {
+      const cs = style(el);
+      const zoom = cs.getPropertyValue('zoom');
+      const scale = cs.getPropertyValue('scale'), rotate = cs.getPropertyValue('rotate');
+      v = (cs.transform !== '' && cs.transform !== 'none') || (scale !== '' && scale !== 'none') || (rotate !== '' && rotate !== 'none')
+        || (zoom !== '' && zoom !== '1' && zoom !== 'normal') || this.scaled(flatParent(el));
+    } catch { v = true; }
+    this.scaledMemo.set(el, v);
+    return v;
+  }
+
+  /** F41, fail-closed: some element in the flattened chain is position fixed or sticky (its page position depends on scrolling). Memoised. */
+  pinned(el: Element | null): boolean {
+    if (!el) return false;
+    const hit = this.pinnedMemo.get(el);
+    if (hit !== undefined) return hit;
+    let v: boolean;
+    try { const p = style(el).position; v = p === 'fixed' || p === 'sticky' || this.pinned(flatParent(el)); } catch { v = true; }
+    this.pinnedMemo.set(el, v);
+    return v;
+  }
+
+  /** F41 measurement: effective opacity over the flattened chain; null when it cannot be read. Never throws. */
+  opacity(el: Element): number | null {
+    try { const v = this.effectiveOpacity(el); return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null; } catch { return null; }
   }
 
   /** Element-level checks shared by all text runs whose style parent is `el`. true = passes. */
