@@ -27,6 +27,11 @@ export default defineConfig({
         resolve: { conditions: ['browser', 'import', 'module', 'default'] },
         test: { name: 'studio', include: ['apps/web/studio/test/**/*.test.ts', 'apps/web/studio/test/**/*.test.tsx'], environment: 'jsdom', testTimeout: 30000 },
       },
+      {
+        // D1 hosted hybrid fixture route: jsdom, browser export conditions; fake generators are test-only.
+        resolve: { conditions: ['browser', 'import', 'module', 'default'] },
+        test: { name: 'hybrid', include: ['apps/web/hybrid/test/**/*.test.ts', 'apps/web/hybrid/test/**/*.test.tsx'], environment: 'jsdom', testTimeout: 30000 },
+      },
       { test: { name: 'property', include: ['packages/*/test/**/*.prop.ts'], environment: 'node', testTimeout: 60000 } },
     ],
   },

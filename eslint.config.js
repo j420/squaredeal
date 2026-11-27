@@ -102,6 +102,7 @@ export default tseslint.config(
         { group: ['@sd/ai-cloud', '@sd/ai-cloud/*'], message: 'Extension must never import the cloud adapter.' },
         { group: ['firebase/app-check', 'firebase/remote-config', 'firebase/analytics', 'firebase/installations', 'firebase/auth', 'firebase/firestore', 'firebase/functions', 'firebase/performance', 'firebase/messaging', 'firebase/storage', 'firebase/database'], message: 'Private build imports only firebase/app + firebase/ai (ADR-003).' },
         { group: ['@sd/testkit', '@sd/testkit/*'], message: 'Test kit is never shipped.' },
+        { group: ['**/web/hybrid/**', '**/web/shared/**', '**/web/studio/**'], message: 'Private code never imports the hosted hybrid route, studio or their Firebase init (ADR-0008).' },
       ] }],
       'no-restricted-syntax': ['error', ...EXTENSION_SYNTAX],
     },
@@ -119,6 +120,22 @@ export default tseslint.config(
       'no-restricted-properties': ['error', ...NETWORK_PROPS],
       'no-restricted-imports': ['error', { patterns: [
         { group: ['firebase', 'firebase/*', '@firebase/*', '@sd/ai-cloud', '@sd/ai-local'], message: 'The preview is rules-only and offline (ADR-014).' },
+      ] }],
+    },
+  },
+  {
+    // D1 hosted hybrid route (ADR-0008) + shared public Firebase init: the only egress is the
+    // Firebase SDK itself. No own network calls, no private/extension code, no countTokens.
+    files: ['apps/web/hybrid/src/**/*.ts', 'apps/web/hybrid/src/**/*.tsx', 'apps/web/shared/**/*.ts'],
+    rules: {
+      'no-restricted-globals': ['error', ...NETWORK_BANS],
+      'no-restricted-properties': ['error', ...NETWORK_PROPS],
+      'no-restricted-imports': ['error', { patterns: [
+        { group: ['@sd/ai-local', '@sd/ai-local/*', '**/ai-local/**'], message: 'The hybrid route never imports the private on-device adapter (ADR-0008).' },
+        { group: ['**/apps/extension/**', '**/extension/src/**', '**/extension/test-pages/**'], message: 'The hybrid route never imports extension code (ADR-0008).' },
+        { group: ['@sd/records', '@sd/records/*', '**/records/src/**'], message: 'No private records on the hosted route.' },
+        { group: ['@sd/testkit', '@sd/testkit/*', '**/test/**'], message: 'Test kit / test fixtures are never shipped.' },
+        { group: ['**/store/src/**', '**/preview/src/**', '**/studio/src/**'], message: 'The hybrid route is self-contained (shared code lives in apps/web/shared).' },
       ] }],
     },
   },

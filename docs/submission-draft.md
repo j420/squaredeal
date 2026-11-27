@@ -176,6 +176,17 @@ UI on that store in one page, rules-only.
   owner review entry is always a candidate. A pack can add test scenarios to the private engine without
   the private side uploading anything. Today the panel runs only the bundled synthetic fixture pack
   (test build, not owner-reviewed); a studio pack cannot be imported into the panel yet.
+- **One surface with both sources (built, awaiting owner config):** the hosted `/hybrid/` route
+  calls Firebase AI Logic with `InferenceMode.PREFER_ON_DEVICE`. The SDK uses Gemini Nano when Chrome
+  has it ready and cloud Gemini otherwise. An `ONLY_IN_CLOUD` button gives a side-by-side comparison.
+  The route sends only four fixed, fictional checkout fixtures bundled with the page, each checked
+  against a build-time SHA-256 allowlist before any model call. It has no text input, and dependency and
+  lint rules keep it apart from the extension and the private on-device adapter. Each response is
+  labelled with the SDK's own `inferenceSource`, which is shown for transparency and is not a privacy
+  safeguard. The model's proposal is validated against exact quotes, then shown next to the rules-only
+  result and the engine outcome with and without it. Cloud calls are gated by App Check (reCAPTCHA
+  Enterprise). Without the owner's config the page shows "Not configured" and makes no call. Real
+  `on_device` and `in_cloud` runs on this route are **NOT RUN**.
 
 **Honest status of the hybrid path:** real on-device inference (G0b) and real Firebase AI Logic cloud
 inference with App Check (G0c) are **NOT RUN** at the time of writing. Both need owner steps: a run on

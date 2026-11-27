@@ -78,6 +78,14 @@ Then open `https://<project-id>.web.app/studio/` and run one synthetic generatio
 3. Optionally clear the site data for the dev-server origin in the browser profile you used, so no generated token is left behind there.
 4. Tell me it is done; I record "debug token deleted" in STATUS with the date only.
 
+## 5b. Hybrid route: observe `on_device` and `in_cloud` (D1, ADR-0008; after §3–§5)
+The same `apps/web/.env.local` config enables `/hybrid/`. Register nothing extra: it uses the studio's web app and App Check key. If App Check reports an unknown domain, add the hosting domain to the reCAPTCHA key.
+1. **`in_cloud`:** open `https://<project-id>.web.app/hybrid/` in a browser **without** a ready on-device model (for example a non-Chrome browser, or Chrome where `chrome://on-device-internals` shows no model). The status line must read "Configured". Pick a fixture → **Run: prefer on device (PREFER_ON_DEVICE)**. Expect the badge `in_cloud · Gemini via Firebase AI Logic`. Then click **Run in the cloud for comparison (ONLY_IN_CLOUD)**; expect `in_cloud` again.
+2. **`on_device`:** open the same URL in desktop Chrome where G0b showed the model as available (`docs/owner-runbook-g0b.md`). The page line "On-device: Chrome reports the on-device model is available" should show. If it says "can be downloaded", click **Download the on-device model** and wait. Then click **Run: prefer on device**; expect `on_device · Gemini Nano in this browser`. Click **Run in the cloud for comparison**; the "Sources seen on this page" line should now count both `on_device` and `in_cloud`.
+3. For each run record: fixture id, mode, the badge text, the validator line (accepted/rejected counts), the "Same/Different engine outcome" line and the duration. Do this N = 5 times per source (ADR-018), and report k/N with failures. An SDK error or "No model result" is a result too; record it, do not retry it away.
+4. In DevTools → Network, check that the only non-origin hosts are `firebasevertexai.googleapis.com`, `content-firebaseappcheck.googleapis.com` and the reCAPTCHA hosts. Tell me about any other host (the `/hybrid/**` CSP in `firebase.json` would block it; ADR-0008).
+5. Optional negative check: block `content-firebaseappcheck.googleapis.com` in DevTools (Network → Block request domain). A run must then show "No model result" with no badge, and no request to `firebasevertexai.googleapis.com` may appear.
+
 ## 6. Bundled policy packs: owner review sign-off (F23; no cloud needed; ADR-0007)
 The extension's TEST build bundles one fixture pack, `apps/extension/src/panel/packs/pk_sd-fixture-shop-brightline.json`. Release and control builds bundle none, and `node scripts/verify-release.mjs` checks this.
 

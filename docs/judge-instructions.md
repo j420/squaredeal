@@ -49,6 +49,7 @@ prints. The Vite dev server does not send the hosting headers in `firebase.json`
 - Web preview: **[OWNER]**`/preview/`
 - Store: **[OWNER]**`/store/`
 - Studio: **[OWNER]**`/studio/`
+- Hybrid route: **[OWNER]**`/hybrid/`
 
 All store times are UTC. Every URL below includes a demo clock (`t=2026-11-26T12:00Z`) so that the
 dates match ours. Without it, the demo clock starts at your current time. If the page is already open
@@ -179,6 +180,20 @@ today.
 The studio sends only its listed synthetic/public documents and fixed options. It cannot send your own
 text. The extension panel cannot import a studio pack yet, so the bridge from a studio pack into the
 private analysis cannot be shown end to end.
+
+### Part 3b: hybrid route (`/hybrid/`) — built, awaiting owner config
+
+`/hybrid/` runs Firebase AI Logic in `PREFER_ON_DEVICE` mode (Gemini Nano in Chrome when the on-device
+model is ready, otherwise cloud Gemini), plus an `ONLY_IN_CLOUD` comparison button. It sends only one of
+four fixed, fictional checkout fixtures bundled with the page, chosen by radio button and checked against
+a build-time SHA-256 allowlist before any model call. There is no text input, and nothing from the
+extension can reach this page. Each response shows the `inferenceSource` the SDK reported (`on_device`
+or `in_cloud`). It sits next to the rules-only result, and the engine outcome is computed with the
+validated model facts and without them, so you can see where they agree or differ. The source label is
+for transparency, not a privacy safeguard. **Today it shows "Not configured" and makes no model call:**
+real on-device and cloud runs on this page are **NOT RUN** (owner steps G0b/G0c). Our tests use
+labelled fake generators, the real SDK with a fake `LanguageModel`, and a browser run with every
+external request aborted.
 
 ---
 
