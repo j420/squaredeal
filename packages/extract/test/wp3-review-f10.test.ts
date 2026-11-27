@@ -8,7 +8,7 @@ import type { CaptureResult } from '@sd/domain';
 import { evaluate } from '../../engine/src/index.js';
 import { compileOffer, mergeRulesAndModel, rulesExtract, validateProposal } from '../src/index.js';
 import { CTX, NOW } from './fixtures.js';
-import { MINTERM_FEE, MINTERM_TERM, storeMinTerm, wp4MemberMonthly } from './wp3-fixtures.js';
+import { MINTERM_FEE, MINTERM_TERM, storeMemberMonthly, storeMinTerm } from './wp3-fixtures.js';
 
 async function opt(c: CaptureResult) {
   const offer = (await compileOffer(mergeRulesAndModel(validateProposal(rulesExtract(c), c).proposal, null), c, CTX)).offer;
@@ -43,7 +43,7 @@ describe('blocking 1: an exit fee sentence with any rider is never a definite re
   it('control: the exact accepted shapes stay observed ($130 after one paid month)', async () => {
     expect((await opt(storeMinTerm())).o?.exitFee).toMatchObject({ kind: 'observed', value: { kind: 'remaining_fraction', num: 1, den: 2 } });
     expect((await inTermTotal(storeMinTerm())).totals).toEqual(['13000']);
-    expect((await opt(wp4MemberMonthly())).o?.exitFee).toMatchObject({ kind: 'observed', value: { num: 1, den: 2 } });
+    expect((await opt(storeMemberMonthly())).o?.exitFee).toMatchObject({ kind: 'observed', value: { num: 1, den: 2 } });
   });
 });
 
@@ -69,7 +69,7 @@ describe('blocking 3: a minimum term is never definite from audience-scoped or a
   it('control: clean statements (and a price line restating the same term) stay observed', async () => {
     expect((await opt(storeMinTerm())).o?.minimumTermPeriods).toMatchObject({ kind: 'observed', value: 12 });
     expect((await opt(storeMinTerm('Minimum term: 12 months.'))).o?.minimumTermPeriods).toMatchObject({ kind: 'observed', value: 12 });
-    expect((await opt(wp4MemberMonthly())).o?.minimumTermPeriods).toMatchObject({ kind: 'observed', value: 12 });
+    expect((await opt(storeMemberMonthly())).o?.minimumTermPeriods).toMatchObject({ kind: 'observed', value: 12 });
   });
 });
 
@@ -101,7 +101,7 @@ describe('confirmation review (decision 2): scope-wide fail-closed fee guards', 
   it('controls: the plain "There is no cancellation fee." with no fee wording stays not_applicable; honest pages stay observed', async () => {
     expect((await opt(storeMinTerm(MINTERM_TERM, 'There is no cancellation fee.'))).o?.exitFee.kind).toBe('not_applicable');
     expect((await opt(storeMinTerm())).o?.exitFee.kind).toBe('observed');
-    expect((await opt(wp4MemberMonthly())).o?.exitFee.kind).toBe('observed');
+    expect((await opt(storeMemberMonthly())).o?.exitFee.kind).toBe('observed');
   });
 });
 

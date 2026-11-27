@@ -78,16 +78,22 @@ test.describe('F10 Reversibility Map on the real store (WP4)', () => {
     return ((await lab.textContent()) ?? '').replace(/\s+/g, ' ');
   }
 
-  test('F10: $130.00 after 1 paid month, $180.00 after 6, $240.00 after 12 (rules-only extraction, real engine)', async () => {
+  // WP3 round 3 (integrator STOP RULE, option b): on the real page the term and fee sentences sit next
+  // to text the rules do not read as part of them (the "Order date" line, the summary's next-payment
+  // date, the demo banner's "no real payments", a restating plan line). Under the residual-token rule
+  // the fee and term are then unknown, so FutureLab shows no definite total ("Depends") — fail closed.
+  // The definite $130 / $180 / $240 path is proven in packages/extract/test (every token read).
+  test('F10: the real page fails closed — no definite exit total after 1, 6 or 12 paid months; the exit fee is never $0', async () => {
     const { panel, errors } = await openChecked();
     const got: Record<number, string> = {};
-    for (const [paid, want] of [[1, '$130.00'], [6, '$180.00'], [12, '$240.00']] as const) {
+    for (const paid of [1, 6, 12]) {
       const text = await modeledAt(panel, after(paid));
       got[paid] = text;
-      expect(text, `after ${paid} paid month(s)`).toMatch(new RegExp(`Modeled total if you request cancellation at [^$]+\\$${want.slice(1).replace('.', '\\.')}(?!\\d)`));
-      expect(text, 'a single exact figure, not a range').not.toMatch(/depending on the case|unknown/);
+      expect(text, `after ${paid} paid month(s)`).toMatch(/Modeled total if you request cancellation at [^.]*unknown/);
+      expect(text).not.toMatch(/\$130\.00|\$180\.00|\$240\.00/);
     }
-    console.log(`[observation] F10 FutureLab: ${JSON.stringify(got)}`);
+    await expect(panel.locator('.sd-crash').first()).toContainText(/Depends/);
+    console.log(`[observation] F10 FutureLab (fail closed): ${JSON.stringify(got)}`);
     expect(errors).toEqual([]);
     await panel.close();
   });

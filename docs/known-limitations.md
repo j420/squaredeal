@@ -116,15 +116,20 @@ It does not mean it failed.
   options cannot be proven from page text (plan cards without radios, amounts in words, other steps),
   so a capture never marks the option list complete (a positive completeness signal was tried in wave 7
   and dropped after review).
-- **Cost of leaving early (F10) extraction:** a stated minimum term and an "X% of the remaining monthly
-  charges" exit fee are read only from exact, finite English sentence shapes tied to the minimum term,
-  and only when no other sentence in the option's scope carries an amount, a percentage, a number, a
-  cost word or a footnote marker (other than the sentences already read as that option's price,
-  schedule, total or cancellation terms). Any rider, audience scope, alternative or second fee, and a
-  "no cancellation fee" statement next to fee wording, leave the fee or term unknown. Honest pages that
-  add unrelated amounts near the fee will therefore show no total. A no-trial plan's first charge is
-  modelled only from explicit "billed monthly, starting today" / "the first payment … is charged
-  today" wording, and a deadline is never assumed.
+- **Cost of leaving early (F10) extraction — coverage boundary (residual-token rule):** a stated
+  minimum term and an "X% of the remaining monthly charges" exit fee are read only from exact, finite
+  English sentence shapes tied to the minimum term. They are definite only if, across every in-scope
+  snippet with the exact spans the rules read removed, NO residual token is a digit in any script, a
+  currency sign/code/word, a percent or fraction word, a number word (cardinal, compound or ordinal), a
+  duration unit, or a cost/commitment word — and no commitment/duration phrase ("minimum", "at least",
+  "requires", "N months", "until … months") appears outside the accepted term and fee sentences, even
+  inside text read for another field. Otherwise both are unknown (fail closed on doubt). Consequence: on
+  the fictional store's member-monthly-a page (its order-date line, the summary's next-payment date and
+  the demo banner's "no real payments" are residual) the panel shows "Depends", not $130 / $180 / $240;
+  the definite path is proven only on synthetic pages where every such token is read. A "no
+  cancellation fee" statement next to fee wording gives unknown, never not applicable. A no-trial plan's
+  first charge is modelled only from explicit "billed monthly, starting today" / "the first payment … is
+  charged today" wording, and a cancellation deadline is never assumed.
 - **Consent Replay (F14):** in the web preview and the extension panel. The "could not be
   read, so it can't be compared" path is unit-tested on the real extractor only; no preview page
   reaches it. No score is given.

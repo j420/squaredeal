@@ -288,7 +288,11 @@ function shortestPerValue(xs: { ev: string; q: string; v: string }[]): TermClaim
  * `feeSentences` / `termSentences`: keys (evidenceId + NUL + sentence) of the accepted statements, for the
  * scope-wide fail-closed check in `scopeTermGuards`.
  */
-export type TermFacts = { minimumTermPeriods: Fact<number> | null; exitFee: Fact<ExitFee> | null; untiedFee: boolean; feeSentences: Set<string>; termSentences: Set<string> };
+export type TermFacts = {
+  minimumTermPeriods: Fact<number> | null; exitFee: Fact<ExitFee> | null; untiedFee: boolean; feeSentences: Set<string>; termSentences: Set<string>;
+  /** Exact spans the term/fee rules read: accepted fee/term sentences, and every term match with its value (for the residual check). */
+  readSpans: { ev: string; start: number; end: number; termValue: string | null }[];
+};
 
 /** Minimum-term and exit-fee facts from the option's own scope (null = no such wording found). */
 /** The whole sentence around a quote in its snippet (bounded by . ! ? only, so ";" / "," cannot hide a rider). */
@@ -343,6 +347,8 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
   const rejectedTerms = new Set<string>();
   const feeSentences = new Set<string>();
   const termSentences = new Set<string>();
+  const readSpans: TermFacts['readSpans'] = [];
+  const spanOf = (norm: string, sentence: string): [number, number] | null => { const a = norm.indexOf(sentence); return a < 0 ? null : [a, a + sentence.length]; };
   let otherFee = false;
   const label = new Set(lc(labelText).match(/[a-z]+/g) ?? []);
   for (const sq of scope) {
@@ -357,7 +363,7 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
       if (pct < 1 || pct > 100 || HEDGE_RE.test(around) || !MIN_TERM_TRIGGER_RE.test(around)
         || qualifierReason(sq.norm, sq.quote, false, false, false, MIN_TERM_TRIGGER_RE)
         || !sentenceShapeOk(sentence, FEE_WORDS, label, new Set([String(pct)])) || !feeResidualOk(around, f[0])) untiedFee = true;
-      else { const g = gcd(pct, 100); fees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); feeSentences.add(`${sq.evidenceId}\u0000${sentence}`); }
+      else { const g = gcd(pct, 100); fees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); feeSentences.add(`${sq.evidenceId}\u0000${sentence}`); const sp = spanOf(sq.norm, sentence); if (sp) readSpans.push({ ev: sq.evidenceId, start: sp[0], end: sp[1], termValue: null }); }
     }
     const fe = f ? null : FEE_EARLY_RE.exec(t);
     if (fe) {
@@ -366,12 +372,18 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
       const EARLY = /\b(?:if|when) you cancel early\b/;
       if (pct < 1 || pct > 100 || HEDGE_RE.test(around) || qualifierReason(sq.norm, sq.quote, false, false, false, EARLY)
         || !sentenceShapeOk(sentence, FEE_WORDS, label, new Set([String(pct)])) || !feeResidualOk(around, fe[0])) untiedFee = true;
-      else { const g = gcd(pct, 100); earlyFees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); feeSentences.add(`${sq.evidenceId}\u0000${sentence}`); }
+      else { const g = gcd(pct, 100); earlyFees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); feeSentences.add(`${sq.evidenceId}\u0000${sentence}`); const sp = spanOf(sq.norm, sentence); if (sp) readSpans.push({ ev: sq.evidenceId, start: sp[0], end: sp[1], termValue: null }); }
     }
     if (/\bno minimum\b|\bwithout (?:a )?minimum\b/.test(t)) continue;
     // Every term value in the sentence (matchAll): two values in one sentence ("24-month … or a 12-month …") → conflict.
     const found: { n: number; unit: 'month' | 'year' }[] = [];
-    for (const [re, unit] of TERM_RES) for (const m of lc(sentence).matchAll(new RegExp(re.source, 'g'))) found.push({ n: Number(m[1]), unit });
+    const sentSpan = spanOf(sq.norm, sentence);
+    for (const [re, unit] of TERM_RES) {
+      for (const m of lc(sentence).matchAll(new RegExp(re.source, 'g'))) {
+        found.push({ n: Number(m[1]), unit });
+        if (sentSpan) readSpans.push({ ev: sq.evidenceId, start: sentSpan[0] + (m.index ?? 0), end: sentSpan[0] + (m.index ?? 0) + m[0].length, termValue: `${Number(m[1])}:${unit}` });
+      }
+    }
     if (found.length === 0) continue;
     const ownHit = TERM_RES.some(([re]) => re.test(t));
     if (!ownHit) continue;
@@ -380,6 +392,7 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
       || !sentenceShapeOk(sentence, TERM_WORDS, label, new Set(found.map((x) => String(x.n))))) { for (const v of values) rejectedTerms.add(v); continue; }
     for (const v of values) if (Number(v.split(':')[0]) >= 1) terms.push({ ev: sq.evidenceId, q: sq.quote, v });
     termSentences.add(`${sq.evidenceId}\u0000${sentence}`);
+    if (sentSpan) readSpans.push({ ev: sq.evidenceId, start: sentSpan[0], end: sentSpan[1], termValue: [...values][0] ?? null });
   }
   // "early" is tied to the minimum term only when this scope states one; otherwise the fee is open.
   if (earlyFees.length > 0) { if (terms.length > 0) fees.push(...earlyFees); else untiedFee = true; }
@@ -415,7 +428,7 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
     const [num, den] = (fv[0] as string).split('/').map(Number) as [number, number];
     exitFee = { kind: 'observed', value: { kind: 'remaining_fraction', num, den }, refs: refs(feeClaims) };
   } else if (untiedFee) exitFee = unknownF('exitFee', 'an exit fee is stated without a definite trigger tied to the minimum term');
-  return { minimumTermPeriods, exitFee, untiedFee, feeSentences, termSentences };
+  return { minimumTermPeriods, exitFee, untiedFee, feeSentences, termSentences, readSpans };
 }
 
 /**
@@ -430,32 +443,78 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
  *  - term: no other sentence speaks of a term, commitment, contract, minimum or "at least" with a
  *    number or a duration word.
  */
-const COST_SIGNAL_RE = /[$€£¥₹%*†‡¹²³⁴⁵⁶⁷⁸⁹⁰]|\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half|twice|double|doubled|triple)\b|\b(?:cost|costs|pay|pays|charge|charged|fee|fees|also|extra|additional|in addition|surcharge)\b|\bplus\b(?=\s*(?:[$€£\d]|an?\b|the\b|applicable|tax|vat|fees?|charges?|one|two|half|another))/;
-const TERM_SIGNAL_RE = /\b(?:term|terms|commitment|contract|minimum|at least|lock[- ]?in|runs? for)\b/;
-const DURATION_RE = /\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|eighteen|twenty-four|months?|years?|weeks?)\b/;
 const FEE_MENTION_RE = /\b(?:fee|fees|cost|costs|penalty)\b[^.!?]*\b(?:cancel\w*|early|terminat\w*|leav\w*)\b|\b(?:cancel\w*|early|terminat\w*|leav\w*)\b[^.!?]*\b(?:fee|fees|cost|costs|penalty)\b/;
 const NO_FEE_RE = /\bno (?:cancellation|exit|early[- ](?:exit|termination|cancellation)|termination) fee\b|\bthere is no (?:cancellation |exit |termination )?fee\b/;
 
+/**
+ * WP3 confirmation review round 3 (integrator STOP RULE): residual-token check. For the definite
+ * minimum-term / exit-fee path, every in-scope snippet is examined with ONLY the exact character spans
+ * the rules consumed removed (the cited quotes of this option's facts and claims and of the
+ * cancellation claims). If ANY residual token anywhere is a digit in any script, a currency sign or
+ * code, a percent or fraction word, a number word (cardinal, compound or ordinal), a duration unit, or
+ * a cost / commitment word, both the fee and the term are unknown. Fail closed on doubt: this is the
+ * documented F10 coverage boundary (docs/known-limitations.md).
+ */
+const RESIDUAL_BANNED: readonly [string, RegExp][] = [
+  ['a digit', /\p{Nd}/u],
+  ['a currency sign or code', /\p{Sc}|\b(?:usd|eur|gbp|inr|jpy|cad|aud|chf|cny|sek|nok|dkk|nzd|mxn|brl|zar|sgd|hkd|krw|rub|pln|aed|sar)\b|\b(?:dollars?|euros?|pounds?|cents?|pence|rupees?|yen)\b/iu],
+  ['a percent or fraction word', /[%％‰]|\b(?:percent|per cent|percentage|half|halves|halved|thirds?|quarters?|fraction|portion|share)\b/iu],
+  ['a number word', /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|dozen|couple|single|double|doubled|triple|tripled|twice|thrice|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|[a-z]+teenth|[a-z]+tieth)\b/iu],
+  ['a duration unit', /\b(?:days?|daily|weeks?|weekly|months?|monthly|years?|yearly|annual|annually|quarterly|periods?|terms?|cycles?)\b/iu],
+  ['a cost or commitment word', /\b(?:cost|costs|costing|fee|fees|charges?|charged|charging|bill|bills|billed|billing|owe|owes|owed|owing|pay|pays|paid|paying|payments?|payable|forfeit\w*|penalt\w*|minimum|commit\w*|lock\w*|requir\w*|until|at least|surcharge|extra)\b/iu],
+];
+
+/**
+ * Tier B: commitment / duration signals are checked on ALL in-scope text except the accepted term and
+ * fee sentences themselves — a claim's cited span (e.g. a renewal quote that also says "for a minimum
+ * of 24 months") never hides them.
+ */
+const COMMITMENT_SIGNAL_RE = /\b(?:minimum|at least|requires?|required|commit(?:s|ted|ment|ments)?|lock(?:ed)?[- ]in|contract)\b|\p{Nd}+\s?[- ]?(?:months?|years?)\b|\buntil\b[^.!?]*\b(?:months?|years?)\b/iu;
+
+export function residualSignal(scope: readonly ScopeQuote[], consumed: ReadonlyMap<string, readonly [number, number][]>, accepted: ReadonlyMap<string, readonly [number, number][]> = new Map()): string | null {
+  const done = new Set<string>();
+  for (const sq of scope) {
+    if (done.has(sq.evidenceId)) continue;
+    done.add(sq.evidenceId);
+    // Spans are UTF-16 offsets into the snippet's normalized text.
+    let residual = sq.norm;
+    for (const [a, b] of consumed.get(sq.evidenceId) ?? []) residual = residual.slice(0, a) + ' '.repeat(Math.max(0, b - a)) + residual.slice(b);
+    if (process.env.SD_DBG) for (const [what, re] of RESIDUAL_BANNED) if (re.test(residual)) console.error('RESID', what, JSON.stringify(residual.replace(/ +/g, ' ')));
+    for (const [what, re] of RESIDUAL_BANNED) if (re.test(residual)) return `text next to the terms has ${what} that was not read as part of them`;
+    let outside = sq.norm;
+    for (const [a, b] of accepted.get(sq.evidenceId) ?? []) outside = outside.slice(0, a) + ' '.repeat(Math.max(0, b - a)) + outside.slice(b);
+    if (COMMITMENT_SIGNAL_RE.test(outside)) return 'other text on the page speaks of a commitment or a duration';
+  }
+  return null;
+}
+
 export function scopeTermGuards(
-  scope: readonly ScopeQuote[], tf: TermFacts, known: ReadonlySet<string>, recurring: Fact<Recurrence>,
+  scope: readonly ScopeQuote[], tf: TermFacts, consumed: ReadonlyMap<string, readonly [number, number][]>, recurring: Fact<Recurrence>,
 ): { feeOpen: string | null; termOpen: string | null; feeVsAbsence: boolean } {
   const sentences = new Map<string, { ev: string; text: string }>();
   for (const sq of scope) { const text = sentenceAround(sq.norm, sq.quote); sentences.set(`${sq.evidenceId}\u0000${text}`, { ev: sq.evidenceId, text }); }
-  const others = [...sentences.entries()].filter(([k]) => !tf.feeSentences.has(k) && !tf.termSentences.has(k) && !known.has(k)).map(([, v]) => lc(v.text));
   let feeOpen: string | null = null;
+  let termOpen: string | null = null;
   if (tf.exitFee?.kind === 'observed') {
     for (const k of tf.feeSentences) {
       const t = lc(k.split('\u0000')[1] ?? '');
+      // Fraction-once: "…50% of the remaining monthly charges is 50%" passes the word checks but states it twice.
       if ((t.match(/\d+(?:\.\d+)?\s?%/g) ?? []).length !== 1) feeOpen = 'the fee sentence states more than one percentage';
       const per = /\bremaining (monthly|yearly|annual)\b/.exec(t)?.[1] ?? null;
       const cadence = isDeterminate(recurring) ? recurring.value.period : null;
       const match = per !== null && cadence !== null && ((per === 'monthly' && cadence.unit === 'calendar_month' && cadence.n === 1) || ((per === 'yearly' || per === 'annual') && cadence.unit === 'calendar_year' && cadence.n === 1));
       if (!match) feeOpen = 'the fee\u2019s period does not match the plan\u2019s billing period';
     }
-    if (others.some((t) => COST_SIGNAL_RE.test(t))) feeOpen = 'another sentence next to the fee mentions an amount, a number or a cost';
   }
-  let termOpen: string | null = null;
-  if (tf.minimumTermPeriods?.kind === 'observed' && others.some((t) => TERM_SIGNAL_RE.test(t) && DURATION_RE.test(t))) termOpen = 'another sentence mentions a term or commitment';
+  if (tf.exitFee?.kind === 'observed' || tf.minimumTermPeriods?.kind === 'observed') {
+    const accepted = new Map<string, [number, number][]>();
+    for (const x of tf.readSpans) if (x.termValue === null || tf.termSentences.size > 0) {
+      // accepted fee sentences (termValue null) and the accepted term sentences' spans
+      if (x.termValue === null || [...tf.termSentences].some((k) => k.startsWith(`${x.ev}\u0000`))) accepted.set(x.ev, [...(accepted.get(x.ev) ?? []), [x.start, x.end]]);
+    }
+    const r = residualSignal(scope, consumed, accepted);
+    if (r) { if (tf.exitFee?.kind === 'observed') feeOpen = r; if (tf.minimumTermPeriods?.kind === 'observed') termOpen = r; }
+  }
   const allText = [...sentences.values()].map((v) => lc(v.text));
   const feeVsAbsence = allText.some((t) => NO_FEE_RE.test(t)) && allText.some((t) => !NO_FEE_RE.test(t) && FEE_MENTION_RE.test(t));
   return { feeOpen, termOpen, feeVsAbsence };
@@ -762,11 +821,29 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     option = { ...option, minimumTermPeriods: merge(option.minimumTermPeriods, tf.minimumTermPeriods), exitFee: merge(option.exitFee, tf.exitFee) };
     // WP3 confirmation review: scope-wide fail-closed guards (see scopeTermGuards).
     const roFor = ruleOptions.find((r) => r.labelCite.evidenceId === o.labelCite.evidenceId);
-    const known = new Set<string>();
+    // Exact spans the rules consumed: this option's claim cites, the cancellation claim cites, and the
+    // compiled option's fact refs (term, fee, start-today, absences, trial end …).
+    const consumed = new Map<string, [number, number][]>();
+    const mark = (ev: string, quote: string, start?: number, end?: number): void => {
+      const norm = idx.byId.get(ev)?.norm ?? '';
+      const a = start !== undefined && end !== undefined && norm.slice(start, end) === quote ? start : norm.indexOf(quote);
+      if (a < 0) return;
+      consumed.set(ev, [...(consumed.get(ev) ?? []), [a, a + quote.length]]);
+    };
     for (const cs of [...(roFor ? OPTION_FIELDS.map((f) => roFor[f] as Claims<FieldValue>) : []), ...CANCEL_FIELDS.map((f) => (ruleCancel?.[f] ?? []) as Claims<FieldValue>)]) {
-      for (const c of cs) { const norm = idx.byId.get(c.cite.evidenceId)?.norm ?? ''; known.add(`${c.cite.evidenceId}\u0000${sentenceAround(norm, c.cite.quote)}`); }
+      for (const c of cs) mark(c.cite.evidenceId, c.cite.quote);
     }
-    const g = scopeTermGuards(scope, tf, known, option.recurring);
+    mark(o.labelCite.evidenceId, o.labelCite.quote); // the option's own label (e.g. "Monthly")
+    // The term/fee rules' own reads: accepted fee and term sentences, and term matches equal to the
+    // accepted term value ("$20.00/month, 12-month minimum term" restates it). Anything else stays residual.
+    const acceptedTerm = [...new Set(tf.readSpans.filter((x) => x.termValue !== null && tf.termSentences.size > 0).map((x) => x.termValue))];
+    for (const x of tf.readSpans) {
+      if (x.termValue === null || (acceptedTerm.length === 1 && x.termValue === acceptedTerm[0])) consumed.set(x.ev, [...(consumed.get(x.ev) ?? []), [x.start, x.end]]);
+    }
+    for (const f of [option.quantity, option.dueNow, option.fixedCharges, option.recurring, option.extraFees, option.minimumTermPeriods, option.exitFee] as Fact<unknown>[]) {
+      for (const r of refsOf(f)) mark(r.evidenceId, r.quote, r.start, r.end);
+    }
+    const g = scopeTermGuards(scope, tf, consumed, option.recurring);
     if (g.feeOpen) { option = { ...option, exitFee: unknownF('exitFee', g.feeOpen) }; unsupported.add(`exit_fee_trigger_not_modelled:${o.optionKey}`); }
     if (g.termOpen) option = { ...option, minimumTermPeriods: unknownF('minimumTermPeriods', g.termOpen) };
     if (g.feeVsAbsence && (option.exitFee.kind === 'not_applicable' || option.exitFee.kind === 'observed')) {
