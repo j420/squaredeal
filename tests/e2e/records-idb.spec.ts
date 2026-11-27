@@ -44,6 +44,7 @@ async function checkAndSave(panel: Page): Promise<void> {
   await panel.getByRole('button', { name: 'Review requirements' }).click();
   await panel.getByRole('button', { name: 'Confirm requirements' }).click();
   await panel.getByRole('button', { name: 'Save a record on this device' }).click();
+  await panel.getByRole('button', { name: 'Save the selected fields' }).click(); // F33 preview: keep the default selection
   await expect(panel.getByText(/^Record saved \(1 in this session\)\.$/)).toBeVisible();
 }
 

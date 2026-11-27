@@ -8,7 +8,7 @@
  */
 import { z } from 'zod';
 import {
-  CONSTRAINT_IDS, CurrencySchema, DurationSchema, EvidenceRefSchema, InstantSchema, IntentSchema, MoneySchema,
+  CONSTRAINT_IDS, ControlObsSchema, CurrencySchema, DurationSchema, EvidenceRefSchema, InstantSchema, IntentSchema, MoneySchema,
   factSchema, type Intent, type Offer,
 } from '@sd/domain';
 import { validateInput, type EngineDecision } from '@sd/engine';
@@ -84,6 +84,24 @@ export type PostingDelay = z.infer<typeof PostingDelaySchema>;
 export const MAX_SAVED_OFFER_CHARS = 256 * 1024;
 
 const MoneyFact = factSchema(MoneySchema);
+
+/**
+ * F33: what the page looked like when the record was saved (observed state) and where it came from
+ * (source/revision). `revision`/`capturedAt` are always kept; the page address, title and control
+ * states are optional — the user chooses them in the save preview. All of it is the user's own
+ * observation of the page, never a merchant record.
+ */
+export const ObservationSchema = z.strictObject({
+  /** The checked page's semantic revision (sha256 of its text + controls); equals decision.offerRevision. */
+  revision: z.string().min(1).max(128),
+  capturedAt: InstantSchema,
+  /** origin + path only (the capture already dropped query, fragment and userinfo). */
+  url: z.string().min(1).max(300).optional(),
+  title: z.string().max(200).optional(),
+  /** The page's option/add-on controls as observed (checked/unchecked/selected text), with their visible label. */
+  controls: z.array(ControlObsSchema.extend({ label: z.string().max(200).nullable() })).max(24).optional(),
+});
+export type Observation = z.infer<typeof ObservationSchema>;
 const ReceiptRecordBase = z.strictObject({
   dataVersion: z.literal(RECEIPT_DATA_VERSION),
   receiptId: ReceiptIdSchema,
@@ -121,11 +139,17 @@ const ReceiptRecordBase = z.strictObject({
    * the engine's own input validation, match the decision's offer revision and stay within size.
    */
   offer: z.custom<Offer>((v) => typeof v === 'object' && v !== null && !Array.isArray(v), { message: 'offer must be an object' }).optional(),
-  /** Set when the checked offer was valid but larger than MAX_SAVED_OFFER_CHARS, so no snapshot was kept (record not comparable). */
-  offerOmitted: z.literal('too_large').optional(),
+  /**
+   * Why no offer snapshot was kept: 'too_large' (larger than MAX_SAVED_OFFER_CHARS) or
+   * 'not_selected' (the user left it out in the save preview). Either way the record is not comparable.
+   */
+  offerOmitted: z.enum(['too_large', 'not_selected']).optional(),
+  /** F33 observed state and source/revision (absent on records saved before it existed). */
+  observation: ObservationSchema.optional(),
 });
 export const ReceiptRecordSchema = ReceiptRecordBase.superRefine((r, ctx) => {
   if (r.offer !== undefined && r.offerOmitted !== undefined) ctx.addIssue({ code: 'custom', path: ['offerOmitted'], message: 'offerOmitted set while an offer snapshot is present' });
+  if (r.observation !== undefined && r.observation.revision !== r.decision.offerRevision) ctx.addIssue({ code: 'custom', path: ['observation', 'revision'], message: 'observation revision differs from the saved decision' });
   if (r.offer === undefined) return;
   let size: number;
   try { size = JSON.stringify(r.offer).length; } catch { ctx.addIssue({ code: 'custom', path: ['offer'], message: 'offer is not plain data' }); return; }
@@ -164,6 +188,10 @@ export type CreateReceiptInput = {
   /** Computing zone passed to the engine when offer.scope.zone is not evidenced (default 'UTC'). */
   zone?: string;
   postingDelay?: PostingDelay;
+  /** F33: observed state and source/revision of the checked page (validated; revision must match). */
+  observation?: Observation;
+  /** F33 save preview: false when the user left the offer snapshot out (default true). */
+  keepOffer?: boolean;
 };
 
 export class ReceiptInputError extends Error {
@@ -210,7 +238,8 @@ export function createReceiptRecord(input: CreateReceiptInput): ReceiptRecord {
     intent,
     decision: snapshotDecision(decision, zone, evidencedZone !== null),
     // A valid offer too large to keep is saved without a snapshot (the record is then not comparable), never a failed save.
-    ...(offerFits(offer) ? { offer: structuredClone(offer) } : { offerOmitted: 'too_large' as const }),
+    ...(input.keepOffer === false ? { offerOmitted: 'not_selected' as const } : offerFits(offer) ? { offer: structuredClone(offer) } : { offerOmitted: 'too_large' as const }),
+    ...(input.observation !== undefined ? { observation: input.observation } : {}),
   });
   if (!parsed.success) throw new ReceiptInputError(parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`));
   return parsed.data;

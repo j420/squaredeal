@@ -16,7 +16,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { CaptureResult, EvidenceRef, Instant, Intent, LocalCapability } from '@sd/domain';
 import { scanPatterns } from '@sd/extract';
 import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
-import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
+import { createReceiptRecord, randomId, type RecordStore, type RecordsErrorCode } from '@sd/records';
+import { SaveRecordPreview, observationFrom, selectedEvidence, type SaveSelection } from './SaveRecordPreview.js';
 import type { PanelController, PanelState } from './controller.js';
 import { observeRecords } from './observed-records.js';
 import { localLane } from './lane.js';
@@ -114,6 +115,16 @@ export type AppProps = {
   privacy: PrivacyLog;
   target: TabTargetApi;
   records: RecordStore;
+  /**
+   * F33: why encrypted storage could not be opened when it was requested (records then live in
+   * memory only and the panel says so). null/omitted: storage was not requested, or it opened.
+   */
+  recordsError?: RecordsErrorCode | null;
+  /**
+   * F33: reopen the records store after "Delete all records" crypto-erased an encrypted one (the old
+   * connection is closed by then). Omitted: the same store object is kept (in-memory stores stay usable).
+   */
+  reopenRecords?: (() => Promise<{ store: RecordStore; error: RecordsErrorCode | null }>) | null;
   clock: () => Instant;
   /** F32 "Untick add-on (preview)"; omitted → the card is not shown. */
   disarm?: DisarmApi | null;
@@ -197,9 +208,43 @@ function TabPicker({ target, onPick }: { target: TabTargetApi; onPick: () => voi
 
 export { packInput, packTestsInput } from './pack-view.js';
 
-type SaveState = { kind: 'idle' } | { kind: 'saved'; count: number } | { kind: 'failed'; reason: string };
+type SaveState = { kind: 'idle' } | { kind: 'choosing' } | { kind: 'saving' } | { kind: 'saved'; count: number } | { kind: 'failed'; reason: string };
 
-export function App({ controller, local, privacy, target, records: inner, clock, disarm = null, showOnPage = null }: AppProps): ReactNode {
+/** F33: plain words for why encrypted storage could not be opened (a typed code only; never error text or data). */
+export const RECORDS_ERROR_TEXT: Readonly<Record<RecordsErrorCode, string>> = {
+  crypto_unavailable: 'this browser did not offer the encryption Square Deal needs',
+  idb_unavailable: 'this browser did not offer on-device storage',
+  open_failed: 'on-device storage could not be opened',
+  key_unavailable: 'the encryption key could not be created or read',
+  schema: 'stored data was not readable', integrity: 'stored data was not readable', decrypt_failed: 'stored data was not readable',
+  unsupported_version: 'stored data is from a newer version', exists: 'a record already exists', not_found: 'a record was not found',
+  simulated_rejected: 'simulated data was refused', id_conflict: 'a record conflicted', write_failed: 'writing failed',
+  conflict_retry_exhausted: 'writing failed', store_closed: 'storage was closed', delete_blocked: 'deleting was blocked',
+};
+
+/** Two-click "Delete all records" (F33): crypto-erases the encrypted store, or empties the in-memory one. */
+function DeleteAllRecords({ records, onDone }: { records: RecordStore; onDone: (msg: string) => void }): ReactNode {
+  const [pending, setPending] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!pending) return <button type="button" className="sd-button sd-button--secondary" onClick={() => setPending(true)}>Delete all records</button>;
+  return (
+    <p>
+      <span>Delete every saved record from this device? This can&rsquo;t be undone.</span>{' '}
+      <button type="button" className="sd-button" disabled={busy} onClick={() => {
+        setBusy(true);
+        records.deleteAll().then(
+          () => onDone(records.persistence === 'encrypted' ? 'All records and their encryption key were deleted from this device.' : 'All records were deleted from this panel.'),
+          (e: unknown) => onDone((e as { code?: unknown } | null)?.code === 'delete_blocked'
+            ? 'The records and their key were cleared, but another open Square Deal page is still using the storage. Close it to finish.'
+            : 'The records could not be deleted.'),
+        ).finally(() => { setBusy(false); setPending(false); });
+      }}>Delete all permanently</button>{' '}
+      <button type="button" className="sd-button sd-button--secondary" disabled={busy} onClick={() => setPending(false)}>Keep</button>
+    </p>
+  );
+}
+
+export function App({ controller, local, privacy, target, records: initialRecords, recordsError: initialError = null, reopenRecords = null, clock, disarm = null, showOnPage = null }: AppProps): ReactNode {
   const s = useController(controller);
   const events = useSyncExternalStore(privacy.subscribe, privacy.snapshot);
   const [intent, setIntent] = useState<Intent | null>(null);
@@ -208,6 +253,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
   const [receiptId, setReceiptId] = useState<string | null>(null);
   /** Bumped after any record change so "My subscriptions" re-reads the store. */
   const [recordsVersion, setRecordsVersion] = useState(0);
+  const [{ store: inner, error: recordsError }, setStoreState] = useState<{ store: RecordStore; error: RecordsErrorCode | null }>({ store: initialRecords, error: initialError });
   const records = useMemo(() => observeRecords(inner, (c) => {
     setRecordsVersion((v) => v + 1);
     if (c.kind === 'deleted') setReceiptId((cur) => (cur === c.receiptId ? null : cur));
@@ -259,19 +305,31 @@ export function App({ controller, local, privacy, target, records: inner, clock,
     ? localLaneView({ kind: 'inference', outcome: { ok: false, source: result.extraction.local.source, ...(result.extraction.local.reason ? { reason: result.extraction.local.reason } : {}) } }).detail
     : null;
 
+  const [deleteAllNotice, setDeleteAllNotice] = useState<string | null>(null);
+  const saveOptionLabel = (): string => {
+    const optionId = result?.verify?.worlds[0]?.plan.optionId;
+    return result?.offer.options.find((o) => o.id === optionId)?.label.trim() || 'Selected plan';
+  };
+  /** Step 4 button: open the F33 preview; nothing is written until the user saves the chosen fields. */
   const onSaveRecord = (): void => {
+    if (!result || s.phase !== 'ready' || !result.verify || !result.intent) return;
+    setDeleteAllNotice(null);
+    setSave({ kind: 'choosing' });
+  };
+  const saveSelected = (sel: SaveSelection): void => {
     if (!result || s.phase !== 'ready' || !result.verify || !result.intent) return;
     const decision = result.verify;
     const confirmed = result.intent;
-    const optionId = decision.worlds[0]?.plan.optionId;
-    const label = result.offer.options.find((o) => o.id === optionId)?.label.trim() || 'Selected plan';
+    const label = saveOptionLabel();
+    setSave({ kind: 'saving' });
     void (async () => {
       try {
         const receipt = createReceiptRecord({
           receiptId: randomId('rcpt_'), createdAt: clock(), merchantLabel: result.offer.scope.merchantKey.slice(0, 120),
           planLabel: label.slice(0, 120), offer: result.offer, intent: confirmed, decision,
+          observation: observationFrom(result.capture, sel), keepOffer: sel.keepOffer,
         });
-        await records.saveReceipt(receipt, result.evidence);
+        await records.saveReceipt(receipt, selectedEvidence(result.evidence, sel));
         setReceiptId(receipt.receiptId);
         setSave({ kind: 'saved', count: (await records.listReceiptIds()).length });
       } catch (e) {
@@ -335,12 +393,23 @@ export function App({ controller, local, privacy, target, records: inner, clock,
       {disarm && result ? <DisarmCard capture={result.capture} currentRevision={controller.currentRevision} api={disarm} /> : null}
       {result && result.verify ? <EvidenceHunter result={result} onUse={() => { void controller.previewSelection(); }} onConfirm={() => { void controller.applySelection(); }} onCancel={() => controller.cancelSelection()} /> : null}
       <section className="sd-card sd-panel__records" aria-label="Saved records">
-        {records.persistence === 'ephemeral' ? (
+        {records.persistence === 'ephemeral' && recordsError !== null ? (
+          <p role="status" data-testid="records-ephemeral-reason">Encrypted on-device storage could not be used ({RECORDS_ERROR_TEXT[recordsError]}), so records are kept in this panel&rsquo;s memory only and are gone when it closes. Nothing is written to disk, encrypted or not.</p>
+        ) : records.persistence === 'ephemeral' ? (
           <p className="sd-muted">Records are kept in this panel&rsquo;s memory only and are gone when it closes. Encrypted on-device storage stays off until it has been verified on your Chrome. Nothing is written to disk.</p>
         ) : <p className="sd-muted">Records are encrypted on this device.</p>}
-        <p className="sd-muted">A record is your observation of the page, not a confirmation from the merchant.</p>
+        <p className="sd-muted" data-testid="records-not-authenticated">A record is your observation of the page, not a confirmation from the merchant. It is not independently authenticated.</p>
+        {save.kind === 'choosing' && result && result.intent ? (
+          <SaveRecordPreview capture={result.capture} evidence={result.evidence} offer={result.offer} intent={result.intent} optionLabel={saveOptionLabel()}
+            busy={false} onSave={saveSelected} onCancel={() => setSave({ kind: 'idle' })} />
+        ) : null}
         {save.kind === 'saved' ? <p role="status">Record saved ({save.count} in this session).</p> : null}
         {save.kind === 'failed' ? <p role="status">Not saved: {save.reason}.</p> : null}
+        <DeleteAllRecords records={records} onDone={(m) => {
+          setDeleteAllNotice(m); setSave({ kind: 'idle' });
+          if (reopenRecords && inner.persistence === 'encrypted') void reopenRecords().then(setStoreState, () => undefined);
+        }} />
+        {deleteAllNotice ? <p role="status">{deleteAllNotice}</p> : null}
       </section>
       {receiptId ? <ReceiptPanel key={receiptId} records={records} receiptId={receiptId} clock={clock} recheck={() => controller.recheck()} /> : null}
       <SubscriptionsLedger records={records} clock={clock} zone="UTC" version={recordsVersion} />

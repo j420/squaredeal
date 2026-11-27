@@ -8,7 +8,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { GuardedLocalModel } from '@sd/ai-local';
 import { N1_EXTRACT_PROMPT } from '@sd/extract';
-import { EphemeralRecordStore, openRecordsWithFallback, type RecordStore } from '@sd/records';
+import { EphemeralRecordStore, openRecordsWithFallback, type RecordStore, type RecordsErrorCode } from '@sd/records';
 import '@sd/ui/ui.css';
 import './panel.css';
 import { CONTENT_SCRIPT_FILE, createCaptureOrchestrator } from '../capture/orchestrator.js';
@@ -38,11 +38,13 @@ declare const __SD_RECORDS_PERSIST__: 'off' | 'opt-in' | 'on';
  * When on, openRecordsWithFallback never degrades to plaintext: any failure gives the ephemeral
  * store, and the panel then shows its in-memory copy.
  */
-async function openRecords(): Promise<RecordStore> {
+async function openRecords(): Promise<{ store: RecordStore; error: RecordsErrorCode | null }> {
   const flag = typeof __SD_RECORDS_PERSIST__ === 'undefined' ? 'off' : __SD_RECORDS_PERSIST__;
   const on = flag === 'on' || (flag === 'opt-in' && new URL(document.URL).searchParams.get('sdPersistRecords') === '1'); // read-only
-  if (!on) return new EphemeralRecordStore('real');
-  return (await openRecordsWithFallback({ db: 'sd-private' })).store;
+  if (!on) return { store: new EphemeralRecordStore('real'), error: null };
+  // Requested but unavailable: ephemeral only (never plaintext), and the typed code is shown in words.
+  const r = await openRecordsWithFallback({ db: 'sd-private' });
+  return { store: r.store, error: r.error ? r.error.code : null };
 }
 
 /**
@@ -131,6 +133,7 @@ async function main(): Promise<void> {
   // Encrypted persistence is not switched on until verified on the owner's Chrome (records report §7):
   // by default records live in memory only and the UI says so. Never plaintext on disk.
   const records = await openRecords();
+  const reopenRecords = records.store.persistence === 'encrypted' ? openRecords : null;
 
   // F32: the content script is re-injected (idempotent) to learn the top frame's documentId, and the
   // action is sent to exactly that document; a navigated tab cannot receive it.
@@ -153,7 +156,7 @@ async function main(): Promise<void> {
 
   createRoot(root).render(
     <StrictMode>
-      <App controller={controller} local={local} privacy={privacy} target={target} records={records} clock={() => nowInstant()} disarm={disarm} showOnPage={showOnPage} />
+      <App controller={controller} local={local} privacy={privacy} target={target} records={records.store} recordsError={records.error} reopenRecords={reopenRecords} clock={() => nowInstant()} disarm={disarm} showOnPage={showOnPage} />
     </StrictMode>,
   );
 }

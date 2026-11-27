@@ -89,6 +89,7 @@ async function checkAndSave(el: HTMLElement, c: PanelController): Promise<Elemen
   await vi.waitFor(async () => { await flush(); expect(c.state.phase).toBe('ready'); }, WAIT);
   await flush();
   await click(button(el, 'Save a record on this device'));
+  await click(button(el, 'Save the selected fields')); // F33 preview: keep the default selection
   await vi.waitFor(async () => { await flush(); expect(el.querySelector('.sd-receipt h2')).not.toBeNull(); }, WAIT);
   await vi.waitFor(async () => { await flush(); expect(text(el)).not.toContain('Working out the reminder time'); }, WAIT);
   const sec = el.querySelector('.sd-receipt');

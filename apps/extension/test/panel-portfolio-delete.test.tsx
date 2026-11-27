@@ -85,6 +85,7 @@ async function checkAndSave(el: HTMLElement, c: PanelController): Promise<void> 
   await vi.waitFor(async () => { await flush(); expect(c.state.phase).toBe('ready'); }, WAIT);
   await flush();
   await click(button(el, 'Save a record on this device'));
+  await click(button(el, 'Save the selected fields')); // F33 preview: keep the default selection
   await vi.waitFor(async () => { await flush(); expect(el.querySelector('.sd-receipt h2')).not.toBeNull(); }, WAIT);
   await vi.waitFor(async () => { await flush(); expect(ledger(el).querySelector('li[data-receipt-id]')).not.toBeNull(); }, WAIT);
 }
@@ -111,6 +112,7 @@ describe('panel: deleting a record recalculates the portfolio (F46)', { timeout:
     await vi.waitFor(async () => { await flush(); expect(controller.state.phase).toBe('ready'); }, WAIT);
     await flush();
     await click(button(el, 'Save a record on this device'));
+    await click(button(el, 'Save the selected fields')); // F33 preview: keep the default selection
     await vi.waitFor(async () => { await flush(); expect((await records.listReceiptIds()).length).toBe(2); }, WAIT);
     const r2 = (await records.listReceiptIds()).find((x) => x !== r1)!;
     await vi.waitFor(async () => { await flush(); expect(ledger(el).querySelector(`li[data-receipt-id="${r2}"]`)).not.toBeNull(); }, WAIT);

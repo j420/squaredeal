@@ -180,6 +180,7 @@ describe('panel App (real extract + engine + guarded adapter; fake capture)', ()
     await checkPage(el, controller);
     expect(text(el)).toContain('Records are kept in this panel’s memory only');
     await click(button(el, 'Save a record on this device'));
+    await click(button(el, 'Save the selected fields')); // F33 preview: keep the default selection
     await vi.waitFor(async () => { await flush(); expect(text(el)).toMatch(/Record saved|Not saved/); }, WAIT);
     expect(records.persistence).toBe('ephemeral');
     const ids = await records.listReceiptIds();
