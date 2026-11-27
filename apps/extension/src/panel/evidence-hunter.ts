@@ -120,6 +120,7 @@ export type ScopeFinding =
   | { kind: 'context_cut' }
   | { kind: 'cadence'; phrase: string; checkout: string | null }
   | { kind: 'unreadable_media' }
+  | { kind: 'hidden_text' }
   | { kind: 'language' };
 
 export type SelectionJudgement = {
@@ -312,6 +313,8 @@ export function judgeSelection(sel: SelectionResult, offer: Offer): SelectionJud
   if (ver) findings.push({ kind: 'version_marker', phrase: short(ver[0]) });
   if (sel.selection.contextCut) findings.push({ kind: 'context_cut' });
   if (sel.selection.unreadable) findings.push({ kind: 'unreadable_media' });
+  // ADR-0010 v3: the source page holds possibly-hidden worded text, so nothing from it is applied as definite.
+  if (sel.selection.hiddenOnPage === true) findings.push({ kind: 'hidden_text' });
   // Cadence words must match the checkout's own billing period (B1(d)).
   const own = checkoutCadence(offer);
   let cadenceFree = planWork;
@@ -364,6 +367,7 @@ export function findingText(f: ScopeFinding): string {
       ? `It mentions a billing period (“${f.phrase}”) that is not the checkout’s (every ${f.checkout}), so it may be about another plan.`
       : `It mentions a billing period (“${f.phrase}”), and the checkout has no billing period it can be matched to.`;
     case 'unreadable_media': return 'The page shows styling or images next to it that Square Deal can’t read, so it can’t tell whether they limit the text to another plan.';
+    case 'hidden_text': return 'Text that may be hidden is on that page, so Square Deal can’t rely on what it says.';
     case 'language': return 'It is in a different language from the checkout.';
   }
 }

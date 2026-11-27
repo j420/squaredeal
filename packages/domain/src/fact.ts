@@ -26,6 +26,14 @@ export function factSchema<T extends z.ZodType>(value: T) {
   ]);
 }
 
+/**
+ * `unknown.reason` set when a definite fact was downgraded because the page holds possibly-hidden
+ * text (ADR-0010 v3, page-level rule). Shared so extraction and UI copy cannot drift. The identifier
+ * keeps its v1 name; the meaning is now "on this page".
+ */
+export const HIDDEN_NEXT_TO_CITED_REASON = 'possibly hidden text on this page';
+export const isHiddenNextToCited = (f: Fact<unknown> | undefined): boolean => f?.kind === 'unknown' && f.reason === HIDDEN_NEXT_TO_CITED_REASON;
+
 export const observed = <T>(value: T, refs: EvidenceRef[]): Fact<T> => ({ kind: 'observed', value, refs });
 export const notApplicable = <T>(refs: EvidenceRef[]): Fact<T> => ({ kind: 'not_applicable', refs });
 export const unknown = <T>(missing: string, reason = 'not evidenced'): Fact<T> => ({ kind: 'unknown', missing, reason });

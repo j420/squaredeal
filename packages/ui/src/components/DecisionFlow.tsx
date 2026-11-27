@@ -3,7 +3,7 @@
  * the host passes engine outputs, the evidence registry, the actual inference source and callbacks.
  * No data leaves this component except through those callbacks.
  */
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { Evidence, EvidenceRef, Instant, Intent, Offer } from '@sd/domain';
 import type { EngineDecision, PromiseTest, TrueTotal as TrueTotalData } from '@sd/engine';
 import type { FormatOptions } from '../format.js';
@@ -66,14 +66,26 @@ export type DecisionFlowProps = {
   promiseTests?: readonly PromiseTest[] | null | undefined;
   /** F14: offer the neutral consent replay (no preselection, read-only) in step 1, behind a disclosure. */
   consentReplay?: boolean | undefined;
+  /**
+   * The host's engine refused to check with the confirmed requirements (fail closed). The flow then
+   * says so explicitly and shows no figures, statements or tests, even when there is no decision.
+   */
+  unavailable?: { reason: 'horizon_ended' | 'input_rejected' } | null | undefined;
 };
 
-function Step({ n, title, children }: { n: number; title: string; children: ReactNode }): ReactNode {
+/** Fixed copy for each reason the check could not run (never engine error text). */
+export const UNAVAILABLE_COPY: Readonly<Record<'horizon_ended' | 'input_rejected', string>> = {
+  horizon_ended: 'Couldn’t check: the period you asked to check has already ended. Change your requirements to a later “check charges up to” date. Nothing here is a result.',
+  input_rejected: 'Couldn’t check this page with these requirements. Nothing here is a result.',
+};
+
+function Step({ n, title, children, headingRef }: { n: number; title: string; children: ReactNode; headingRef?: RefObject<HTMLHeadingElement | null> }): ReactNode {
   const id = useId();
   return (
     <li className="sd-step">
       <section aria-labelledby={`${id}-t`}>
-        <h2 className="sd-step__title" id={`${id}-t`}><span className="sd-step__n" aria-hidden="true">{n}</span> {title}</h2>
+        {/* tabIndex -1 only where focus is moved here programmatically (after the requirements are confirmed). */}
+        <h2 className="sd-step__title" id={`${id}-t`} ref={headingRef} tabIndex={headingRef ? -1 : undefined}><span className="sd-step__n" aria-hidden="true">{n}</span> {title}</h2>
         <div className="sd-step__body">{children}</div>
       </section>
     </li>
@@ -93,7 +105,8 @@ function CaptureLine({ c }: { c: CaptureStatus }): ReactNode {
 export function DecisionFlow(p: DecisionFlowProps): ReactNode {
   const [editingIntent, setEditingIntent] = useState(false);
   const stale = p.capture.kind === 'changed' || p.decision?.state === 'STALE';
-  const unavailable = !stale && p.decision?.state === 'UNAVAILABLE';
+  const hostUnavailable = !stale && p.unavailable != null && p.intent != null;
+  const unavailable = !stale && (p.decision?.state === 'UNAVAILABLE' || hostUnavailable);
   const inactive = stale || unavailable;
   // Every consumer gets the same overridden decision: nothing renders from a stale page's worlds.
   const decision = p.decision && stale ? { ...p.decision, state: 'STALE' as const } : p.decision;
@@ -101,6 +114,15 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
   const intent = p.intent ?? undefined;
   const shared = { registry: p.registry, currentRevision: p.currentRevision, onShowOnPage: p.onShowOnPage };
   const showIntentForm = !intent || editingIntent;
+  // Confirming the requirements replaces the form (and its focused "Confirm" button) with a summary:
+  // move focus to the step-2 heading so keyboard and screen-reader users land on the result, not <body>.
+  const resultHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const focusResultPending = useRef(false);
+  useEffect(() => {
+    if (!focusResultPending.current || showIntentForm) return;
+    focusResultPending.current = false;
+    resultHeadingRef.current?.focus();
+  }, [showIntentForm, intent]);
   return (
     <FormatContext.Provider value={p.format ?? {}}>
       <div className="sd-root">
@@ -110,14 +132,14 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
             <CaptureLine c={p.capture} />
             <ProvenanceStrip local={p.local} pack={p.pack} />
             {showIntentForm ? (
-              <IntentForm clock={p.clock} onConfirm={(i) => { setEditingIntent(false); p.onIntentConfirmed?.(i); }} />
+              <IntentForm clock={p.clock} focusOnMount={editingIntent} onConfirm={(i) => { focusResultPending.current = true; setEditingIntent(false); p.onIntentConfirmed?.(i); }} />
             ) : intent ? (
               <section className="sd-card" aria-label="Your requirements">
                 <ul className="sd-list">{intentSummary(intent).map((s) => <li key={s}>{s}</li>)}</ul>
                 <button type="button" className="sd-button sd-button--secondary" onClick={() => setEditingIntent(true)}>Change requirements</button>
               </section>
             ) : null}
-            {p.total ? <TrueTotal total={p.total} offer={offer} stale={stale} unavailable={unavailable} /> : null}
+            {p.total && !hostUnavailable ? <TrueTotal total={p.total} offer={offer} stale={stale} unavailable={unavailable} /> : null}
             {offer ? (
               <details className="sd-details">
                 <summary>Plain-language view of the terms</summary>
@@ -127,12 +149,16 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
             {p.consentReplay && offer ? (
               <details className="sd-details">
                 <summary>Choose for yourself, with nothing preselected</summary>
-                <ConsentReplay key={replayBasis(offer, p.registry)} offer={offer} total={p.total} stale={stale} {...shared} />
+                <ConsentReplay key={replayBasis(offer, p.registry)} offer={offer} total={hostUnavailable ? null : p.total} stale={stale} {...shared} />
               </details>
             ) : null}
           </Step>
-          <Step n={2} title="Crash test">
-            {decision ? (
+          <Step n={2} title="Crash test" headingRef={resultHeadingRef}>
+            {hostUnavailable && p.unavailable ? (
+              <section className="sd-card sd-crash sd-crash--unavailable" aria-label="Crash test result" data-testid="crash-unavailable">
+                <div role="status"><Notice tone="warning"><StatePill state="UNAVAILABLE" /> {UNAVAILABLE_COPY[p.unavailable.reason]}</Notice></div>
+              </section>
+            ) : decision ? (
               <CrashTestCard decision={decision} offer={offer} intent={intent} exitPlan={inactive ? null : p.exitPlan} packTests={inactive ? null : p.packTests} {...shared} />
             ) : <p className="sd-muted">Check a page and confirm what you want to see the crash test.</p>}
             {decision && !inactive && p.onCancelAtChange && intent && decision.worlds[0] ? (
@@ -145,11 +171,11 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
             {decision && !inactive ? <Clarification decision={decision} offer={offer} intent={intent} onAnswer={p.onAnswer} /> : null}
             {p.exitPlan && !inactive ? <ExitPlan decision={p.exitPlan} offer={offer} registry={p.registry} /> : null}
             {inactive ? <p className="sd-muted"><StatePill state={stale ? 'STALE' : 'UNAVAILABLE'} /> {stale ? 'Check the page again to see open questions and exit plans.' : 'Nothing can be filled in until the check can run.'}</p> : null}
-            {!decision && !p.exitPlan ? <p className="sd-muted">Nothing to fill in yet.</p> : null}
+            {!decision && !p.exitPlan && !inactive ? <p className="sd-muted">Nothing to fill in yet.</p> : null}
             {decision && !inactive && !decision.nextQuestion && !p.exitPlan ? <p className="sd-muted"><StatePill state={decision.state} /> No open questions for this check.</p> : null}
           </Step>
           <Step n={4} title="Keep a record">
-            {p.total && offer ? <BeforeYouPay total={p.total} offer={offer} decision={decision} exitPlan={inactive ? null : p.exitPlan} stale={stale} unavailable={unavailable} {...shared} /> : null}
+            {offer && (p.total || unavailable) ? <BeforeYouPay total={unavailable ? null : p.total ?? null} offer={offer} decision={decision} exitPlan={inactive ? null : p.exitPlan} stale={stale} unavailable={unavailable} {...shared} /> : null}
             {p.onSaveRecord ? <button type="button" className="sd-button" onClick={p.onSaveRecord} disabled={!decision || inactive}>Save a record on this device</button> : null}
             <PrivacyMeter events={p.privacyEvents} onClear={p.onClearPrivacy} />
           </Step>

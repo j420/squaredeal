@@ -107,7 +107,7 @@ Further pieces, each PARTIAL in STATUS and CI-tested in rules-only mode:
   real captures never claim, so on real pages it suggests no switch.
 - **Honest View (F30):** a plain-language restatement only when every word of the quote is accounted
   for; otherwise the quote as written.
-- **Consent Replay (F14, web preview only):** choose the options and add-ons yourself with nothing
+- **Consent Replay (F14, web preview and extension panel):** choose the options and add-ons yourself with nothing
   preselected, and see neutrally whether your choice matches what the page had selected.
 - **Compare offers (F45):** in the public studio, rank fixed fictional offers within one comparable
   class and list the rest as not comparable, with reasons.
@@ -176,6 +176,17 @@ UI on that store in one page, rules-only.
   owner review entry is always a candidate. A pack can add test scenarios to the private engine without
   the private side uploading anything. Today the panel runs only the bundled synthetic fixture pack
   (test build, not owner-reviewed); a studio pack cannot be imported into the panel yet.
+- **One surface with both sources (built, awaiting owner config):** the hosted `/hybrid/` route
+  calls Firebase AI Logic with `InferenceMode.PREFER_ON_DEVICE`. The SDK uses Gemini Nano when Chrome
+  has it ready and cloud Gemini otherwise. An `ONLY_IN_CLOUD` button gives a side-by-side comparison.
+  The route sends only four fixed, fictional checkout fixtures bundled with the page, each checked
+  against a build-time SHA-256 allowlist before any model call. It has no text input, and dependency and
+  lint rules keep it apart from the extension and the private on-device adapter. Each response is
+  labelled with the SDK's own `inferenceSource`, which is shown for transparency and is not a privacy
+  safeguard. The model's proposal is validated against exact quotes, then shown next to the rules-only
+  result and the engine outcome with and without it. Cloud calls are gated by App Check (reCAPTCHA
+  Enterprise). Without the owner's config the page shows "Not configured" and makes no call. Real
+  `on_device` and `in_cloud` runs on this route are **NOT RUN**.
 
 **Honest status of the hybrid path:** real on-device inference (G0b) and real Firebase AI Logic cloud
 inference with App Check (G0c) are **NOT RUN** at the time of writing. Both need owner steps: a run on
@@ -201,7 +212,7 @@ included, or keep it if they did not happen.]**
 - **"Unknown is not zero."** Getting the engine to never return "supported" on missing, conflicting or
   stale data took three adversarial review rounds.
 - **Time.** We had a few days and 50 planned features, so we cut scope honestly rather than faking it.
-  STATUS records 6 PASS (H scope, CI only), 35 PARTIAL, 3 IN_PROGRESS, 1 NOT_STARTED and 5 BLOCKED.
+  STATUS records 6 PASS (H scope, CI only), 36 PARTIAL, 3 IN_PROGRESS, 0 NOT_STARTED and 5 BLOCKED.
 - **Reporting honestly.** One test run was reported as clean when it had one failure; STATUS records
   the correction and the re-verified run.
 
@@ -229,8 +240,8 @@ included, or keep it if they did not happen.]**
 - **[OWNER]** Real Gemini Nano run on supported hardware (G0b), and real cloud run with App Check (G0c).
 - Import studio packs into the extension panel, and an owner review of a bundled pack, so the
   cloud-to-device bridge works end to end.
-- Mount Consent Replay in the extension panel; show pack age in the panel (F26); record outcome changes
-  for every clause-mutation preset; a Disclosure Score (F41, not started).
+- Record outcome changes for every clause-mutation preset; the image-based Disclosure Score check (F41
+  has only the declared-style measured slice).
 - Turn on encrypted on-device records after a real Chrome restart test.
 - The rest of the 50-feature plan: more languages, currencies and time zones; more offer types; and,
   only with explicit approvals, integrations such as email renewal watch and Android.

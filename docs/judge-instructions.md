@@ -16,8 +16,9 @@
 - **Release extension build: BLOCKED** (owner config). You can build and load the **test build** instead.
 - **Hosted deploy: NOT RUN.** Until the owner deploys, run the pages locally (below).
 - **The bundled policy pack** in the test build is a **developer-authored synthetic test fixture**,
-  written with an AI coding assistant. It is in the test build only, it is not cloud output, and it is
-  **not owner-reviewed**, so none of its results is definite.
+  written with an AI coding assistant. It is in the test build and the web preview only (release builds
+  ship no pack), it is not cloud output, and it is **not owner-reviewed**, so none of its results is
+  definite.
 
 Everything you see uses **fictional merchants and synthetic text**. Square Deal never places an order,
 never submits a form and never cancels anything. Its results describe a model of the page under stated
@@ -49,6 +50,7 @@ prints. The Vite dev server does not send the hosting headers in `firebase.json`
 - Web preview: **[OWNER]**`/preview/`
 - Store: **[OWNER]**`/store/`
 - Studio: **[OWNER]**`/studio/`
+- Hybrid route: **[OWNER]**`/hybrid/`
 
 All store times are UTC. Every URL below includes a demo clock (`t=2026-11-26T12:00Z`) so that the
 dates match ours. Without it, the demo clock starts at your current time. If the page is already open
@@ -66,8 +68,11 @@ extension to use on-device AI on your own pages"*.
 What it is: the extension's own page-reading code, its fixed English rules, the deterministic engine
 and the same panel UI, running in this page. What it is not: there is **no AI model** here (the
 provenance strip always says **Rules only**), it reads only the fictional store on the same page, it
-keeps no records, it loads no pack, and it does not demonstrate the extension's isolation (store and
-panel share one ordinary web page).
+keeps no records, and it does not demonstrate the extension's isolation (store and panel share one
+ordinary web page). It does show the same bundled synthetic test pack (the **Synthetic demo pack**
+card, "not reviewed"): after step 3 the crash test lists **Extra tests from a bundled test pack (not
+yet reviewed by the owner)**, whose quotes are labelled "From the pack's public terms (not from this
+page)". These rows are candidates only and never change the main result.
 
 **The core story (annual trial).**
 
@@ -93,15 +98,19 @@ panel share one ordinary web page).
    treats the price as $0, and *Fill the gap* asks the top open question.
 8. **Judge challenge**: apply a preset or a free edit in the mutation lab. The panel marks the result
    **Page changed — check again**. Click **Check this page** to analyse your text. In our real-store
-   measurement on version A (STATUS), the *effective-time* and *access-clause* presets changed the
-   outcome and the *paraphrase* preset did not. The other presets are not recorded as outcome changes.
+   measurement on version A (STATUS), the *effective-time* preset changed the outcome (the exit plan's
+   latest working request moves from 30 Nov to 3 Dec 2026, 11:59:59 UTC) and the *paraphrase* preset
+   did not. The *access-clause* preset changes the outcome only when you have also set *I need access
+   until (UTC, optional)*, for example `2026-12-02T12:00` (the exit plan then says **Depends**); with
+   the step 3 requirements alone it does not. *Remove the price* turns the result into **Depends**. The
+   other presets are not recorded as outcome changes.
 9. **Reset this scenario and the demo clock** restores the page (the panel then shows *Page changed*).
 
 **Plain-language view (F30).** After step 3, open **Plain-language view of the terms**. A restatement
 appears only where every word of the cited quote is accounted for; otherwise you see the quote alone
 with a short doubt line such as "Shown as written.".
 
-**Consent Replay (F14, web preview only).**
+**Consent Replay (F14, web preview and extension panel).**
 
 1. With trial A (or `/preview/#s=mealkit-intro-a&t=2026-11-26T12:00Z&m=none`) checked and requirements
    confirmed, open **Choose for yourself, with nothing preselected**.
@@ -177,8 +186,24 @@ today.
    **Export pack JSON**. The pack shows its id, version and digest.
 
 The studio sends only its listed synthetic/public documents and fixed options. It cannot send your own
-text. The extension panel cannot import a studio pack yet, so the bridge from a studio pack into the
-private analysis cannot be shown end to end.
+text. The extension panel (**Policy pack: use a pack file (optional)**) and the web preview (**Use your
+own pack file**) can load a pack file you choose, always as a candidate only. Without the owner's cloud
+config the studio cannot build a pack, so the bridge from a real cloud-built pack into the private
+analysis cannot be shown end to end.
+
+### Part 3b: hybrid route (`/hybrid/`) — built, awaiting owner config
+
+`/hybrid/` runs Firebase AI Logic in `PREFER_ON_DEVICE` mode (Gemini Nano in Chrome when the on-device
+model is ready, otherwise cloud Gemini), plus an `ONLY_IN_CLOUD` comparison button. It sends only one of
+four fixed, fictional checkout fixtures bundled with the page, chosen by radio button and checked against
+a build-time SHA-256 allowlist before any model call. There is no text input, and nothing from the
+extension can reach this page. Each response shows the `inferenceSource` the SDK reported (`on_device`
+or `in_cloud`). It sits next to the rules-only result, and the engine outcome is computed with the
+validated model facts and without them, so you can see where they agree or differ. The source label is
+for transparency, not a privacy safeguard. **Today it shows "Not configured" and makes no model call:**
+real on-device and cloud runs on this page are **NOT RUN** (owner steps G0b/G0c). Our tests use
+labelled fake generators, the real SDK with a fake `LanguageModel`, and a browser run with every
+external request aborted.
 
 ---
 
@@ -234,7 +259,8 @@ Chrome has not been verified (NOT RUN). [OWNER: confirm each step below in deskt
    `stream-monthly-c`: **Holds, Holds, Fails**. With `stream-monthly-a` there is nothing to test.
 9. **Keep a record.** Click **Save a record on this device**. Then try **I requested cancellation**,
    **I saw a cancellation confirmation** or **I saw a charge**. A request is not treated as an
-   effective cancellation. Try **Ask the merchant** for a local draft you can copy, and **Download
+   effective cancellation. **Ask the merchant** appears once you record a charge that does not match
+   the saved terms (for example $5.00); it gives a local draft you can copy. Also try **Download
    calendar reminder (.ics)**. Records live in the panel's memory only and are gone when it closes.
 10. **My Subscriptions (F38, with F46).** The **My subscriptions** card lists the saved record, with
     the next known charge only when every saved scenario agrees, and observed totals per currency.
@@ -279,7 +305,7 @@ desktop Chrome side panel.
   exists.]** On that origin, choose the preselected add-on scenario (version G), **Preview untick**,
   then **Confirm: untick it**; the panel verifies the new total and offers **Undo (tick it again)**.
 
-Not in the extension panel: Consent Replay (F14, web preview only). Not built: Disclosure Score (F41).
+Disclosure Score (F41) is a measured-only slice: declared-style size and contrast, labelled as such, with no score or verdict; the image-based check is not built.
 
 ### 4e. Reset
 

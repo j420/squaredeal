@@ -43,7 +43,8 @@ body {
   padding: 1rem;
 }
 @media (min-width: 60rem) {
-  .layout { grid-template-columns: minmax(0, 1fr) 25rem; align-items: start; }
+  /* Wide enough for the longest scenario name in the select ("… annual trial, version A"). */
+  .layout { grid-template-columns: minmax(0, 1fr) 28rem; align-items: start; }
   .controls { position: sticky; top: 1rem; }
 }
 
@@ -151,6 +152,9 @@ button { font: inherit; cursor: pointer; }
 .controls legend { font-weight: 700; padding: 0; }
 .clock-now { margin: 0.25rem 0; }
 .clock-now .local { color: var(--muted); }
+.clock-entry-utc { margin: 0.25rem 0 0; }
+.clock-entry-utc strong { font-variant-numeric: tabular-nums; }
+#scenario { text-overflow: ellipsis; }
 .lab .radio { display: grid; grid-template-columns: auto 1fr; gap: 0.5rem; align-items: start; }
 .lab .radio label { margin-top: 0; }
 .lab .radio input { margin-top: 0.3rem; }

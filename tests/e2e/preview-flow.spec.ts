@@ -10,9 +10,10 @@
 import { test, expect, type Page, type Request } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { startStoreServer, WEB_DIST, type StaticServer } from './store-server';
+import { packDigest } from '../../packages/extract/src/pack/build';
 
 const SHOTS = process.env.SD_PREVIEW_SHOTS ?? '';
 const TITLE = 'Fictional demo store — Square Deal web preview';
@@ -130,7 +131,22 @@ test('honest trial: banner, rules-only provenance, Crash test "Conflicts" naming
   expect(quotes).not.toContain('rules only (no AI)');
   expect(quotes).not.toContain('Mutation lab');
 
-  // FutureLab: the engine recomputes on a what-if cancellation time (no model). Just exercise it.
+  // F02: "Due now" shows the real amount next to the projected (if you don't cancel) total.
+  const figures = panel(page).locator('.sd-total .sd-figures');
+  const fig = (dt: string | RegExp) => figures.locator('.sd-figure').filter({ has: page.locator('dt', { hasText: dt }) }).locator('dd');
+  await expect(fig(/^Due now$/)).toHaveText('$0.00');
+  await expect(fig(/^If you don’t cancel/)).toHaveText('$119.88');
+  // FutureLab: the engine recomputes on a what-if cancellation time (no model). Before the modeled
+  // cutoff the modeled total is $0.00 and the lab's due-now row still shows the real $0.00 beside it.
+  const lab = panel(page).locator('.sd-lab');
+  await lab.getByLabel('Exact time (UTC)').fill('2026-11-28T12:00:00Z');
+  await lab.getByLabel('Exact time (UTC)').press('Enter');
+  await expect(lab.locator('.sd-text-equivalent time')).toHaveAttribute('datetime', '2026-11-28T12:00:00Z');
+  await expect(lab.locator('.sd-live .sd-lab__totals dd').first()).toHaveText('$0.00');
+  const labDue = lab.locator('.sd-lab__totals > div').filter({ has: page.locator('dt', { hasText: /^Due now$/ }) }).locator('dd');
+  await expect(labDue).toHaveText('$0.00');
+  // The true total itself is the "don't cancel" projection and does not move with the what-if.
+  await expect(fig(/^If you don’t cancel/)).toHaveText('$119.88');
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'preview-1280-conflicts.png'), fullPage: true });
 
   await page.waitForTimeout(500);
@@ -217,6 +233,8 @@ test('judge mutation: a preset edit and a free edit mark the result "Page change
   await expect(panel(page).getByText('Page changed — check again')).toHaveCount(0);
   await expect(crash(page)).toBeVisible();
   const afterFree = await observe(page, 'trial-annual-a + effective-time + free edit of renewal (re-checked)');
+  // F28 (changing the computed result through a free edit of the renewal amount) is asserted in the
+  // KNOWN GAP test below; this test only covers freshness (STALE → re-check).
   console.log(`[observation] crash outcome across edits (before, preset, preset+free edit): ${JSON.stringify([before.crash, afterPreset.crash, afterFree.crash])}`);
 
   // Reset restores the original page → STALE again.
@@ -227,6 +245,59 @@ test('judge mutation: a preset edit and a free edit mark the result "Page change
   expect(w.external).toEqual([]);
   expect(await w.violations()).toEqual([]);
   expect(w.errors).toEqual([]);
+});
+
+/**
+ * F28 free edit of the renewal AMOUNT. KNOWN GAP (WP1 found it; WP3 owns the extraction fix): the
+ * rules extractor takes the renewal amount from the plan's price line only and never reads it from
+ * an edited terms clause. Today's behaviour is pinned by plain passing tests, one per case; the
+ * desired behaviour is a separate test.fail() per case (expected failure until extraction is
+ * fixed — then it "unexpectedly passes" and its marker must be removed, and the today-test
+ * updated). Each case runs on its own, so one case failing never hides the other.
+ */
+const F28_EDIT = 'Your free 7-day trial ends on Thu 3 Dec 2026, 12:00 UTC. Unless you cancel before then, your Annual plan renews automatically: you will be charged $5.00 on Thu 3 Dec 2026, 12:00 UTC and every year after that.';
+async function freeEditRenewalTo5(page: Page, m: 'none' | 'remove-price'): Promise<{ before: Record<string, string>; after: Record<string, string>; pill: string; crashText: string }> {
+  await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=${m}`);
+  await page.reload();
+  await check(page);
+  await confirmIntent(page);
+  const before = await observe(page, `F28 ${m} before the free edit`);
+  await page.locator('#edit-clause').selectOption('renewal');
+  await page.locator('#edit-text').fill(F28_EDIT);
+  await page.getByRole('button', { name: 'Apply edit to the page' }).click();
+  await expect(panel(page).getByText('Page changed — check again').first()).toBeVisible({ timeout: 5_000 });
+  await check(page);
+  await expect(crash(page)).toBeVisible();
+  const after = await observe(page, `F28 ${m} after the free edit to $5.00`);
+  return { before, after, pill: (await pillOf(crash(page)).textContent())?.trim() ?? '', crashText: (await crash(page).textContent()) ?? '' };
+}
+
+test.describe('F28 free edit of the renewal amount (web preview)', () => {
+  test('today (documented gap), original page: the clause says $5.00 but the result still models $119.88 from the price line, with no amount conflict shown', async ({ page }) => {
+    const r = await freeEditRenewalTo5(page, 'none');
+    expect(r.after.total).toContain('If you don’t cancel, up to 1 Dec 2027, 00:00 UTC=$119.88');
+    expect(r.after.total).toBe(r.before.total);
+    expect(r.crashText).not.toContain('$5.00');
+    expect(r.pill).toBe('Conflicts'); // the budget conflict; not "Depends" on the two amounts
+  });
+
+  test('today (documented gap), "Remove the price": the only amount on the page is the clause’s $5.00, yet the renewal stays unknown', async ({ page }) => {
+    const r = await freeEditRenewalTo5(page, 'remove-price');
+    expect(r.after.total).toContain('If you don’t cancel, up to 1 Dec 2027, 00:00 UTC=unknown');
+    expect(r.after.total).toBe(r.before.total);
+    expect(r.crashText).not.toContain('$5.00');
+    expect(r.pill).toBe('Depends');
+  });
+
+  test.fail('KNOWN GAP F28 (original page): the $5.00 clause changes the computed result — modeled, or shown as a conflict', async ({ page }) => {
+    const r = await freeEditRenewalTo5(page, 'none');
+    expect(r.crashText.includes('$5.00') || r.pill === 'Depends').toBe(true);
+  });
+
+  test.fail('KNOWN GAP F28 ("Remove the price"): the $5.00 clause is modeled as the renewal amount', async ({ page }) => {
+    const r = await freeEditRenewalTo5(page, 'remove-price');
+    expect(r.after.total).toContain('$5.00');
+  });
 });
 
 type AxeViolation = { id: string; impact?: string | null; nodes: { target: unknown }[] };
@@ -301,7 +372,7 @@ test.describe('F02 FutureLab keyboard (WP4)', () => {
     await expect(pillOf(crash(page))).toHaveText('Conflicts');
     await expect(lab(page)).toBeVisible();
 
-    // Keyboard only from here: focus sits on the confirmed-status line; Tab forward to the exact-time field.
+    // Keyboard only from here: focus sits on the step-2 "Crash test" heading; Tab forward to the exact-time field.
     await tabTo(page, 'Exact time (UTC)', 'Tab');
     const exact = lab(page).getByLabel('Exact time (UTC)');
     await expect(exact).toBeFocused();
@@ -369,6 +440,85 @@ test.describe('F02 FutureLab keyboard (WP4)', () => {
     expect(preAxe).toEqual([]);
     expect(w.errors).toEqual([]);
   });
+});
+
+// ── Judge walkthrough (UX polish): focus after "Confirm requirements" ────────────────────────────
+// The form (and its focused Confirm button) is replaced by a summary; focus must land on the step-2
+// "Crash test" heading, never on <body>, and Tab must continue inside the result.
+test('keyboard: Enter on "Confirm requirements" moves focus to the Crash test heading (not <body>); Tab continues in step 2', async ({ page }) => {
+  const w = await watch(page);
+  await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
+  await check(page);
+  const p = panel(page);
+  await p.getByLabel('Most you want to pay in total (US dollars, optional)').fill('0.00');
+  await p.getByLabel('Check charges up to (UTC)').fill('2027-12-01T00:00');
+  await p.getByRole('button', { name: 'Review requirements' }).focus();
+  await page.keyboard.press('Enter');
+  const confirmBtn = p.getByRole('button', { name: 'Confirm requirements' });
+  await confirmBtn.focus();
+  await page.keyboard.press('Enter');
+  await expect(confirmBtn).toHaveCount(0);
+  const heading = p.getByRole('heading', { level: 2, name: 'Crash test' });
+  await expect(heading).toBeFocused();
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+  await expect(heading).toHaveAttribute('tabindex', '-1');
+  await expect(pillOf(crash(page))).toHaveText('Conflicts');
+  await page.keyboard.press('Tab');
+  const inStep2 = await page.evaluate(() => {
+    const a = document.activeElement;
+    const step = [...document.querySelectorAll('#sd-preview-panel .sd-step')][1];
+    return !!a && a !== document.body && !!step && step.contains(a);
+  });
+  expect(inStep2).toBe(true);
+  expect(w.external).toEqual([]);
+  expect(w.errors).toEqual([]);
+});
+
+// Review of 7fd495e: focus never drops to <body> after "Change requirements", "Confirm my choice" or
+// "Choose again"; the confirmed replay exposes no live-looking radios/checkboxes in the AX tree.
+test('keyboard: Change requirements / Confirm my choice / Choose again keep focus in place; confirmed replay has no form controls in the AX tree', async ({ page }) => {
+  const w = await watch(page);
+  await page.goto(`${previewUrl}#s=mealkit-intro-a&t=${T}&m=none`);
+  await check(page);
+  await confirmIntent(page);
+  const p = panel(page);
+  const notBody = async (): Promise<void> => { expect(await page.evaluate(() => document.activeElement !== null && document.activeElement !== document.body)).toBe(true); };
+
+  await p.getByRole('button', { name: 'Change requirements' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(p.getByRole('heading', { name: 'What you want' })).toBeFocused();
+  await notBody();
+  await confirmIntent(page);
+  await expect(p.getByRole('heading', { level: 2, name: 'Crash test' })).toBeFocused();
+
+  await p.locator('summary', { hasText: 'Choose for yourself, with nothing preselected' }).click();
+  const replay = p.locator('.sd-replay');
+  const radios = replay.getByRole('radio');
+  await radios.nth(1).focus();
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Enter');
+  await expect(replay.getByRole('heading', { name: 'Your choice' })).toBeFocused();
+  await notBody();
+  // AX tree of the confirmed state: a static summary, no radio/checkbox roles, quotes and Show on page kept.
+  const ax = await replay.ariaSnapshot();
+  console.log(`[observation] confirmed replay AX tree:\n${ax}`);
+  expect(ax).not.toMatch(/\b(radio|checkbox)\b/);
+  await expect(replay.getByRole('radio')).toHaveCount(0);
+  await expect(replay.getByRole('checkbox')).toHaveCount(0);
+  const done = replay.getByTestId('replay-confirmed');
+  await expect(done.getByRole('heading', { name: 'What you confirmed' })).toBeVisible();
+  await expect(done).toContainText('Option:');
+  await expect(done.locator('blockquote').first()).toBeVisible();
+  for (const b of await done.getByRole('button', { name: 'Show on page' }).all()) await expect(b).toBeEnabled();
+
+  await replay.getByRole('button', { name: 'Choose again' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(radios.first()).toBeFocused();
+  for (const r of await radios.all()) await expect(r).not.toBeChecked();
+  const r = await new AxeBuilder({ page }).include('#sd-preview-panel .sd-replay').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  expect(severe(r.violations as AxeViolation[])).toEqual([]);
+  expect(w.external).toEqual([]);
+  expect(w.errors).toEqual([]);
 });
 
 // ── F03 Promise Tests (WP2; appended) ───────────────────────────────────────────────────────
@@ -550,4 +700,224 @@ test.describe('F14 Consent Replay (web preview)', () => {
       expect(w.errors).toEqual([]);
     });
   }
+});
+
+// ── WP1: synthetic demo pack, two intents, scan findings, pack file import (web preview) ──────
+// Real built preview page, real shared importer, real packToEngineHints and engine, real @sd/ui.
+// The demo pack is the extension test build's synthetic fixture pack (developer-authored, not
+// reviewed). No model runs anywhere in these tests.
+test.describe('WP1 demo pack in the web preview (F21/F23/F01)', () => {
+  const PACK_ID = 'pk_sd-fixture-shop-brightline';
+  const packTests = (page: Page) => crash(page).locator('.sd-pack-tests');
+  async function confirmWith(page: Page, accessUntil: string | null): Promise<void> {
+    const p = panel(page);
+    await p.getByLabel('Most you want to pay in total (US dollars, optional)').fill('0.00');
+    await p.getByLabel('Check charges up to (UTC)').fill('2027-12-01T00:00');
+    if (accessUntil) await p.getByLabel('I need access until (UTC, optional)').fill(accessUntil);
+    await p.getByRole('button', { name: 'Review requirements' }).click();
+    await p.getByRole('button', { name: 'Confirm requirements' }).click();
+    await expect(crash(page)).toBeVisible();
+  }
+  const rowTexts = async (page: Page) => (await packTests(page).locator('li.sd-pack-test').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+
+  test('the preview shows the pack’s trust (bundled, not reviewed), version, digest, validTo and cache state; its tests run, none definite', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const w = await watch(page);
+    await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
+    const card = panel(page).getByTestId('preview-pack');
+    await expect(card.getByRole('heading', { name: 'Synthetic demo pack' })).toBeVisible();
+    await expect(card).toContainText(`${PACK_ID} v1.2.0 — bundled with this page, not reviewed (trust: bundled-unreviewed)`);
+    await expect(card).toContainText('Candidate tests only: they are conditional, never definite, and never change the result.');
+    await expect(card.locator('dd code').first()).toHaveText('sha256:f2a50351…6c732cd3');
+    await expect(card).toContainText('Valid until2027-11-20');
+    await expect(card).toContainText('Built2026-11-20');
+    await expect(card.getByTestId('preview-pack-cache')).toHaveText('none: the pack is part of this page; nothing was downloaded or cached. Checked when the page loaded (demo clock 2026-11-26 12:00:00 UTC).');
+
+    await check(page);
+    await confirmWith(page, null);
+    await expect(pillOf(crash(page))).toHaveText('Conflicts'); // baseline unchanged by the pack
+    await expect(packTests(page).getByRole('heading', { name: 'Extra tests from a pack: Bundled, not yet reviewed' })).toBeVisible();
+    await expect(packTests(page)).toContainText('No result from this pack is definite.');
+    await expect(packTests(page)).not.toContainText('in every reading of this test');
+    await expect(packTests(page).getByTestId('pack-baseline')).toContainText('Standard check (from this page): conflicts with your budget, your renewal preference');
+    // Provenance strip names the pack and its candidate trust; the local lane is still rules only.
+    const prov = panel(page).locator('.sd-provenance');
+    await expect(prov).toContainText(`${PACK_ID} v1.2.0`);
+    await expect(prov).toContainText('Bundled, not yet reviewed: a synthetic test pack that can add test cases, not facts');
+    await expect(prov.getByText('Rules only', { exact: true })).toBeVisible();
+    await expect(panel(page)).not.toContainText(/reviewed pack(?! \()/);
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'preview-demo-pack.png'), fullPage: true });
+    await page.waitForTimeout(300);
+    expect(w.external).toEqual([]);
+    expect(await w.violations()).toEqual([]);
+    expect(w.errors).toEqual([]);
+  });
+
+  test('F23: one pack, two synthetic intents → different candidate witnesses (labelled candidate)', async ({ page }) => {
+    const w = await watch(page);
+    // Intent 1: no access date. The access test cannot run; no new conflict.
+    await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
+    await check(page);
+    await confirmWith(page, null);
+    await expect(packTests(page).locator('.sd-pack-tests__count')).toHaveText('2 of 3 tests ran. New conflicts the standard check did not already find: 0.');
+    const a = await rowTexts(page);
+    expect(a.some((r) => r.startsWith('Keeping access. Not applicable: you did not say you need access until a date.'))).toBe(true);
+    expect(a.some((r) => /the date you need access until/.test(r))).toBe(false);
+
+    // Intent 2: access needed until 2 Dec 12:00 UTC. The same pack's access-reading test now adds a
+    // conditional conflict the standard check did not find; the access test runs.
+    await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
+    await page.reload();
+    await check(page);
+    await confirmWith(page, '2026-12-02T12:00');
+    await expect(packTests(page).locator('.sd-pack-tests__count')).toHaveText('3 of 3 tests ran. New conflicts the standard check did not already find: 1.');
+    const b = await rowTexts(page);
+    expect(b[0]).toContain('Conflicts with your budget, your renewal preference, the date you need access until (conditional: only under some readings). The standard check did not find this one.');
+    expect(b[0]).toContain('Changed condition: cancel 2 days before the trial ends; reading: access ends when you ask to cancel.');
+    expect(b.some((r) => r.startsWith('Keeping access: cancel request at'))).toBe(true);
+    expect(b).not.toEqual(a);
+    for (const r of [...a, ...b]) expect(r).not.toContain('in every reading of this test');
+    console.log(`[observation] F23 intent 1 rows: ${JSON.stringify(a)}`);
+    console.log(`[observation] F23 intent 2 rows: ${JSON.stringify(b)}`);
+    expect(w.external).toEqual([]);
+    expect(await w.violations()).toEqual([]);
+    expect(w.errors).toEqual([]);
+  });
+
+  test('F01: the candidate row shows its changed condition, consequence, the pack’s quote and assumption, ranked right after the baseline row', async ({ page }) => {
+    const w = await watch(page);
+    await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
+    await check(page);
+    await confirmWith(page, '2026-12-02T12:00');
+    const sec = packTests(page);
+    const baseline = sec.getByTestId('pack-baseline');
+    const first = sec.locator('li.sd-pack-test').first();
+    // Baseline row first, then the ranked candidates.
+    const order = await sec.evaluate((el) => {
+      const b = el.querySelector('[data-testid=pack-baseline]');
+      const li = el.querySelector('li.sd-pack-test');
+      return b && li ? Boolean(b.compareDocumentPosition(li) & Node.DOCUMENT_POSITION_FOLLOWING) : false;
+    });
+    expect(order).toBe(true);
+    await expect(baseline).toBeVisible();
+    await expect(first).toHaveAttribute('data-rank', '0');
+    await expect(first.locator('.sd-pack-test__changed')).toHaveText('Changed condition: cancel 2 days before the trial ends; reading: access ends when you ask to cancel.');
+    await expect(first).toContainText('Conflicts with your budget, your renewal preference, the date you need access until (conditional: only under some readings).');
+    await expect(first.locator('.sd-pack-test__quote')).toHaveText(['Members keep access until the end of the current trial or billing period.', 'Brightline offers a 7-day free trial for new members.']);
+    await expect(first).toContainText('From the pack’s own source text, not from this page (its wording may name a different merchant):');
+    await expect(first.locator('.sd-pack-test__assumption')).toHaveText('The pack’s assumption (not checked against this page): Request two days before the trial ends, reading the access clause as ending access when the request is made.');
+    const ranks = await sec.locator('li.sd-pack-test').evaluateAll((ls) => ls.map((l) => Number(l.getAttribute('data-rank'))));
+    expect([...ranks].sort((x, y) => x - y)).toEqual(ranks);
+    if (SHOTS) await sec.screenshot({ path: join(SHOTS, 'preview-pack-rows.png') });
+    const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    expect(severe(r.violations as AxeViolation[])).toEqual([]);
+    expect(w.external).toEqual([]);
+    expect(w.errors).toEqual([]);
+  });
+
+  test('a judge edit that changes the page marks pack tests stale with the result (none shown for an old revision)', async ({ page }) => {
+    await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
+    await check(page);
+    await confirmWith(page, null);
+    await expect(packTests(page)).toBeVisible();
+    await page.locator('#mut-access-clause').check();
+    await expect(panel(page).getByText('Page changed — check again').first()).toBeVisible({ timeout: 5_000 });
+    await expect(panel(page).locator('.sd-pack-tests')).toHaveCount(0);
+  });
+});
+
+test.describe('WP1 F29 scan findings in the web preview', () => {
+  test('trial G: the preselected optional add-on is noted with its quotes; trial A: nothing to note', async ({ page }) => {
+    const w = await watch(page);
+    await page.goto(`${previewUrl}#s=trial-annual-g&t=${T}&m=none`);
+    await check(page);
+    const scan = panel(page).locator('section', { has: page.getByRole('heading', { name: 'How this page presents its terms' }) });
+    await expect(scan).toBeVisible();
+    await expect(scan).toContainText('Optional add-on already ticked');
+    await expect(scan).toContainText('“Add Priority Support — $4.99/month”');
+    await expect(scan).toContainText('“Optional”');
+    await expect(scan).not.toContainText('Nothing to note for these two checks on this page.');
+    console.log(`[observation] F29 trial G: ${(await scan.innerText()).replace(/\s+/g, ' ').slice(0, 400)}`);
+
+    await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
+    await page.reload();
+    await check(page);
+    const scanA = panel(page).locator('section', { has: page.getByRole('heading', { name: 'How this page presents its terms' }) });
+    await expect(scanA).toContainText('Nothing to note for these two checks on this page.');
+    await expect(scanA).not.toContainText('Optional add-on already ticked');
+    expect(w.external).toEqual([]);
+    expect(await w.violations()).toEqual([]);
+    expect(w.errors).toEqual([]);
+  });
+});
+
+test.describe('WP1 pack file import in the web preview (F21/F23)', () => {
+  const STUDIO_EXPORT = 'evidence/WP1/studio-export-fake-adapter.candidate.json';
+  const FIXTURE = 'apps/extension/src/panel/packs/pk_sd-fixture-shop-brightline.json';
+  const status = (page: Page) => panel(page).getByTestId('pack-import-status');
+  async function pick(page: Page, name: string, buffer: Buffer): Promise<void> {
+    await panel(page).locator('summary', { hasText: 'Use a policy pack file (optional)' }).click();
+    await panel(page).getByLabel('Pack file (JSON, up to 256 KB)').setInputFiles({ name, mimeType: 'application/json', buffer });
+  }
+
+  test('studio export (fake adapter, not real inference) → preview import: accepted as an imported candidate; not used on this store (other merchant); no network', async ({ page }) => {
+    const w = await watch(page);
+    await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
+    await pick(page, 'pk_fictional-fitness-plus-terms-v1-0.1.0.candidate.json', readFileSync(STUDIO_EXPORT));
+    await expect(status(page)).toContainText('Using imported pack (candidate, not reviewed): pk_fictional-fitness-plus-terms-v1 v0.1.0');
+    await expect(status(page)).toContainText('For merchantfictional-fitness-plus');
+    await expect(panel(page).getByTestId('preview-pack')).toContainText('Not in use now: you imported pk_fictional-fitness-plus-terms-v1 v0.1.0');
+    await check(page);
+    await confirmIntent(page);
+    await expect(status(page)).toContainText('Not used on this page: it is for a different merchant, plan or region.');
+    await expect(crash(page).locator('.sd-pack-tests')).toHaveCount(0);
+    await expect(panel(page).locator('.sd-provenance')).toContainText('No public pack');
+    await page.waitForTimeout(300);
+    expect(w.external).toEqual([]);
+    expect(await w.violations()).toEqual([]);
+    expect(w.errors).toEqual([]);
+  });
+
+  test('importing the fixture pack file: its tests run as an imported candidate (downgraded from bundled); Stop restores the demo pack', async ({ page }) => {
+    const w = await watch(page);
+    await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
+    await check(page);
+    await confirmIntent(page);
+    await expect(crash(page).locator('.sd-pack-tests').getByRole('heading', { name: 'Extra tests from a pack: Bundled, not yet reviewed' })).toBeVisible();
+    await pick(page, 'brightline.json', readFileSync(FIXTURE));
+    await expect(status(page)).toContainText('Using imported pack (candidate, not reviewed): pk_sd-fixture-shop-brightline v1.2.0');
+    await expect(crash(page).locator('.sd-pack-tests').getByRole('heading', { name: 'Extra tests from a pack: Unreviewed (candidate)' })).toBeVisible();
+    await expect(crash(page).locator('.sd-pack-tests')).toContainText('No result from this pack is definite.');
+    await panel(page).getByRole('button', { name: 'Stop using this pack' }).click();
+    await expect(crash(page).locator('.sd-pack-tests').getByRole('heading', { name: 'Extra tests from a pack: Bundled, not yet reviewed' })).toBeVisible();
+    expect(w.external).toEqual([]);
+    expect(w.errors).toEqual([]);
+  });
+
+  test('UI negatives: tampered, oversize, stale-by-clock and forged-review files', async ({ page }) => {
+    const w = await watch(page);
+    const text = readFileSync(FIXTURE, 'utf8');
+    await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
+    await pick(page, 'edited.json', Buffer.from(text.replace('within 72 hours', 'within 24 hours')));
+    await expect(status(page)).toContainText('Not used: edited.json failed the checks. Nothing changed.');
+    await expect(status(page)).toContainText('Codes: digest_mismatch');
+    await panel(page).getByLabel('Pack file (JSON, up to 256 KB)').setInputFiles({ name: 'big.json', mimeType: 'application/json', buffer: Buffer.alloc(256 * 1024 + 1, 0x20) });
+    await expect(status(page)).toContainText('the file is larger than 256 KB');
+    // Forged "reviewed", digest recomputed by the forger: accepted only as a candidate, claim ignored.
+    const raw = JSON.parse(text) as Record<string, unknown>;
+    delete raw['digest'];
+    raw['reviewState'] = 'reviewed';
+    const signed = { ...raw, digest: await packDigest(raw as never) };
+    await panel(page).getByLabel('Pack file (JSON, up to 256 KB)').setInputFiles({ name: 'forged.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(signed)) });
+    await expect(status(page)).toContainText('Using imported pack (candidate, not reviewed)');
+    await expect(status(page)).toContainText('The file says it is “reviewed”. That is ignored');
+    // Stale by the demo clock: the same pack after its validTo.
+    await page.goto(`${previewUrl}#s=trial-annual-a&t=2027-11-21T00:00Z&m=none`);
+    await page.reload();
+    await pick(page, 'brightline.json', Buffer.from(text));
+    await expect(status(page)).toContainText('the pack is out of date');
+    await expect(status(page)).toContainText('Codes: scope:stale');
+    expect(w.external).toEqual([]);
+    expect(w.errors).toEqual([]);
+  });
 });

@@ -13,7 +13,7 @@ export { EvidenceQuote, QuoteList, type EvidenceQuoteProps, type QuoteItem } fro
 export { CrashTestCard, type CrashTestCardProps } from './components/CrashTestCard.js';
 export { PackTests, type PackTestsInput } from './components/PackTests.js';
 export { TrueTotal } from './components/TrueTotal.js';
-export { FutureLab, type FutureLabProps } from './components/FutureLab.js';
+export { FutureLab, parseExactUtc, type FutureLabProps } from './components/FutureLab.js';
 export { ExitPlan } from './components/ExitPlan.js';
 export { Clarification, type ClarificationProps } from './components/Clarification.js';
 export { ProvenanceStrip } from './components/ProvenanceStrip.js';

@@ -75,8 +75,8 @@ Total: 2:50.
 | Evidence Hunter (F08) | Open question → select the answering sentence on the same site → **Use selected text** → confirm → result changes. | READY (CI, fixture help page). **[OWNER: confirm on the store in the desktop side panel]** |
 | Compare offers (F45) | Studio **Compare offers**: two annual offers ranked, two listed as not comparable with reasons. | READY (CI); public studio on fictional offers only, no cloud call. |
 
-Do not show Consent Replay as an extension feature (web preview only), and do not show a Disclosure
-Score (F41 NOT_STARTED).
+Consent Replay may be shown in the extension panel or the web preview. Show the Disclosure Score (F41)
+only as the measured-only Prominence card with its "what the page's styles set" labels; never as a score or verdict.
 
 ## Checklist before recording
 

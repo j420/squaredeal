@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "harness": "ci-fake-adapter",
+  "inferenceSource": "fake_adapter",
+  "modelId": "fake-model-not-real-inference",
+  "sdk": { "name": "none", "version": "none" },
+  "timestamp": "2026-11-26T10:00:00Z",
+  "syntheticOnly": true,
+  "promptId": "C2_generateTestCandidates",
+  "promptVersion": "c2-2026-11-26.1",
+  "outcome": "ok",
+  "failureReason": null,
+  "counts": { "accepted": 2, "rejected": 1 },
+  "inputDocIds": ["fictional-fitness-plus-terms-v1"],
+  "notes": "fake adapter, not real inference: hand-written C2 reply replayed in CI (evidence/WP1/c2-validator-fake-adapter.json). Not a G0b/G0c result."
+}

@@ -1,5 +1,7 @@
 # Owner runbook — Firebase project, App Check and the real cloud call (G0c)
 
+> The harness-report checker (`evidence/schema/validate-harness-report.mjs`) is a consistency check, not proof of a real run: real runs are produced by you, the owner, on your own hardware and account, and their evidence (saved harness JSON, screenshots, logs) is recorded with the report.
+
 > **Deadlines**
 >
 > - **Official:** the Submission Period ends **30 Nov 2026, 14:00 PST** (22:00 UTC; 1 Dec 2026, 03:30 IST).
@@ -13,6 +15,7 @@
 
 ## 0. Decide billing (ADR-0005)
 - **Option B (recommended if you can approve a small budget):** Blaze plan + reCAPTCHA Enterprise. Before linking billing, set a budget alert. Note that alerts do not cap spend; the kill switch is Remote Config / disabling the API.
+  - *Observed in the G0c run, 27 Nov 2026:* the project showed "Blaze plan". The owner reported that the console would not let them create a budget alert because the billing account is funded by granted credits. So no budget alert exists for this run. Limit spend by hand: check the credit balance on the Cloud billing page, and if usage looks wrong, turn off the AI Logic API (the kill switch).
 - **Option A:** Spark (no billing) + Gemini Developer API free tier. Only synthetic/public text is ever sent. Quota may run out during judging.
 
 **App Check provider (both options).** The studio code supports only reCAPTCHA Enterprise: `apps/web/studio/src/firebase.ts` always calls `initializeAppCheck` with `ReCaptchaEnterpriseProvider` and the site key from `VITE_APPCHECK_SITE_KEY`. There is no reCAPTCHA v3 switch. So option A and option B both need a reCAPTCHA Enterprise key (§3). Whether reCAPTCHA Enterprise can be enabled on your project under option A without a billing account is not verified from here; check it in the console first. If it cannot, G0c cannot run on option A with the current code: record G0c as BLOCKED, or choose option B.
@@ -35,6 +38,7 @@
 ## 2. AI Logic
 1. Console → *AI Logic* → *Get started* → choose **Gemini Developer API**.
 2. Note the models listed as available. We pin `gemini-3.5-flash-lite` in `packages/ai-cloud`; tell me if it is not offered.
+   - *Observed in the G0c run, 27 Nov 2026:* the owner enabled AI Logic, and the console listed no models. Model availability is therefore unverified until the first studio generation. A "model not found"-style error at that point means the pinned id has to change.
 
 ## 3. App Check (required for AI Logic)
 These steps are the same under option A and option B, because the code supports only reCAPTCHA Enterprise.
@@ -42,6 +46,7 @@ These steps are the same under option A and option B, because the code supports 
 1. Create a **reCAPTCHA Enterprise** key: Google Cloud console, in the same Google Cloud project as the Firebase project → *reCAPTCHA* (enable the reCAPTCHA Enterprise API if asked) → create a **website (score-based)** key. Do not create a classic reCAPTCHA v3 key; the studio cannot use one.
 2. Add the key's domains: `<project-id>.web.app` and `<project-id>.firebaseapp.com`, plus `localhost` for dev.
 3. Firebase console → *App Check* → *Apps* → register `square-deal-studio` with the **reCAPTCHA Enterprise** provider and that site key.
+   - *Observed in the G0c run, 27 Nov 2026:* the console lists the Enterprise provider as **"Fraud Defense (formerly known as reCAPTCHA Enterprise)"**. A separate **"reCAPTCHA"** entry asks for a *reCAPTCHA secret key* and shows "reCAPTCHA Classic is deprecated, please use Google Cloud Fraud Defense instead." Choose **Fraud Defense**. The classic entry does not match `ReCaptchaEnterpriseProvider`. At first the owner could not find "reCAPTCHA" in the Cloud console, but later created a key there (the exact path is not recorded).
 4. *App Check → APIs → Firebase AI Logic* → check enforcement is **on**. It is reportedly auto-enforced since 2 Nov 2026.
 5. **Debug token for the dev studio run (optional; dev server only).** You do not create the token in advance. This is what the code does:
    - Put `VITE_APPCHECK_DEBUG=true` in `apps/web/.env.local` (next to the two values in §4; the site key is still required) and start the dev server with `pnpm --filter @sd/web dev`.
@@ -70,13 +75,22 @@ pnpm install --frozen-lockfile && pnpm --filter @sd/web build
 firebase hosting:channel:deploy preview   # check it, then:
 firebase deploy --only hosting
 ```
-Then open `https://<project-id>.web.app/studio/` and run one synthetic generation. I will check the result for `inferenceSource: in_cloud`, the model id, and that a request **without** App Check is rejected (403). The results go into STATUS exactly as observed.
+Then open `https://<project-id>.web.app/studio/` and run one synthetic generation. I will check the result for `inferenceSource: in_cloud`, the model id, and that a request **without** App Check is rejected (401 or 403).
+   - *Observed on 27 Nov 2026, from the guide's container, before deploy:* a synthetic `generateContent` POST to `firebasevertexai.googleapis.com/v1beta/projects/<project-id>/models/gemini-3.5-flash-lite:generateContent` with only the public `x-goog-api-key` and no `X-Firebase-AppCheck` header returned **HTTP 401**, `"status": "UNAUTHENTICATED"`, `"message": "Firebase App Check token is invalid."`. So App Check enforcement rejects the request, with 401 rather than 403. Model availability is still unverified, because the request was rejected before reaching the model. The results go into STATUS exactly as observed.
 
 ## 5a. After G0c: remove the debug token
 1. Firebase console → *App Check* → *Apps* → `square-deal-studio` → ⋮ → *Manage debug tokens* → **delete** the token you registered in §3 step 5.
 2. Remove `VITE_APPCHECK_DEBUG=true` from `apps/web/.env.local`.
 3. Optionally clear the site data for the dev-server origin in the browser profile you used, so no generated token is left behind there.
 4. Tell me it is done; I record "debug token deleted" in STATUS with the date only.
+
+## 5b. Hybrid route: observe `on_device` and `in_cloud` (D1, ADR-0008; after §3–§5)
+The same `apps/web/.env.local` config enables `/hybrid/`. Register nothing extra: it uses the studio's web app and App Check key. If App Check reports an unknown domain, add the hosting domain to the reCAPTCHA key.
+1. **`in_cloud`:** open `https://<project-id>.web.app/hybrid/` in a browser **without** a ready on-device model (for example a browser with no `LanguageModel` global, or Chrome where `chrome://on-device-internals` shows no model). The status line must read "Configured". Pick a fixture → **Run: prefer on device (PREFER_ON_DEVICE)**. Expect the badge `in_cloud · Gemini via Firebase AI Logic`. Then click **Run in the cloud for comparison (ONLY_IN_CLOUD)**; expect `in_cloud` again.
+2. **`on_device`:** open the same URL in desktop Chrome where G0b showed the model as available (`docs/owner-runbook-g0b.md`). The page line "On-device: This browser reports the on-device model is available" should show. If it says "can be downloaded", click **Download the on-device model** and wait. Then click **Run: prefer on device**; expect `on_device · built-in browser model; the SDK does not report which model`. Click **Run in the cloud for comparison**; the "Sources seen on this page" line should now count both `on_device` and `in_cloud`.
+3. For each run record: fixture id, mode, the badge text, the validator line (accepted/rejected counts), the "Same/Different engine outcome" line and the duration. Do this N = 5 times per source (ADR-018), and report k/N with failures. An SDK error or "No model result" is a result too; record it, do not retry it away.
+4. In DevTools → Network, check that the only non-origin hosts are `firebasevertexai.googleapis.com`, `content-firebaseappcheck.googleapis.com` and the reCAPTCHA hosts. Tell me about any other host (the `/hybrid/**` CSP in `firebase.json` would block it; ADR-0008).
+5. Optional negative check: block `content-firebaseappcheck.googleapis.com` in DevTools (Network → Block request domain). Then use **Run in the cloud for comparison (ONLY_IN_CLOUD)**, or a browser with no `LanguageModel` global. That run must show "No model result" with no badge. A **Run: prefer on device** on a browser whose on-device model is available is expected to *succeed* with an `on_device` badge, because the on-device path needs no App Check token. In every case, no request may reach `firebasevertexai.googleapis.com` while App Check is blocked.
 
 ## 6. Bundled policy packs: owner review sign-off (F23; no cloud needed; ADR-0007)
 The extension's TEST build bundles one fixture pack, `apps/extension/src/panel/packs/pk_sd-fixture-shop-brightline.json`. Release and control builds bundle none, and `node scripts/verify-release.mjs` checks this.
