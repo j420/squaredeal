@@ -27,6 +27,8 @@
  *  - processing "within N hours" → { maxSec: N×3600, maxClosed: true }.
  * optionsComplete is always false: a capture never proves every option was seen.
  * Claims are re-checked here (cite + re-derivation); anything failing is dropped, never trusted.
+ * Possibly-hidden text in the block of, or next to, a cited snippet downgrades every fact citing it
+ * to unknown (ADR-0010): dropping suspicious text never makes a fact more definite.
  */
 import {
   EvidenceSchema, addDuration, calendarDays, calendarMonths, epochSec, money, normalizeText,
@@ -41,6 +43,7 @@ import {
 } from './derive.js';
 import { checkCite, groundValue, indexCapture, type CaptureIndex } from './evidence-index.js';
 import { buildScopes } from './scope.js';
+import { HIDDEN_NEXT_TO_CITED, degradeShadowedFacts, shadowedEvidence } from './hidden-adjacency.js';
 import { candidateQuotes, clauseContext, hasForeignCurrency, lc, moneyTokens, qualifierReason } from './text.js';
 import type { Rejection } from './validate.js';
 
@@ -559,8 +562,7 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
   }
   evidence.sort((a, b) => (idx.byId.get(a.id)?.snippet.order ?? 0) - (idx.byId.get(b.id)?.snippet.order ?? 0) || (a.id < b.id ? -1 : 1));
 
-  const unsupportedList = [...unsupported].sort();
-  const offer: Offer = {
+  const draft: Offer = {
     id: `offer_${capture.revision.slice(7, 23)}`,
     revision: capture.revision,
     scope: zone ? { ...scope, zone } : scope,
@@ -569,9 +571,14 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     selectedOptionId,
     optionsComplete: false,
     cancellation,
-    unsupported: unsupportedList,
+    unsupported: [],
     evidenceIds: evidence.map((e) => e.id),
   };
+  // ADR-0010: possibly-hidden text next to (or in the block of) cited text downgrades that fact.
+  const shadow = degradeShadowedFacts(draft, shadowedEvidence(capture));
+  if (shadow.changed) unsupported.add(HIDDEN_NEXT_TO_CITED);
+  const unsupportedList = [...unsupported].sort();
+  const offer: Offer = { ...shadow.offer, unsupported: unsupportedList };
   return { offer, evidence, unsupported: unsupportedList, dropped };
 }
 

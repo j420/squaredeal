@@ -3,7 +3,8 @@
  * wording is shown as a quote and tested against the page's other terms; nothing here says the
  * merchant promised or assured anything, and every result is labelled a model-based check.
  */
-import type { Offer } from '@sd/domain';
+import { isHiddenNextToCited, type Offer } from '@sd/domain';
+import { fieldDescriptors } from '@sd/engine';
 import type { PromiseCase, PromiseCaseId, PromiseReason, PromiseStatus, PromiseTest } from '@sd/engine';
 import { fieldLabel, type StateShape } from './copy.js';
 import { fmtInstantUTC, fmtMoney } from './format.js';
@@ -84,6 +85,10 @@ function sentenceOf(c: PromiseCase, offer?: Offer): string {
     const labels = [...new Set(c.dependsOn.map((f) => fieldLabel(f, offer)))];
     return labels.length > 0 ? `Depends on ${labels.join(', ')}, which the page doesn’t settle.` : 'Depends on terms the page doesn’t settle.';
   }
+  // ADR-0010: the page DID state it, but possibly-hidden text sits next to it — not "doesn't say".
+  const hidden = offer !== undefined && c.dependsOn.some((f) => isHiddenNextToCited(fieldDescriptors(offer).find((d) => d.id === f)?.fact));
+  if (hidden && c.reason === 'renewal_unknown') return 'Can’t rely on the first renewal: text that may be hidden sits next to it on the page, so this time can’t be tested.';
+  if (hidden && c.reason === 'exit_fee_unknown') return 'Can’t rely on what leaving early costs: text that may be hidden sits next to it on the page, so this is not treated as a free exit.';
   return UNKNOWN_REASON[c.reason];
 }
 

@@ -66,6 +66,21 @@ export const SnippetSchema = z.strictObject({
   controlId: z.string().regex(/^ctl_[a-z0-9_-]{1,48}$/).optional(),
   /** F41 measured style metrics (optional, additive; excluded from the revision). */
   metrics: SnippetMetricsSchema.optional(),
+  /**
+   * Same-block linkage for possibly-hidden text (ADR-0010). Present ONLY on snippets of a rendered
+   * text block that holds both 'visible' and 'suspicious' snippets: the `order` of that block's first
+   * snippet, identical for all of them. Lets extraction downgrade a fact cited from a block that also
+   * holds possibly-hidden text. Absent = no such block (the usual case). Structural only.
+   */
+  block: z.number().int().min(0).max(100000).optional(),
+  /**
+   * ADR-0010: `true` when, in the FULL capture before the bounded snippet selection, a wholly
+   * possibly-hidden block with a letter or digit is this snippet's neighbour in document order
+   * (skipping policy-link duplicates, symbol-only text and hidden runs of a mixed block). Set before
+   * truncation so the caps can never drop the evidence that makes a fact unreliable. Absent = no.
+   * Like `block`, a lone flag is enough: its hidden partner may have been dropped by the caps.
+   */
+  nearHidden: z.literal(true).optional(),
 });
 export type Snippet = z.infer<typeof SnippetSchema>;
 

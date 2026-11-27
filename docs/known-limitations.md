@@ -205,12 +205,39 @@ See [`prominence-rubric.md`](prominence-rubric.md).
   only</span>` inside a visible price sentence) is split off its block and never grounds a fact. The
   remaining visible text "Try 7 days free, then $119.88 per year" then compiles to an *observed*
   renewal price, while the same sentence with the qualifier visible compiles to *unknown* ("renewal
-  price not stated"). Suspicious text is excluded as a premise, but its presence does not yet
-  downgrade the facts its block supports. Not fixed in the F41 slice; reported for a separate
-  ADR-006 change.
+  price not stated"). **Fixed by ADR-0010** (next section): possibly-hidden text in the same block
+  as, or directly next to, cited text now makes those facts unknown.
 - `::first-line` / `::first-letter` restyling does not change the verdict: near-invisible restyled
   text can be read as visible. A round-3 attempt to flag it split visible qualifiers off (the
   problem above) and was reverted in round 4.
+
+### Possibly-hidden text next to cited text (ADR-0010)
+
+Text the visibility check marks as possibly hidden is never used as evidence. Since ADR-0010, it also makes
+facts unreliable when it sits in the same block as, or directly next to, the text they cite. Those facts
+become unknown, and the panel says "Can't rely on …: text that may be hidden sits next to it on the page".
+This is deliberately fail-closed, and it has these effects:
+
+- A wholly hidden block between two blocks makes the facts cited from **both** neighbours unknown.
+  - The fictional store's hidden-injection scenario (`trial-annual-i`) therefore shows "Depends", not "Conflicts". Its
+    clipped paragraph sits right before the fine print.
+- Benign visually-hidden accessibility text counts too. For example, a 1px-clipped "(opens in a new tab)" inside a
+  terms paragraph makes that paragraph's facts unknown. Real merchant pages may therefore show "Depends" more often than
+  the fixtures do. No allowlist exists, because the merchant controls that text.
+- A control whose only name is an `aria-label` is sorted after all page text. If that name has words, it can make
+  the last captured snippet unreliable.
+- Evidence Hunter selections are appended after the checkout text. If the checkout ends with a wholly hidden block
+  that has words, the first applied selection is treated as its neighbour and becomes unknown.
+- It follows every evidence reference of a fact, including supporting ones. For example, a skip link or a visually-hidden
+  heading next to the plan heading makes the renewal unknown on an otherwise honest page. No benign-pattern blocklist is
+  used, because nothing can tell such text from a hidden qualifier.
+- The capture limits (200 snippets, 40 possibly-hidden ones) can drop the hidden text itself, but not the marker on its
+  visible neighbour. The fact is still downgraded, and the capture is reported as incomplete.
+- Hidden text further away, in another block and not next to any cited text, does not downgrade facts. It is only
+  reported page-wide ("a term we can't model yet") when it mentions prices, renewal, trials, fees or cancelling.
+- Text the capture never reads at all can still hide a qualifier. This includes shadow-root internals, iframes, `::before` and
+  `::after` content, `visibility:hidden` text and `title` tooltips. ADR-0010 cannot see such text. Wider capture coverage is a
+  separate follow-up.
 
 ## Records and reminders
 

@@ -602,6 +602,23 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   cands.sort((x, y) => x.key[0] - y.key[0] || x.key[1] - y.key[1]);
   cands.forEach((c, i) => { (c as Cand & { order: number }).order = i; });
   const orderOf = (c: Cand): number => (c as Cand & { order: number }).order;
+  // ADR-0010 same-block linkage: a text block (one key[0]; the items of an unmerged line share it)
+  // holding both visible and suspicious runs → every snippet of it carries `block` = its first order.
+  const blockMix = new Map<number, { first: number; vis: boolean; sus: boolean }>();
+  for (const c of cands) {
+    if (!c.block) continue; // policy links and aria-label-only names are not block text
+    const m = blockMix.get(c.key[0]) ?? { first: orderOf(c), vis: false, sus: false };
+    if (c.vis === 'visible') m.vis = true; else m.sus = true;
+    blockMix.set(c.key[0], m);
+  }
+  const blockLink = (c: Cand): number | undefined => { const m = c.block ? blockMix.get(c.key[0]) : undefined; return m && m.vis && m.sus ? Math.min(m.first, 100000) : undefined; };
+  // ADR-0010 neighbour linkage, computed over ALL candidates BEFORE the bounded selection (so the caps
+  // can never drop the hidden text that makes a neighbour unreliable): policy-link duplicates, text
+  // without a letter or digit and hidden runs of a mixed block are transparent.
+  const WORDS = /[\p{L}\p{N}]/u;
+  const chainC = cands.filter((c) => c.role !== 'policy_link' && WORDS.test(c.text) && !(c.vis !== 'visible' && blockLink(c) !== undefined));
+  const nearHidden = new Set<Cand>();
+  chainC.forEach((c, i) => { if (c.vis === 'visible' && ((chainC[i - 1]?.vis ?? 'visible') !== 'visible' || (chainC[i + 1]?.vis ?? 'visible') !== 'visible')) nearHidden.add(c); });
   let selected = cands;
   const suspiciousCount = cands.filter((c) => c.vis === 'suspicious').length;
   if (cands.length > MAX_SNIPPETS || suspiciousCount > MAX_SUSPICIOUS) {
@@ -666,6 +683,9 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
     // F41 metrics only for the snippets actually kept (after the MAX_SNIPPETS cut), never in rechecks.
     const metrics = c.mruns ? measure(c.mruns) : undefined;
     if (metrics) s.metrics = metrics;
+    const blk = blockLink(c);
+    if (blk !== undefined) s.block = blk;
+    if (nearHidden.has(c)) s.nearHidden = true;
     return s;
   });
 

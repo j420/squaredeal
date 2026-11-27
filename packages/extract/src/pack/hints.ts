@@ -102,13 +102,18 @@ function anchorInstant(option: OfferOption, anchor: 'purchase' | 'trial_end' | '
   if (anchor === 'purchase') return { at: purchaseAt };
   const rec = isDeterminate(option.recurring) ? resolveRef(option.recurring.value.first, purchaseAt, zone) : null;
   if (anchor === 'trial_end') {
-    const free = isDeterminate(option.dueNow) && minorOf(option.dueNow.value) === 0n;
-    if (!free || rec === null) return { reason: 'offer_has_no_evidenced_trial' };
+    // "No trial" only when the page evidences it (something is charged today, or it states no renewal);
+    // a today's charge or renewal that could not be read is NOT "no trial" (unknown is not absence).
+    if (option.recurring.kind === 'not_applicable' || (isDeterminate(option.dueNow) && minorOf(option.dueNow.value) !== 0n)) return { reason: 'offer_has_no_evidenced_trial' };
+    if (!isDeterminate(option.dueNow) || rec === null) return { reason: 'trial_end_not_evidenced' };
     return { at: rec };
   }
   const fixed = isDeterminate(option.fixedCharges) ? resolveRef(option.fixedCharges.value.first, purchaseAt, zone) : null;
   const cands = [rec, fixed].filter((x): x is Instant => x !== null && x > purchaseAt).sort();
-  return cands[0] !== undefined ? { at: cands[0] } : { reason: 'next_charge_not_evidenced' };
+  if (cands[0] !== undefined) return { at: cands[0] };
+  // Evidenced absence of every further charge is not the same as an unreadable next charge.
+  if (option.recurring.kind === 'not_applicable' && option.fixedCharges.kind === 'not_applicable') return { reason: 'offer_has_no_next_charge' };
+  return { reason: 'next_charge_not_evidenced' };
 }
 
 const ENUMS: Readonly<Record<'effectiveOn' | 'accessEnd' | 'inclusivity', readonly string[]>> = {

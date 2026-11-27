@@ -1,7 +1,7 @@
 /** packToEngineHints against the REAL deterministic engine (no model involved). */
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import type { PolicyPack, ScenarioCandidate } from '@sd/domain';
+import { money, type PolicyPack, type ScenarioCandidate } from '@sd/domain';
 import { buildPack, packToEngineHints, validateCloudClauseFacts, validateScenarioCandidates } from '../src/pack/index.js';
 import { FITNESS, NOW, Q, cancelTiming, engine, fitnessOffer, goodC1, intent, scope } from './pack-fixtures.js';
 
@@ -133,5 +133,53 @@ describe('packToEngineHints', () => {
     expect(h.applicability).toBe('applies');
     expect(h.appliedFacts.length).toBeGreaterThan(0);
     expect(seen.every((v) => Array.isArray(v) && v.length === 1 && v[0] === 'pk_fitness-test@0.1.0')).toBe(true);
+  });
+});
+
+describe('trial-end anchor: "no trial" only when the page evidences it (unknown is not absence)', () => {
+  const withOpt = (patch: Record<string, unknown>) => { const o = fitnessOffer(); return fitnessOffer({ options: [{ ...o.options[0]!, ...patch }] }); };
+  const candidateFor = async (offer: ReturnType<typeof fitnessOffer>) => {
+    const h = packToEngineHints({ pack: await pack([cancelTiming()]), trust: 'imported-candidate', offer, intent: intent(), now: NOW, engine });
+    return h.candidates[0]!;
+  };
+
+  it('free today + evidenced renewal → the timing test runs', async () => {
+    expect((await candidateFor(fitnessOffer())).status).toBe('tested');
+  });
+  it('renewal unknown (e.g. possibly-hidden text next to it) → trial end not evidenced, NOT "no free trial"', async () => {
+    const c = await candidateFor(withOpt({ recurring: { kind: 'unknown', missing: 'recurring', reason: 'possibly hidden text next to the cited text' } }));
+    expect(c).toMatchObject({ status: 'not_applicable', reason: 'trial_end_not_evidenced' });
+  });
+  it("today's charge unknown → trial end not evidenced", async () => {
+    const c = await candidateFor(withOpt({ dueNow: { kind: 'unknown', missing: 'dueNow', reason: 'not stated on the captured page' } }));
+    expect(c).toMatchObject({ status: 'not_applicable', reason: 'trial_end_not_evidenced' });
+  });
+  it('evidenced charge today → no evidenced free trial', async () => {
+    const c = await candidateFor(withOpt({ dueNow: { kind: 'observed', value: money('USD', 999n), refs: [{ evidenceId: 'ev_demo_checkout', quote: '$9.99 due today' }] } }));
+    expect(c).toMatchObject({ status: 'not_applicable', reason: 'offer_has_no_evidenced_trial' });
+  });
+  it('evidenced no-renewal → no evidenced trial', async () => {
+    const c = await candidateFor(withOpt({ recurring: { kind: 'not_applicable', refs: [{ evidenceId: 'ev_demo_checkout', quote: 'one-time purchase' }] } }));
+    expect(c).toMatchObject({ status: 'not_applicable', reason: 'offer_has_no_evidenced_trial' });
+  });
+});
+
+describe('next-charge anchor: an evidenced "no next charge" is not "couldn\'t be read"', () => {
+  const withOpt = (patch: Record<string, unknown>) => { const o = fitnessOffer(); return fitnessOffer({ options: [{ ...o.options[0]!, ...patch }] }); };
+  const candidateFor = async (offer: ReturnType<typeof fitnessOffer>) => {
+    const h = packToEngineHints({ pack: await pack([cancelTiming({}, { requestAnchor: 'next_charge' })]), trust: 'imported-candidate', offer, intent: intent(), now: NOW, engine });
+    return h.candidates[0]!;
+  };
+  const na = { kind: 'not_applicable', refs: [{ evidenceId: 'ev_demo_checkout', quote: 'one-time purchase' }] };
+
+  it('evidenced renewal → the test runs', async () => {
+    expect((await candidateFor(fitnessOffer())).status).toBe('tested');
+  });
+  it('no renewal and no other charges, both evidenced → offer_has_no_next_charge', async () => {
+    expect(await candidateFor(withOpt({ recurring: na, fixedCharges: na }))).toMatchObject({ status: 'not_applicable', reason: 'offer_has_no_next_charge' });
+  });
+  it('renewal unknown → next_charge_not_evidenced (could not be read)', async () => {
+    const c = await candidateFor(withOpt({ recurring: { kind: 'unknown', missing: 'recurring', reason: 'possibly hidden text next to the cited text' }, fixedCharges: na }));
+    expect(c).toMatchObject({ status: 'not_applicable', reason: 'next_charge_not_evidenced' });
   });
 });
