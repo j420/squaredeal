@@ -1,0 +1,3 @@
+[records] tamper {"phase":"tamper","baseline":"accepted","modifiedCiphertext":"decrypt_failed","wrongKey":"decrypt_failed","rightKeyDirect":"accepted","aadSwap":"decrypt_failed","truncatedChain":"integrity","restored":"accepted"}
+  525 passed (6.0m)
+pw exit 0
