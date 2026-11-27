@@ -20,7 +20,7 @@ for (const name of ['store', 'studio', 'preview', 'hybrid']) {
 }
 
 export default defineConfig({
-  plugins: [react(), noticesPlugin({ output: 'the Square Deal web app (apps/web/dist: store, web preview, policy studio)' })],
+  plugins: [react(), noticesPlugin({ output: 'the Square Deal web app (apps/web/dist: store, web preview, policy studio, hybrid route)' })],
   resolve: { conditions: ['browser', 'import', 'module', 'default'] },
   build: { outDir: 'dist', emptyOutDir: true, target: 'es2022', rollupOptions: { input: pages } },
 });

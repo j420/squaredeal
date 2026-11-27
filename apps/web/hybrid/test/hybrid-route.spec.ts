@@ -36,7 +36,9 @@ const CSP = hostingCsp('/hybrid/**');
 /** Hosts the configured page may ATTEMPT (all aborted here): Firebase AI Logic, App Check, reCAPTCHA. */
 const ALLOWED_HOSTS = new Set(['firebasevertexai.googleapis.com', 'content-firebaseappcheck.googleapis.com', 'www.google.com', 'www.gstatic.com', 'recaptcha.google.com']);
 /** Strings that exist only in extension / private / test code. */
-const FOREIGN_MARKERS = ['sd-private-local', 'is disabled in Square Deal private pages', 'GuardedLocalModel', 'makeFakeLanguageModel', 'gemini-0.0-fake-test-only', 'SDCANARY-', 'pk_sd-fixture-', 'fake-hybrid', 'FIREBASE_APPCHECK_DEBUG_TOKEN='];
+const FOREIGN_MARKERS: readonly (string | RegExp)[] = ['sd-private-local', 'is disabled in Square Deal private pages', 'GuardedLocalModel', 'makeFakeLanguageModel', 'gemini-0.0-fake-test-only', 'SDCANARY-', 'pk_sd-fixture-', 'fake-hybrid',
+  // An ASSIGNMENT of the debug token (our DEV-only line), not the SDK's own read of it (`FIREBASE_APPCHECK_DEBUG_TOKEN==`).
+  /FIREBASE_APPCHECK_DEBUG_TOKEN\s*=(?!=)/];
 
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 async function serve(root: string): Promise<{ origin: string; close: () => Promise<void> }> {
@@ -106,9 +108,14 @@ test.describe('D1 hybrid route — default build (no owner config)', () => {
     expect(w.scripts.length).toBeGreaterThan(0);
     for (const s of w.scripts) {
       const text = readFileSync(join(WEB_DIST, s), 'utf8');
-      for (const m of FOREIGN_MARKERS) expect(text.includes(m), `${s} contains ${m}`).toBe(false);
+      for (const m of FOREIGN_MARKERS) expect(typeof m === 'string' ? text.includes(m) : m.test(text), `${s} contains ${String(m)}`).toBe(false);
     }
     expect(w.scripts.some((s) => readFileSync(join(WEB_DIST, s), 'utf8').includes('prefer_on_device'))).toBe(true);
+    // A9: the dist notices cover this page's bundled packages (the same check verify:release runs).
+    const { checkNotices, NOTICES_INPUTS_FILE } = await import('../../../../scripts/third-party-notices.mjs') as { checkNotices: (d: string, l?: string) => string[]; NOTICES_INPUTS_FILE: string };
+    expect(checkNotices(WEB_DIST, 'web')).toEqual([]);
+    const modules = (JSON.parse(readFileSync(join(WEB_DIST, NOTICES_INPUTS_FILE), 'utf8')) as { modules: string[] }).modules;
+    for (const pkg of ['@firebase/ai', '@firebase/app-check']) expect(modules.some((m) => m.includes(`/${pkg}/`)), `notices cover ${pkg}`).toBe(true);
   });
 });
 
