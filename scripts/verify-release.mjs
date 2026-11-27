@@ -45,9 +45,11 @@ const FORBIDDEN_MARKERS = [
   ['sdFakeLocal', 'CI fake local adapter switch'],
   ['fake-local-port', 'CI fake local adapter chunk'],
   ['fake local adapter, not real inference', 'CI fake local adapter banner'],
+  // WP2 F33: the per-page persistence opt-in exists in the TEST build only.
+  ['sdPersistRecords', 'test-build records persistence opt-in'],
 ];
 /** Markers the TEST build legitimately carries (its CI fake local adapter); still forbidden in release/control. */
-const TEST_BUILD_ONLY_MARKERS = new Set(['makeFakeSdkResultPort', 'sdFakeLocal', 'fake-local-port', 'fake local adapter, not real inference']);
+const TEST_BUILD_ONLY_MARKERS = new Set(['makeFakeSdkResultPort', 'sdFakeLocal', 'fake-local-port', 'fake local adapter, not real inference', 'sdPersistRecords']);
 /** Markers of the test-only fixture policy pack (apps/extension/src/panel/packs/). */
 const FIXTURE_PACK_MARKERS = ['pk_sd-fixture-shop-brightline', 'fictional-brightline-annual-terms'];
 function fixturePackHits(root) {
