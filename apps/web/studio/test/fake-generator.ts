@@ -42,3 +42,15 @@ export const FAKE_C2 = { scenarioCandidates: [
   { template: 'cancel_timing', variables: { requestAnchor: 'trial_end', requestOffsetSec: '-172800', processingSec: null, hypothesis: { field: 'accessEnd', value: 'on_request' } }, evidenceQuotes: [FIT_QUOTES.access, FIT_QUOTES.trial], rationale: 'If access ended on request, two days early would cut access.' },
   { template: 'refund_window', variables: {}, evidenceQuotes: [FIT_QUOTES.trial], rationale: 'x' },
 ] };
+
+/** FAKE C1 reply for the FAQ: verbatim FAQ sentences forced onto subscription keys (off-topic). */
+export const FAKE_C1_FAQ = { clauseFacts: [
+  { key: 'cancellation.processingMaxHours', value: 48, quote: 'Fictional Parcel Co ships most orders within 48 hours of payment.' },
+  { key: 'renewal.automatic', value: true, quote: 'Standard delivery takes 3 to 5 business days.' },
+  { key: 'cancellation.accessEnd', value: 'at_period_end', quote: 'Unused items can be returned within 30 days of delivery.' },
+  { key: 'scope.region', value: 'US', quote: 'Express delivery costs $12.00 per order.' },
+], ambiguities: [] };
+/** FAKE C2 reply: a timing probe citing FAQ sentences that state no cancellation term. */
+export const FAKE_C2_FAQ = { scenarioCandidates: [
+  { template: 'cancel_timing', variables: { requestAnchor: 'purchase', requestOffsetSec: '172800', processingSec: '172800', hypothesis: null }, evidenceQuotes: ['Fictional Parcel Co ships most orders within 48 hours of payment.'], rationale: 'Two days after purchase.' },
+] };

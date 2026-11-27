@@ -20,10 +20,10 @@ import { App, PrivacyLog, type LocalAi, type TabTargetApi } from '../src/panel/A
 import { F10_NOW, f10Intent, f10Offer } from '../../../packages/engine/test/fixtures.js';
 
 const NOW = '2026-11-26T00:00:00Z';
-type S = { id: string; role: 'heading' | 'price' | 'total' | 'terms' | 'notice' | 'control_label'; text: string; controlId?: string };
+type S = { id: string; role: 'heading' | 'price' | 'total' | 'terms' | 'notice' | 'control_label' | 'button_label'; text: string; controlId?: string };
 
 /** Fictional store page: one plan, optional gift-wrap checkbox (its hint carries the checkbox's controlId). */
-function page(o: { checked: boolean; rev: string; at?: Instant; price?: string; renew?: string }): CaptureResult {
+function page(o: { checked: boolean; rev: string; at?: Instant; price?: string; renew?: string; lang?: string; extra?: S[] }): CaptureResult {
   const snips: S[] = [
     { id: 'head', role: 'heading', text: 'Fictional Yoga Club' },
     { id: 'price', role: 'price', text: o.price ?? 'Try 7 days free, then $119.88 per year.' },
@@ -34,11 +34,12 @@ function page(o: { checked: boolean; rev: string; at?: Instant; price?: string; 
     { id: 'access', role: 'terms', text: 'You keep access until the end of your trial or billing period.' },
     { id: 'fees', role: 'notice', text: 'Price includes all taxes and fees.' },
     { id: 'tz', role: 'notice', text: 'All times are UTC.' },
+    ...(o.extra ?? []),
   ];
   const controls: ControlObs[] = [{ controlId: 'ctl_gift', kind: 'checkbox', labelEvidenceId: 'ev_gift', state: o.checked ? 'checked' : 'unchecked', disabled: false, group: null }];
   return CaptureResultSchema.parse({
     type: 'sd.captureResult', requestId: 'req_test0001', sanitizedUrl: 'https://store.example.test/checkout', revision: `sha256:${o.rev.repeat(64)}`,
-    capturedAt: o.at ?? NOW, language: 'en', title: 'Fictional checkout', controls,
+    capturedAt: o.at ?? NOW, language: o.lang ?? 'en', title: 'Fictional checkout', controls,
     snippets: snips.map((s, i) => ({ evidenceId: `ev_${s.id}`, role: s.role, text: s.text, visibility: 'visible', order: i, ...(s.controlId ? { controlId: s.controlId } : {}) })),
     coverage: { crossOriginFrames: 0, truncated: false, excludedSensitiveFields: 0 },
   });
@@ -105,7 +106,7 @@ describe('panel: F29 ScanFindings wiring (real extract + detectors)', () => {
   it('a page first read with the box unticked has nothing to note (honest page)', async () => {
     const { el, controller } = setup(page({ checked: false, rev: '3' }));
     await checkPage(el, controller);
-    expect(scanRegion(el)?.textContent).toMatch(/Nothing to note for these two checks on this page/);
+    expect(scanRegion(el)?.textContent).toMatch(/Nothing to note for these checks on this page/);
   });
 
   it('renewal stated only in the fine print is noted with both quotes', async () => {
@@ -124,6 +125,45 @@ describe('panel: F29 ScanFindings wiring (real extract + detectors)', () => {
     const t = scanRegion(el)?.textContent ?? '';
     expect(t).toMatch(/Can’t tell: The renewal terms for this plan could not be pinned down from the page/);
     expect(t).not.toMatch(/What this may mean/);
+  });
+
+  it('F29 language gate: a non-English page is NOT checked — never "nothing to note", no note even for English-looking text', async () => {
+    for (const lang of ['fr', 'und']) {
+      const renew = 'Your membership renews automatically every year at $119.88 until you cancel. Cancel before your trial ends to avoid being charged.';
+      const { el, controller } = setup(page({ checked: true, rev: lang === 'fr' ? 'a' : 'b', price: 'Try 7 days free, then $119.88', renew, lang }));
+      await checkPage(el, controller);
+      const t = scanRegion(el)?.textContent ?? '';
+      expect(t).toMatch(/These checks read English pages only, so this page was not checked/);
+      expect(t).not.toMatch(/Nothing to note/);
+      expect(t).not.toMatch(/Noted|Renewal stated away from the price|Optional add-on already ticked/);
+      act(() => root?.unmount()); host?.remove(); root = null; host = null;
+    }
+    // control: the same page declared English is checked and noted
+    const { el, controller } = setup(page({ checked: true, rev: 'c', lang: 'en-GB' }));
+    await checkPage(el, controller);
+    expect(scanRegion(el)?.textContent).toMatch(/Optional add-on already ticked/);
+  });
+
+  it('F29 (E) resetting countdown: noted only after a second user-initiated read shows more time left', async () => {
+    const cd = (t: string): S => ({ id: 'timer', role: 'notice', text: `Offer reserved for you — ends in ${t}` });
+    const { el, controller, changePage } = setup(page({ checked: false, rev: 'd', extra: [cd('07:12')] }), { now: '2026-11-26T00:10:00Z' });
+    await checkPage(el, controller);
+    expect(scanRegion(el)?.textContent).toMatch(/Can’t tell: Square Deal has read this countdown only once/);
+    changePage(page({ checked: false, rev: 'e', at: '2026-11-26T00:06:00Z', extra: [cd('09:58')] }));
+    await checkPage(el, controller);
+    const t = scanRegion(el)?.textContent ?? '';
+    expect(t).toMatch(/Countdown showed more time on a later read/);
+    expect(t).toMatch(/When Square Deal first read this page: 07:12 left/);
+    expect(t).toMatch(/When it read the page again: 09:58 left/);
+  });
+
+  it('F29 (E) guilt-worded decline button: exact label quoted with the neutral alternative', async () => {
+    const { el, controller } = setup(page({ checked: false, rev: 'f', extra: [{ id: 'decline', role: 'button_label', text: 'No thanks, I don’t want to save money' }] }));
+    await checkPage(el, controller);
+    const t = scanRegion(el)?.textContent ?? '';
+    expect(t).toMatch(/Guilt-worded way to say no/);
+    expect(t).toMatch(/“No thanks, I don’t want to save money”/);
+    expect(t).toMatch(/A neutral way to offer the same choice: “No thanks”/);
   });
 
   it('no notes section before any page is checked', async () => {

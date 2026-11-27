@@ -5,6 +5,14 @@
 export type FakeLMOptions = {
   availability: 'available' | 'downloadable' | 'downloading' | 'unavailable' | (() => Promise<string>);
   respond?: (input: unknown, promptOptions: unknown) => string | Promise<string>;
+  /**
+   * F27 failed init: LanguageModel.create() rejects with this error after one macrotask (a model
+   * download that starts, then fails). `progress` fractions are reported to the create monitor
+   * first, if one is given. (An instant rejection is lost inside @firebase/ai 3.1.0: download()
+   * clears downloadPromise before initializeDeviceModel awaits it; see guarded-adapter arm().)
+   */
+  createError?: () => Error;
+  progress?: readonly number[];
 };
 export type FakeLMLog = { availabilityCalls: unknown[]; createCalls: unknown[]; promptCalls: { input: unknown; options: unknown }[] };
 
@@ -26,6 +34,13 @@ export function makeFakeLanguageModel(o: FakeLMOptions): { LanguageModel: unknow
     },
     async create(opts: unknown): Promise<FakeSession> {
       log.createCalls.push(opts);
+      const monitor = (opts as { monitor?: unknown } | null)?.monitor;
+      if (o.progress && typeof monitor === 'function') {
+        const target = new EventTarget();
+        monitor(target);
+        for (const loaded of o.progress) target.dispatchEvent(Object.assign(new Event('downloadprogress'), { loaded }));
+      }
+      if (o.createError) { const err = o.createError(); await new Promise((r) => setTimeout(r, 0)); throw err; }
       return new FakeSession();
     },
   });

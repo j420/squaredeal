@@ -5,7 +5,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { checkRef, type CaptureResult, type ControlObs, type Evidence } from '@sd/domain';
-import { compileOffer, rulesExtract, scanPatterns, validateProposal, type PatternFinding } from '../src/index.js';
+import { compileOffer, rulesExtract, validateProposal, type PatternFinding } from '../src/index.js';
+import { scanPatterns } from '../src/patterns/scan.js';
 import { CTX, capture, honestTrial, type S } from './fixtures.js';
 import { storeTrial } from './store-fixtures.js';
 

@@ -12,13 +12,21 @@
 import type { CaptureResult, ControlObs, Offer, OfferAddOn, Snippet } from '@sd/domain';
 import { isOneTimePurchaseQuote, periodsIn, hasUnparsedRecurrence } from '../derive.js';
 import { normalizeText, occurrences } from '../text.js';
-import type { ObservedFact, ObservedQuote, PatternFinding, ScanInput, UnknownReason } from './types.js';
+import type { ObservedFact, ObservedQuote, PatternFinding, ScanInput, ScanResult, UnknownReason } from './types.js';
 
 /** Neutral sentences (evidence-first; no intent is attributed to the merchant). */
 export const SUSPECTED_SENTENCES = {
   preselected_optional_addon: 'Optional add-on that was already ticked when the page was first read — you may not have chosen it.',
   renewal_not_near_price: 'Renews automatically — stated in the fine print, not next to the price.',
+  resetting_countdown: 'A countdown showed more time left on a later read than on the first read — it may restart rather than mark a fixed deadline.',
+  guilt_worded_decline: 'The button for saying no is worded to make declining sound like a bad choice.',
 } as const;
+
+/** The fixed neutral wording offered for a guilt-worded decline (never derived from page text). */
+export const NEUTRAL_DECLINE = 'No thanks';
+
+/** Pages whose declared language is English (BCP 47 primary tag 'en'); anything else, incl. 'und', is not scanned. */
+export const isScannableLanguage = (language: string): boolean => /^en(?:-|$)/i.test(language);
 
 // ── wording tables ───────────────────────────────────────────────────────────────────────────
 /** Wording that states an automatic renewal / recurrence (fine print). */
@@ -203,12 +211,174 @@ function detectRenewalNotNearPrice(input: ScanInput): PatternFinding[] {
   }];
 }
 
+// ── (c) resetting countdown (E) ──────────────────────────────────────────────────────────────
 /**
- * Run the H detectors. Returns [] when the offer was not compiled from this capture (revision
- * mismatch): findings are bound to one page revision. Deterministic order: add-ons in control
- * order, then the selected plan.
+ * CLOSED RULE (lead decision, review round 3). A reading can support an OBSERVED reset only when:
+ *  1. a cue from this finite list sits directly before the time token;
+ *  2. the token is mm:ss, hh:mm:ss or an explicit-unit shape ('N h M min', 'N min N s');
+ *  3. nothing alphabetic or numeric follows the token before the end of its clause (a date or a
+ *     '+1' day offset after the time points to a clock time);
+ *  4. 'reserved for' / 'held for' never qualify: they introduce booking times and service durations
+ *     ('Table reserved for 19:45', 'Parking reserved for 1 h 0 min') as often as cart timers, so a
+ *     time after them is at most 'ambiguous' (integrator decision after review round 3).
+ * Any other time next to a countdown-like cue (a 'left'/'remaining' after it, a label in front, a
+ * word after it, a booking-like time) is at most 'unknown' (countdown_or_clock_time_ambiguous),
+ * never observed. This deliberately drops real timers worded otherwise ('Flash sale 07:12 left'):
+ * recall is traded for no false 'observed' (recorded in STATUS F29).
+ */
+const PRE_CUE_RE = /(?:^|[^a-z])(?:offer ends in|sale ends in|deal ends in|ends in|expires in|time left:|reserved for|held for)\s*$/;
+const BOOKING_CUE_RE = /(?:^|[^a-z])(?:reserved for|held for)\s*$/;
+/** Countdown-LIKE wording that never qualifies on its own: a time with 'left'/'remaining' right after it. */
+const POST_CUE_RE = /^\s*(?:left|remaining)\b/;
+/** Rule 3: no letter or digit after the token before the clause ends. */
+const CLEAN_SUFFIX_RE = /^[^\p{L}\p{N}.!?;|]*(?:[.!?;|]|$)/u;
+/** One time token: mm:ss / hh:mm(:ss) (same shape required across reads), or "N h M min" / "N min M sec" words. */
+const TIME_TOKEN_RE = /(?<![\d:])(\d{1,2}):([0-5]\d)(?::([0-5]\d))?(?![\d:])|(?<!\d)(\d{1,3}) ?(?:h|hrs?|hours?) ?(\d{1,2}) ?(?:m|mins?|minutes?)\b|(?<!\d)(\d{1,3}) ?(?:m|mins?|minutes?) ?(\d{1,2}) ?(?:s|secs?|seconds?)\b/g;
+const CLOCK_SUFFIX_RE = /^\s*(?:a\.?m\.?|p\.?m\.?|utc|gmt)(?![a-z])/i;
+
+/**
+ * kind 'countdown': meets the closed rule. kind 'ambiguous': countdown-like but may be a clock time.
+ * value: remaining seconds as shown; minValue: the least it can mean (minute-only shapes round).
+ */
+type CountdownReading = { kind: 'countdown' | 'ambiguous'; snippet: Snippet; norm: string; token: string; shape: string; value: number; minValue: number; label: string };
+
+/** The snippet's single countdown-like reading, or null (no adjacent cue, none or several time tokens, an am/pm clock time). */
+function countdownIn(s: Snippet): CountdownReading | null {
+  if (s.visibility !== 'visible' || s.role === 'control_label' || s.role === 'policy_link') return null;
+  const norm = normalizeText(s.text);
+  const low = norm.toLowerCase();
+  const hits = [...norm.matchAll(TIME_TOKEN_RE)];
+  if (hits.length !== 1) return null;
+  const m = hits[0];
+  if (!m) return null;
+  const idx = m.index;
+  const before = low.slice(0, idx);
+  const after = low.slice(idx + m[0].length);
+  if (CLOCK_SUFFIX_RE.test(after)) return null; // "ends at 10:30 pm" is a clock time
+  const pre = PRE_CUE_RE.test(before);
+  if (!pre && !POST_CUE_RE.test(after)) return null; // no countdown-like wording next to the time
+  const n = (x: string | undefined): number => (x === undefined ? 0 : Number(x));
+  let shape: string; let value: number;
+  // value: remaining SECONDS. A two-part "09:58" is read as minutes:seconds, the smaller reading, so
+  // the elapsed-time guard below errs towards 'unknown' (fail closed), never towards a finding.
+  if (m[1] !== undefined) { shape = m[3] !== undefined ? 'c3' : 'c2'; value = m[3] !== undefined ? (n(m[1]) * 60 + n(m[2])) * 60 + n(m[3]) : n(m[1]) * 60 + n(m[2]); }
+  else if (m[4] !== undefined) { shape = 'hm'; value = (n(m[4]) * 60 + n(m[5])) * 60; }
+  else { shape = 'ms'; value = n(m[6]) * 60 + n(m[7]); }
+  // Rule 4: a time after 'reserved/held for' may be a booking time or a booked duration: never a countdown.
+  const booking = BOOKING_CUE_RE.test(before);
+  const kind = pre && !booking && CLEAN_SUFFIX_RE.test(after) ? 'countdown' : 'ambiguous';
+  // The wording around the time identifies the countdown across reads (time removed, lower-cased).
+  const label = `${before}#${after}`.trim();
+  // 'N h M min' shows whole minutes: the real remaining time can be up to 59 s less.
+  const minValue = shape === 'hm' ? Math.max(0, value - 59) : value;
+  return { kind, snippet: s, norm, token: m[0], shape, value, minValue, label };
+}
+
+const countdownsIn = (c: CaptureResult): CountdownReading[] => c.snippets.map(countdownIn).filter((x): x is CountdownReading => x !== null);
+
+/**
+ * Only an OBSERVED reset: the same countdown (same wording around the time, shown exactly once) read
+ * on two user-initiated reads of the same page, with MORE time left on the later read. The clock
+ * never CREATES a finding: elapsed time is used only to refuse one — if as much time passed between
+ * the reads as the first countdown had left (its smallest reading), it may simply have ended and a
+ * new one started, so the result is 'unknown' (countdown_may_have_elapsed). One read or a missing
+ * first reading → 'unknown'; a countdown that went down → nothing to note.
+ */
+function detectResettingCountdown(input: ScanInput): PatternFinding[] {
+  const { capture, firstCapture } = input;
+  const current = countdownsIn(capture);
+  if (current.length === 0) return [];
+  const first = firstCapture && firstCapture.sanitizedUrl === capture.sanitizedUrl && firstCapture.revision !== capture.revision
+    && firstCapture.capturedAt < capture.capturedAt ? firstCapture : null;
+  const firstReadings = first ? countdownsIn(first) : [];
+  const out: PatternFinding[] = [];
+  for (const r of current) {
+    if (current.filter((x) => x.label === r.label).length !== 1) continue; // two identical countdowns: can't pair them
+    const subject = { kind: 'page_text' as const, id: r.snippet.evidenceId, label: r.norm.slice(0, 80) };
+    const q = quoteOf(r.snippet, r.norm, 'countdown');
+    const facts: ObservedFact[] = q ? [q] : [];
+    // Outside the closed rule: at most 'unknown', never paired, never observed.
+    if (r.kind === 'ambiguous') { out.push(unknown('resetting_countdown', subject, 'countdown_or_clock_time_ambiguous', facts)); continue; }
+    if (!first) { out.push(unknown('resetting_countdown', subject, 'countdown_single_read', facts)); continue; }
+    const before = firstReadings.filter((x) => x.kind === 'countdown' && x.label === r.label && x.shape === r.shape);
+    const b = before.length === 1 ? before[0] : undefined;
+    if (!b) { out.push(unknown('resetting_countdown', subject, 'countdown_not_in_first_read', facts)); continue; }
+    if (r.value <= b.value || !q) continue; // went down (or stayed): what a real countdown does
+    // A higher reading is a reset only if the first countdown cannot have run out between the two
+    // reads (it may legitimately have ended and a new one started). Never a finding otherwise.
+    const elapsedS = (Date.parse(capture.capturedAt) - Date.parse(first.capturedAt)) / 1000;
+    if (!Number.isFinite(elapsedS) || elapsedS >= b.minValue) { out.push(unknown('resetting_countdown', subject, 'countdown_may_have_elapsed', facts)); continue; }
+    out.push({
+      category: 'resetting_countdown', status: 'observed', subject,
+      observedFacts: [q, { kind: 'countdown_reading', firstTime: b.token, firstObservedAt: first.capturedAt, currentTime: r.token, currentObservedAt: capture.capturedAt }],
+      suspectedPattern: SUSPECTED_SENTENCES.resetting_countdown, unknownBecause: null, confidence: 'none',
+    });
+  }
+  return out;
+}
+
+// ── (d) guilt-worded decline (E) ─────────────────────────────────────────────────────────────
+/**
+ * A bounded list of guilt-worded ways to decline (the whole label, English). Each starts with a
+ * decline and then casts declining as a bad choice. "No thanks" alone, "Skip" or "Not now" never match.
+ */
+const DECLINE_LEAD = String.raw`(?:(?:no,? thanks?|no thank you|no|nope|skip)[\s,.!—–-]+)?`;
+const GUILT_PHRASES: readonly RegExp[] = [
+  new RegExp(String.raw`^${DECLINE_LEAD}i (?:don't|dont|do not) (?:want|like|need) (?:to save money|to save|saving money|saving|savings|discounts?|deals?|free shipping|a discount|the discount)[\s.!?…→»>)(:\p{Extended_Pictographic}\uFE0F]*$`, 'u'),
+  new RegExp(String.raw`^${DECLINE_LEAD}i(?:'d| would) rather (?:pay|keep paying) (?:full|more|the full)(?: price)?[\s.!?…→»>)(:\p{Extended_Pictographic}\uFE0F]*$`, 'u'),
+  new RegExp(String.raw`^${DECLINE_LEAD}i (?:prefer|like) (?:paying|to pay) (?:full|more|the full)(?: price)?[\s.!?…→»>)(:\p{Extended_Pictographic}\uFE0F]*$`, 'u'),
+  new RegExp(String.raw`^${DECLINE_LEAD}i(?:'m| am) (?:fine|happy|ok|okay) (?:paying|to pay|with paying) (?:full|more|the full)(?: price)?[\s.!?…→»>)(:\p{Extended_Pictographic}\uFE0F]*$`, 'u'),
+  new RegExp(String.raw`^${DECLINE_LEAD}i (?:don't|dont|do not) care about (?:my health|my security|my safety|saving|savings|money)[\s.!?…→»>)(:\p{Extended_Pictographic}\uFE0F]*$`, 'u'),
+  new RegExp(String.raw`^${DECLINE_LEAD}i(?:'ll| will) (?:risk it|take my chances|miss out)[\s.!?…→»>)(:\p{Extended_Pictographic}\uFE0F]*$`, 'u'),
+];
+const guiltWorded = (norm: string): boolean => {
+  const t = norm.toLowerCase().replace(/[’‘]/g, "'");
+  return GUILT_PHRASES.some((re) => re.test(t));
+};
+
+/**
+ * A button whose own visible label is a guilt-worded decline (exact quote) → observed, with the fixed
+ * neutral alternative. The same wording on text that is not a button label, or possibly hidden → unknown.
+ */
+function detectGuiltWordedDecline(input: ScanInput): PatternFinding[] {
+  const out: PatternFinding[] = [];
+  const seen = new Set<string>();
+  for (const s of input.capture.snippets) {
+    const norm = normalizeText(s.text);
+    if (norm.length > 160 || !guiltWorded(norm)) continue;
+    const key = `${s.role === 'button_label' ? 'b' : 't'}|${s.visibility}|${norm.toLowerCase()}`;
+    if (seen.has(key)) continue; // one note per distinct wording
+    seen.add(key);
+    const subject = { kind: 'page_text' as const, id: s.evidenceId, label: norm.slice(0, 80) };
+    if (s.visibility !== 'visible') { out.push(unknown('guilt_worded_decline', subject, 'decline_text_hidden', [])); continue; }
+    const q = quoteOf(s, norm, 'decline_text');
+    if (!q) continue;
+    if (s.role !== 'button_label') { out.push(unknown('guilt_worded_decline', subject, 'decline_control_not_identified', [q])); continue; }
+    out.push({
+      category: 'guilt_worded_decline', status: 'observed', subject, observedFacts: [q],
+      suspectedPattern: SUSPECTED_SENTENCES.guilt_worded_decline, unknownBecause: null, confidence: 'none', neutralAlternative: NEUTRAL_DECLINE,
+    });
+  }
+  return out;
+}
+
+/**
+ * The typed scan: 'not_checked' (never an empty "nothing to note") when the page's declared language
+ * is not English — the wording tables are English-only — or when the offer was not compiled from this
+ * capture (findings are bound to one page revision). Deterministic order: add-ons in control order,
+ * the selected plan, countdowns, then decline buttons (document order).
+ */
+export function scanPage(input: ScanInput): ScanResult {
+  if (input.offer.revision !== input.capture.revision) return { status: 'not_checked', reason: 'revision_mismatch', findings: [] };
+  if (!isScannableLanguage(input.capture.language)) return { status: 'not_checked', reason: 'language_not_supported', findings: [] };
+  return { status: 'checked', findings: [...detectPreselected(input), ...detectRenewalNotNearPrice(input), ...detectResettingCountdown(input), ...detectGuiltWordedDecline(input)] };
+}
+
+/**
+ * The findings only ([] when not checked). TEST-INTERNAL: deliberately not exported from
+ * @sd/extract — a UI must use scanPage, so that a page that was not checked is never shown as
+ * "nothing to note" (ScanFindings accepts only the typed ScanResult).
  */
 export function scanPatterns(input: ScanInput): PatternFinding[] {
-  if (input.offer.revision !== input.capture.revision) return [];
-  return [...detectPreselected(input), ...detectRenewalNotNearPrice(input)];
+  return scanPage(input).findings;
 }

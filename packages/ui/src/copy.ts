@@ -137,16 +137,22 @@ export const DISCLAIMER = 'Modeled from the page text we captured. Not a promise
 
 // ── F29 Scan (H: two categories). Category ids are internal; every on-screen word is neutral and
 // evidence-first: what the page shows, then what it may mean, never a claim about intent. ──────────
-export type ScanCategoryId = 'preselected_optional_addon' | 'renewal_not_near_price';
+export type ScanCategoryId = 'preselected_optional_addon' | 'renewal_not_near_price' | 'resetting_countdown' | 'guilt_worded_decline';
 export type ScanUnknownId =
   | 'initial_state_not_observed' | 'control_not_in_first_read' | 'optional_wording_unclear' | 'selected_plan_not_observed'
-  | 'price_not_found' | 'capture_incomplete' | 'renewal_not_determined' | 'price_wording_conflicts' | 'hidden_text_near_price';
-export type ScanQuoteAbout = 'add_on_label' | 'optional_wording' | 'renewal_terms' | 'price_near';
+  | 'price_not_found' | 'capture_incomplete' | 'renewal_not_determined' | 'price_wording_conflicts' | 'hidden_text_near_price'
+  | 'countdown_single_read' | 'countdown_not_in_first_read' | 'countdown_may_have_elapsed' | 'countdown_or_clock_time_ambiguous' | 'decline_text_hidden' | 'decline_control_not_identified';
+export type ScanQuoteAbout = 'add_on_label' | 'optional_wording' | 'renewal_terms' | 'price_near' | 'countdown' | 'decline_text';
+export type ScanNotCheckedId = 'language_not_supported' | 'revision_mismatch';
 
 export const SCAN_COPY = {
   title: 'How this page presents its terms',
-  intro: 'Square Deal looks for two things: an optional add-on that was already ticked, and a renewal that is stated in the fine print but not next to the price.',
-  none: 'Nothing to note for these two checks on this page.',
+  intro: 'Square Deal looks for four things: an optional add-on that was already ticked, a renewal stated in the fine print but not next to the price, a countdown that showed more time left when you checked again, and a button for saying no that is worded to make declining sound bad.',
+  none: 'Nothing to note for these checks on this page.',
+  notChecked: {
+    language_not_supported: 'These checks read English pages only, so this page was not checked. That does not mean there is nothing to note.',
+    revision_mismatch: 'These notes could not be matched to the page as it was read, so this page was not checked.',
+  } satisfies Record<ScanNotCheckedId, string>,
   stale: 'The page changed since it was read. Check it again to refresh these notes.',
   observedWord: 'Noted',
   unknownWord: 'Can’t tell',
@@ -165,6 +171,16 @@ export const SCAN_COPY = {
       unknownTitle: 'Renewal wording in the fine print',
       why: 'The fine print says the plan renews, but the price and total lines for the plan shown as selected do not mention renewal or how often you are charged. Both quotes are shown so you can compare them yourself.',
     },
+    resetting_countdown: {
+      title: 'Countdown showed more time on a later read',
+      unknownTitle: 'Countdown on this page',
+      why: 'The same countdown was read when you first checked this page and again when you checked it later, and it showed more time left the second time. Square Deal only compares what it read; it never guesses from the clock what the countdown should show.',
+    },
+    guilt_worded_decline: {
+      title: 'Guilt-worded way to say no',
+      unknownTitle: 'Guilt-worded text',
+      why: 'The label of the button for declining is worded to make saying no sound like a bad choice. The exact label is quoted so you can judge it yourself.',
+    },
   } satisfies Record<ScanCategoryId, { title: string; unknownTitle: string; why: string }>,
   unknown: {
     initial_state_not_observed: 'Square Deal did not see this page before the box was ticked, so it can’t tell whether it was preselected.',
@@ -176,13 +192,27 @@ export const SCAN_COPY = {
     renewal_not_determined: 'The renewal terms for this plan could not be pinned down from the page.',
     price_wording_conflicts: 'A price line says something different from the renewal wording in the fine print.',
     hidden_text_near_price: 'Text near the price that may be hidden on the page mentions renewal. Possibly hidden text is never relied on.',
+    countdown_single_read: 'Square Deal has read this countdown only once. Check the page again later to compare; nothing is guessed from the clock.',
+    countdown_not_in_first_read: 'The first read of this page did not show this countdown in the same way, so the two reads can’t be compared.',
+    countdown_or_clock_time_ambiguous: 'This time could be a countdown or a clock or booking time, so Square Deal doesn’t compare it between reads.',
+    countdown_may_have_elapsed: 'The countdown shows more time now, but enough time passed between the two reads for the first one to have ended, so this may be a new countdown.',
+    decline_text_hidden: 'Guilt-worded text that may be hidden on the page was found. Possibly hidden text is never relied on.',
+    decline_control_not_identified: 'This text is not the label of a button, so it isn’t clear that it is a way to say no.',
   } satisfies Record<ScanUnknownId, string>,
   about: {
     add_on_label: 'the add-on',
     optional_wording: 'whether the add-on is optional',
     renewal_terms: 'renewal, in the terms',
     price_near: 'the price shown for this plan',
+    countdown: 'the countdown, as read now',
+    decline_text: 'the button for saying no',
   } satisfies Record<ScanQuoteAbout, string>,
+  countdownFirst: 'When Square Deal first read this page: ',
+  countdownNow: 'When it read the page again: ',
+  countdownLeft: ' left',
+  neutralAlternative: 'A neutral way to offer the same choice: ',
+  modelExplanation: 'On-device AI explanation (the rules did not write this): ',
+  modelSuspected: 'On-device AI suggestion only — the rules could not tell: ',
   ticked: 'ticked',
   unticked: 'unticked',
   firstRead: 'When Square Deal first read this page: ',

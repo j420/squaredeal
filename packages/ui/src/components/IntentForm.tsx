@@ -16,6 +16,8 @@ export type IntentDraft = {
   recurrencePolicy: RecurrencePolicy;
   quantityOp: QuantityOp;
   quantityN: string;
+  /** F21: '' = not stated; otherwise one of INTENT_REGIONS (chosen by the user, never inferred). */
+  region: string;
 };
 
 export type IntentFormProps = {
@@ -30,6 +32,14 @@ export type IntentFormProps = {
 
 const POLICIES: RecurrencePolicy[] = ['no_renewal_charge', 'no_auto_enrolment', 'recurring_ok'];
 
+/**
+ * F21: regions a public policy pack can be scoped to (the same table the pack validator accepts).
+ * The user picks one or none; Square Deal never guesses it from the network, the browser or the page.
+ */
+export const INTENT_REGIONS: Readonly<Record<string, string>> = {
+  US: 'United States', GB: 'United Kingdom', CA: 'Canada', IN: 'India', AU: 'Australia', IE: 'Ireland',
+};
+
 /** datetime-local "YYYY-MM-DDTHH:mm[:ss]" read explicitly as UTC. */
 export function utcFromLocalInput(v: string): Instant | null {
   const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(:\d{2})?$/.exec(v.trim());
@@ -43,6 +53,7 @@ export function intentSummary(i: Intent): string[] {
   out.push(i.maxTotal ? `Pay at most ${fmtMoney(i.maxTotal)} in total.` : 'No overall budget limit.');
   out.push(`${RECURRENCE_POLICY_COPY[i.recurrencePolicy].title}: ${RECURRENCE_POLICY_COPY[i.recurrencePolicy].explain}`);
   if (i.accessUntil) out.push(`Keep access until at least ${fmtInstantUTC(i.accessUntil)}.`);
+  if (i.region) out.push(`Your region: ${INTENT_REGIONS[i.region] ?? i.region}. Used only on this device, to decide whether a public policy pack applies.`);
   if (i.quantity) out.push(`Quantity: ${i.quantity.op === 'eq' ? 'exactly' : i.quantity.op === 'le' ? 'at most' : 'at least'} ${i.quantity.n}.`);
   out.push(`Check charges up to ${fmtInstantUTC(i.horizonEnd)}, in ${i.currency}.`);
   return out;
@@ -73,12 +84,17 @@ function build(d: IntentDraft, id: string, now: Instant): Built {
     if (/^\d{1,5}$/.test(d.quantityN.trim()) && n <= 10000) quantity = { op: d.quantityOp, n };
     else errors.quantityN = 'Enter a whole number from 0 to 10000.';
   }
+  let region: string | undefined;
+  if (d.region !== '') {
+    if (Object.hasOwn(INTENT_REGIONS, d.region)) region = d.region;
+    else errors.region = 'Choose a region from the list, or "Not stated".';
+  }
   if (Object.keys(errors).length > 0 || !horizonEnd) return { ok: false, errors };
   return {
     ok: true,
     intent: {
       id, currency: 'USD', horizonEnd, recurrencePolicy: d.recurrencePolicy, explicitlyConfirmed: true,
-      ...(maxTotal ? { maxTotal } : {}), ...(accessUntil ? { accessUntil } : {}), ...(quantity ? { quantity } : {}),
+      ...(maxTotal ? { maxTotal } : {}), ...(accessUntil ? { accessUntil } : {}), ...(quantity ? { quantity } : {}), ...(region ? { region } : {}),
     },
   };
 }
@@ -86,7 +102,7 @@ function build(d: IntentDraft, id: string, now: Instant): Built {
 export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initial, focusOnMount }: IntentFormProps): ReactNode {
   const id = useId();
   const [d, setD] = useState<IntentDraft>({
-    budget: '', horizonEnd: '', accessUntil: '', recurrencePolicy: 'no_renewal_charge', quantityOp: 'none', quantityN: '1', ...initial,
+    budget: '', horizonEnd: '', accessUntil: '', recurrencePolicy: 'no_renewal_charge', quantityOp: 'none', quantityN: '1', region: '', ...initial,
   });
   const [stage, setStage] = useState<'edit' | 'review' | 'confirmed'>('edit');
   const [errors, setErrors] = useState<Partial<Record<keyof IntentDraft, string>>>({});
@@ -170,6 +186,16 @@ export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initi
           </div>
         ))}
       </fieldset>
+      <div className="sd-field">
+        <label htmlFor={`${id}-region`}>Your region (optional)</label>
+        <select id={`${id}-region`} value={d.region} aria-invalid={errors.region !== undefined} aria-describedby={describedBy('region', `${id}-region-x`)}
+          onChange={(e) => set('region', e.currentTarget.value)}>
+          <option value="">Not stated</option>
+          {Object.entries(INTENT_REGIONS).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+        </select>
+        <p className="sd-muted sd-field__hint" id={`${id}-region-x`}>Only used on this device, to decide whether a public policy pack&rsquo;s region applies. Not stated: a pack limited to one region is not applied.</p>
+        {err('region')}
+      </div>
       <fieldset className="sd-fieldset">
         <legend>Quantity (optional)</legend>
         <div className="sd-row">

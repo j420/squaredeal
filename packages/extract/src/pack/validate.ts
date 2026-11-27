@@ -295,3 +295,27 @@ export function validateScenarioCandidates(output: unknown, doc: PublicDocInput,
 
 
 
+
+/**
+ * F21 relevance-only lexicon (KEYWORD HEURISTIC, review round 3): word stems that mark subscription
+ * terms. Kept separate from the validator TOPIC table, whose broad scope.region words ('only',
+ * 'available', 'customers') appear in almost any document. Each stem must start a word; 'plan' must be a whole word.
+ */
+export const RELEVANCE_STEMS: readonly string[] = ['subscri', 'membership', 'plan', 'recurring', 'billed', 'billing', 'renew', 'auto-renew', 'cancel', 'unsubscrib', 'terminat', 'trial'];
+/** 'plan' only as a whole word (plan / plans), so 'planet' or 'planned' do not count. */
+const WHOLE_WORD_STEMS = new Set(['plan']);
+const RELEVANCE_RE = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${RELEVANCE_STEMS.map((x) => (WHOLE_WORD_STEMS.has(x) ? String.raw`${x}s?(?!\p{L})` : x)).join('|')})`, 'iu');
+
+/**
+ * F21: deterministic, model-free relevance of a public document — true when any word of the
+ * allowlisted text starts with a RELEVANCE_STEMS stem ('subscri'/'renew' also inside a word, e.g.
+ * 'resubscribe', 'nonrenewal'). A keyword heuristic, not understanding:
+ * model output never enters it, so an empty or mis-keyed model answer can never make a relevant
+ * document look irrelevant; a document using none of these words is called not relevant.
+ */
+export function documentHasPolicyTerms(text: string): boolean {
+  // Compatibility forms (fullwidth letters) fold to plain ones; soft hyphens and zero-width characters
+  // are removed so they cannot hide a stem. Fails closed: more text can only look relevant, never less.
+  const folded = text.normalize('NFKC').replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, '');
+  return RELEVANCE_RE.test(folded) || /(?:subscri|renew)/i.test(folded);
+}

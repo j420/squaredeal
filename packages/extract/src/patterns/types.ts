@@ -6,8 +6,11 @@
  */
 import type { CaptureResult, Instant, Offer } from '@sd/domain';
 
-/** H categories (2 of the 6 F29 categories; the other four are E scope and not detected here). */
-export const PATTERN_CATEGORIES = ['preselected_optional_addon', 'renewal_not_near_price'] as const;
+/**
+ * Detected categories: the two H categories plus two E categories (resetting countdown, guilt-worded
+ * decline). Late mandatory fee and forced account are not detected here (see STATUS F29).
+ */
+export const PATTERN_CATEGORIES = ['preselected_optional_addon', 'renewal_not_near_price', 'resetting_countdown', 'guilt_worded_decline'] as const;
 export type PatternCategory = (typeof PATTERN_CATEGORIES)[number];
 
 /** Exact quote from one captured, visible snippet (normalized text; offsets into it). */
@@ -18,7 +21,7 @@ export type ObservedQuote = {
   start: number;
   end: number;
   /** What the quote is cited for (UI maps this to plain words). */
-  about: 'optional_wording' | 'renewal_terms' | 'price_near' | 'add_on_label';
+  about: 'optional_wording' | 'renewal_terms' | 'price_near' | 'add_on_label' | 'countdown' | 'decline_text';
 };
 
 /** A checkbox state the panel observed (a DOM observation, not page text). */
@@ -32,7 +35,19 @@ export type ObservedControl = {
   currentObservedAt: Instant;
 };
 
-export type ObservedFact = ObservedQuote | ObservedControl;
+/**
+ * Two readings of the same countdown (same wording around the time), one per user-initiated read.
+ * Only the time token itself is kept (e.g. "04:12"), never a guess from the clock.
+ */
+export type ObservedCountdown = {
+  kind: 'countdown_reading';
+  firstTime: string;
+  firstObservedAt: Instant;
+  currentTime: string;
+  currentObservedAt: Instant;
+};
+
+export type ObservedFact = ObservedQuote | ObservedControl | ObservedCountdown;
 
 export const UNKNOWN_REASONS = [
   /** The panel has no earlier read of this page, so it cannot tell whether the box was ticked by the page. */
@@ -53,10 +68,23 @@ export const UNKNOWN_REASONS = [
   'price_wording_conflicts',
   /** Text that may be hidden on the page mentions renewal next to the price; it is never relied on. */
   'hidden_text_near_price',
+  /** A countdown was read only once: a reset can only be OBSERVED across two reads. */
+  'countdown_single_read',
+  /** The first read of this page did not show the same countdown (same wording) exactly once. */
+  'countdown_not_in_first_read',
+  /** The later reading is higher, but the first countdown could have run out between the two reads (a new one may have started). */
+  'countdown_may_have_elapsed',
+  /** Time wording that looks like a countdown but is outside the closed rule, so it may be a clock or booking time. */
+  'countdown_or_clock_time_ambiguous',
+  /** Guilt-worded decline text that may be hidden on the page; possibly hidden text is never relied on. */
+  'decline_text_hidden',
+  /** Guilt-worded decline text that is not the label of a button, so it is not known to be a way to decline. */
+  'decline_control_not_identified',
 ] as const;
 export type UnknownReason = (typeof UNKNOWN_REASONS)[number];
 
-export type PatternSubject = { kind: 'add_on' | 'option'; id: string; label: string };
+/** 'page_text': a countdown or a decline button, identified by the snippet's evidence id. */
+export type PatternSubject = { kind: 'add_on' | 'option' | 'page_text'; id: string; label: string };
 
 export type PatternFinding = {
   category: PatternCategory;
@@ -70,7 +98,25 @@ export type PatternFinding = {
   unknownBecause: UnknownReason | null;
   /** No numeric score is ever assigned (contract). */
   confidence: 'none';
+  /** guilt_worded_decline only: a fixed neutral wording for the same choice (never page text). */
+  neutralAlternative?: string;
+  /**
+   * N2 (on-device model, optional): text the local model proposed for THIS rules finding, after
+   * deterministic validation. 'explanation' adds words to an observed finding; 'suspected_model'
+   * marks an unknown finding as suspected by the model only (status stays 'unknown'). Never creates
+   * a finding and never changes status, facts or the rules sentence.
+   */
+  modelNote?: { kind: 'explanation' | 'suspected_model'; text: string; source: 'on_device'; promptVersion: string };
 };
+
+/** Why a page was not scanned at all (never shown as "nothing to note"). */
+export const NOT_CHECKED_REASONS = ['language_not_supported', 'revision_mismatch'] as const;
+export type NotCheckedReason = (typeof NOT_CHECKED_REASONS)[number];
+
+/** The typed scan result: the detectors ran (findings may be empty), or the page was not checked. */
+export type ScanResult =
+  | { status: 'checked'; findings: PatternFinding[] }
+  | { status: 'not_checked'; reason: NotCheckedReason; findings: [] };
 
 export type ScanInput = {
   /** The capture the offer was compiled from. */

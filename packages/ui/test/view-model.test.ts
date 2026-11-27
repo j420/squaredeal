@@ -342,7 +342,7 @@ describe('provenance lanes (F40/F23) and privacy meter (F39)', () => {
     ]);
     expect([v.onDeviceRuns, v.guardRefusals, v.blockedNetwork, v.discardedNonLocal]).toEqual([1, 1, 1, 1]);
     // Kinds are never merged (F39 review): blocked network attempts and discarded non-local results are separate lines.
-    expect(v.lines).toEqual(['1 AI check ran on this device', '1 check stopped before any AI ran', '1 blocked network attempt', '1 answer thrown away because it didn’t come from this device']);
+    expect(v.lines).toEqual(['1 AI check ran on this device', '1 check stopped before any AI ran', '1 blocked network attempt', '1 answer thrown away because it didn’t come from this device', '0 AI checks stopped with no answer (too slow or an error)']);
     expect(JSON.stringify(v)).not.toMatch(/0 bytes|zero bytes/i);
   });
 });

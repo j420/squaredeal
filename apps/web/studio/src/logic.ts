@@ -7,7 +7,7 @@ import { evaluate, planExits } from '@sd/engine';
 import type { PublicDoc } from '@sd/ai-cloud';
 import {
   BUNDLED_PACK_MANIFEST, C1_INTERPRET_POLICY, C2_GENERATE_TESTS, buildPack, c2Extra, importPack, packToEngineHints,
-  validateCloudClauseFacts, validateScenarioCandidates,
+  documentHasPolicyTerms, validateCloudClauseFacts, validateScenarioCandidates,
   type C1Envelope, type C2Envelope, type ClauseFactValidation, type EngineHints, type ScenarioValidation,
 } from './deps.js';
 import { DEMO_CASES, scopeFor } from './demo.js';
@@ -52,6 +52,16 @@ export type PackBuild = { ok: true; pack: PolicyPack; json: string; trust: PackT
 export async function assemblePack(doc: PublicDoc, c1: CloudRun<ClauseFactValidation>, c2: CloudRun<ScenarioValidation> | null, now: Instant): Promise<PackBuild> {
   if (c1.docId !== doc.id || (c2 !== null && c2.docId !== doc.id)) return { ok: false, issues: ['run_document_mismatch'] };
   if (!c1.validation) return { ok: false, issues: ['no_valid_c1_output'] };
+  // Nothing validated → no pack, nothing to export or apply. Two distinct reasons (review):
+  //  - 'no_relevant_terms' (F21: an irrelevant document such as a shipping FAQ) ONLY when C2 has
+  //    also run AND the DOCUMENT itself has no sentence matching any validator TOPIC pattern —
+  //    decided deterministically from the allowlisted text, never from model output;
+  //  - 'no_validated_terms' in every other case (empty or mis-keyed C1 output, made-up quotes,
+  //    C2 not run yet): the proposals failed, which says nothing about the document's relevance.
+  if (c1.validation.accepted.length === 0 && (c2?.validation?.accepted.length ?? 0) === 0) {
+    const c2Ran = c2 !== null && c2.validation !== null;
+    return { ok: false, issues: [c2Ran && !documentHasPolicyTerms(doc.text) ? 'no_relevant_terms' : 'no_validated_terms'] };
+  }
   const region = c1.validation.accepted.find((f) => f.key === 'scope.region')?.value;
   const scope = scopeFor(doc.id, now, typeof region === 'string' ? region : undefined);
   if (!scope) return { ok: false, issues: ['no_scope_for_document'] };

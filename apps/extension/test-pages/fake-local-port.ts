@@ -8,7 +8,11 @@
  *   in_cloud   SDK inferenceSource 'in_cloud' → { ok:false, reason:'source_mismatch', source:'in_cloud' }
  *   undefined  SDK inferenceSource undefined  → { ok:false, reason:'source_mismatch', source:'unknown' }
  *   bypass_in_cloud  a non-local ok:true as if the guard were bypassed (defence-in-depth check of the panel)
- * plus the same content-free 'run' event the guard emits. `sdFakeDelayMs` holds the call (F19: a
+ *   timeout    the SDK call outlasted the prompt's timeout → { ok:false, reason:'timeout', source:'unknown' }
+ *   sdk_error  the on-device prompt threw → { ok:false, reason:'sdk_error', source:'unknown' }
+ *              (both verified for the guard in packages/ai-local/test/*.browser-sdk.test.ts; the
+ *              guard emits NO 'run' event for these two, and neither does this fake)
+ * plus, for the source modes, the same content-free 'run' event the guard emits. `sdFakeDelayMs` holds the call (F19: a
  * late result must be rejected after the page changed).
  *
  * Loaded by a dynamic import that build.mjs compiles in only for the TEST variant
@@ -17,8 +21,8 @@
 import type { InferenceOutcome } from '@sd/domain';
 import type { LocalModelPort } from '../src/panel/controller.js';
 
-export type FakeLocalMode = 'in_cloud' | 'undefined' | 'bypass_in_cloud';
-export const FAKE_LOCAL_MODES: readonly FakeLocalMode[] = ['in_cloud', 'undefined', 'bypass_in_cloud'];
+export type FakeLocalMode = 'in_cloud' | 'undefined' | 'bypass_in_cloud' | 'timeout' | 'sdk_error';
+export const FAKE_LOCAL_MODES: readonly FakeLocalMode[] = ['in_cloud', 'undefined', 'bypass_in_cloud', 'timeout', 'sdk_error'];
 export const FAKE_LOCAL_BANNER = 'TEST BUILD — fake local adapter, not real inference';
 type RunEvent = { type: 'run'; promptId: string; source: string; ok: boolean; durationMs: number; inputChars: number; at: number };
 
@@ -37,6 +41,8 @@ export function makeFakeSdkResultPort(mode: FakeLocalMode, delayMs: number, onEv
       if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
       const inputChars = JSON.stringify({ untrusted_records: payload }).length;
       const durationMs = Math.round(clock() - t0);
+      if (mode === 'timeout') return { ok: false, reason: 'timeout', source: 'unknown', detail: 'Error' };
+      if (mode === 'sdk_error') return { ok: false, reason: 'sdk_error', source: 'unknown', detail: 'AIError' };
       const source = mode === 'undefined' ? 'undefined' : 'in_cloud';
       onEvent({ type: 'run', promptId: 'N1_extractOffer', source, ok: false, durationMs, inputChars, at: clock() });
       if (mode === 'bypass_in_cloud') return { ok: true, value: null, source: 'in_cloud', durationMs, promptId: 'N1_extractOffer', promptVersion: 'fake' };

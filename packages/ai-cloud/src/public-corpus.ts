@@ -29,6 +29,19 @@ export const PUBLIC_CORPUS: readonly PublicDoc[] = [
       'A one-time box without subscription is available for $26.99.',
     ].join(' '),
   },
+  {
+    // F21 negative case: a public FAQ with NO subscription, renewal, cancellation or region terms.
+    // A pack must never be built from it (studio logic: 'no_relevant_terms').
+    id: 'fictional-parcel-shipping-faq-v1',
+    title: 'Fictional Parcel Co — shipping FAQ (synthetic)',
+    text: [
+      'Fictional Parcel Co ships most orders within 48 hours of payment.',
+      'Standard delivery takes 3 to 5 business days.',
+      'Express delivery costs $12.00 per order.',
+      'Unused items can be returned within 30 days of delivery.',
+      'A tracking link is shown on the order page once the parcel leaves the warehouse.',
+    ].join(' '),
+  },
 ];
 
 export async function sha256Hex(text: string): Promise<string> {

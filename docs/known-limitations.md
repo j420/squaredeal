@@ -343,6 +343,16 @@ From [`privacy-threat-model.md`](privacy-threat-model.md):
 - Hosting is not deployed, so there is no hosted store, preview or studio URL yet. The headers in `firebase.json`
   have been checked only syntactically ([ADR-0006](ADR/0006-hosting-headers.md)).
 - The extension is not published on the Chrome Web Store.
+- **Store-policy approval for packs has NOT been requested or obtained (F23).** Chrome Web Store review of
+  the pack import (a user-picked JSON data file of public-policy facts and finite test scenarios, parsed
+  by bundled code; no remote code, commands, selectors or URLs) is a separate step that has not happened.
+  Running the H build with "Load unpacked" is a developer install for evaluation; it is **not** a store
+  listing and is not a claim that the store would approve pack import. The release build ships no pack
+  (the fixture pack is test-build only, [ADR-0007](ADR/0007-pack-trust-and-provenance.md)), and an imported
+  pack is always an unreviewed candidate held in memory for one panel session. Before any store release
+  the owner must obtain that policy review (or bundle reviewed packs with the release instead of import),
+  as IMPLEMENTATION_PLAN.md requires ("H load-unpacked prototype and commercial store approval are
+  separate claims").
 - The official rules were read on 27 Nov 2026 from the Devpost rules page. The judging criteria, quoted
   from them (Stage Two, equally weighted, each scored 1 to 5): "Technological Implementation: How well
   is the project built, and how effectively does it use Firebase AI Logic hybrid inference as part of

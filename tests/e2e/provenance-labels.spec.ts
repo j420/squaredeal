@@ -74,6 +74,34 @@ for (const c of CASES) {
   });
 }
 
+const FAILED = [
+  { mode: 'timeout', note: 'On-device AI: Not used: the model took too long. Results come from fixed rules only, or aren’t available.', run: /^Stopped: the on-device model took too long, so there was no answer: \d+ bytes of page text given to the AI \(.+\)\. It took \d+ ms\.$/ },
+  { mode: 'sdk_error', note: 'On-device AI: Not used: the on-device model reported an error. Results come from fixed rules only, or aren’t available.', run: /^Stopped: the on-device model reported an error, so there was no answer: \d+ bytes of page text given to the AI \(.+\)\. It took \d+ ms\.$/ },
+] as const;
+
+for (const c of FAILED) {
+  test(`F40/F39 fake adapter, not real inference: a ${c.mode} is shown as a model note (lane "Rules only", no device label) and the meter says it stopped, with its duration; zero egress`, async () => {
+    await openFixture(e, FIXTURE);
+    const { panel, errors } = await openPanel(`?sdFakeLocal=${c.mode}&sdFakeDelayMs=50`);
+    await expect(panel.getByRole('note').filter({ hasText: 'TEST BUILD — fake local adapter, not real inference' })).toHaveText(`TEST BUILD — fake local adapter, not real inference (mode: ${c.mode})`);
+    const hitsBefore = e.sink.hits.length;
+    await checkFixture(panel);
+    await expect(panel.getByTestId('model-note')).toHaveText(c.note);
+    const lane = panel.locator('.sd-lane').filter({ hasText: 'On this device' });
+    await expect(lane.locator('.sd-lane__label')).toHaveText('Rules only');
+    await expect(panel.getByText('Gemini Nano on this device')).toHaveCount(0);
+    const meter = panel.locator('.sd-privacy');
+    await expect(meter.locator('.sd-privacy__runs li')).toHaveText([c.run]);
+    await expect(meter.getByText('1 AI check stopped with no answer (too slow or an error)')).toBeVisible();
+    await expect(meter.getByText('0 answers thrown away because they didn’t come from this device')).toBeVisible();
+    await panel.waitForTimeout(300);
+    expect(errors).toEqual([]);
+    const bad = e.sink.hits.slice(hitsBefore).filter((h) => h.bytes.toString('latin1').includes('Brightline') || FORBIDDEN_HOST.test(hostOf(h)));
+    expect(bad.map((h) => `${hostOf(h)} ${h.first}`)).toEqual([]);
+    await panel.close();
+  });
+}
+
 test('F39 fake adapter, not real inference: the meter lists the call with its source and per-field byte sizes (no text); Clear log empties it and sends nothing', async () => {
   await openFixture(e, FIXTURE);
   const { panel, errors } = await openPanel('?sdFakeLocal=in_cloud');
@@ -81,7 +109,7 @@ test('F39 fake adapter, not real inference: the meter lists the call with its so
   const meter = panel.locator('.sd-privacy');
   const run = meter.locator('.sd-privacy__runs li');
   await expect(run).toHaveCount(1);
-  await expect(run).toHaveText(/^Answer said it came from the cloud, so it was thrown away: \d+ bytes of page text given to the AI \((?:[a-z ]+ \d+ bytes?)(?:, [a-z ]+ \d+ bytes?)*\)\.$/);
+  await expect(run).toHaveText(/^Answer said it came from the cloud, so it was thrown away: \d+ bytes of page text given to the AI \((?:[a-z ]+ \d+ bytes?)(?:, [a-z ]+ \d+ bytes?)*\)\. It took \d+ ms\.$/);
   const runText = (await run.textContent()) ?? '';
   console.log(`[observation] meter run line: ${runText}`);
   // Sizes only: no fixture page text, price or address in the meter.
@@ -110,7 +138,7 @@ test('control: without ?sdFakeLocal the test build uses the real guarded adapter
   await expect(panel.locator('.sd-lane').filter({ hasText: 'On this device' }).locator('.sd-lane__label')).toHaveText('Rules only');
   await expect(panel.getByText('0 answers thrown away because they didn’t come from this device')).toBeVisible();
   // F39: the real guard refused before any model object existed → the meter says nothing was handed over.
-  await expect(panel.locator('.sd-privacy__runs li')).toHaveText([/^Not run \(on-device AI unavailable\): nothing was given to an AI \(\d+ bytes of page text prepared, then not used\)\.$/]);
+  await expect(panel.locator('.sd-privacy__runs li')).toHaveText([/^Not run \(on-device AI unavailable\): nothing was given to an AI \(\d+ bytes of page text prepared, then not used\)\. It took \d+ ms\.$/]);
   expect(errors).toEqual([]);
   await panel.close();
 });

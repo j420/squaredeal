@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import type { CaptureResult, Evidence } from '@sd/domain';
-import { compileOffer, rulesExtract, scanPatterns, validateProposal } from '../../extract/src/index.js';
+import { compileOffer, rulesExtract, scanPage, validateProposal } from '../../extract/src/index.js';
 import { CTX } from '../../extract/test/fixtures.js';
 import { storeTrial } from '../../extract/test/store-fixtures.js';
 import { ScanFindings, SCAN_COPY } from '../src/index.js';
@@ -21,7 +21,8 @@ async function run(c: CaptureResult, first: CaptureResult | null = c) {
   const v = validateProposal(rulesExtract(c), c);
   const r = await compileOffer(v.proposal!, c, CTX);
   const registry = new Map<string, Evidence>(r.evidence.map((e) => [e.id, e]));
-  return { findings: scanPatterns({ capture: c, offer: r.offer, firstCapture: first }), registry, revision: c.revision };
+  const result = scanPage({ capture: c, offer: r.offer, firstCapture: first });
+  return { findings: result.findings, result, registry, revision: c.revision };
 }
 
 /** Store page with the renewal only in the fine print (price line without a period). */
@@ -42,7 +43,7 @@ describe('F29 ScanFindings', () => {
   it('observed add-on finding: quotes first, then the first-read observation, then the neutral sentence and why', async () => {
     const r = await run(storeTrial({ addOnChecked: true }));
     expect(r.findings.some((f) => f.status === 'observed')).toBe(true);
-    const { container } = render(<ScanFindings findings={r.findings} registry={r.registry} currentRevision={r.revision} />);
+    const { container } = render(<ScanFindings findings={r.result} registry={r.registry} currentRevision={r.revision} />);
     const item = screen.getByRole('article');
     const text = item.textContent ?? '';
     expect(text).toMatch(/Noted/);
@@ -63,7 +64,7 @@ describe('F29 ScanFindings', () => {
     const r = await run(renewalOnlyInFinePrint());
     const f = r.findings.find((x) => x.category === 'renewal_not_near_price');
     expect(f?.status).toBe('observed');
-    render(<ScanFindings findings={r.findings} registry={r.registry} currentRevision={r.revision} />);
+    render(<ScanFindings findings={r.result} registry={r.registry} currentRevision={r.revision} />);
     const items = screen.getAllByRole('article');
     const ren = items.find((i) => /Renewal stated away from the price/.test(i.textContent ?? ''));
     expect(ren?.textContent).toMatch(/renews automatically/);
@@ -76,7 +77,7 @@ describe('F29 ScanFindings', () => {
   it('unknown finding says what can\'t be told and suggests no pattern', async () => {
     const r = await run(storeTrial({ addOnChecked: true }), null);
     expect(r.findings[0]).toMatchObject({ status: 'unknown', unknownBecause: 'initial_state_not_observed' });
-    render(<ScanFindings findings={r.findings} registry={r.registry} currentRevision={r.revision} />);
+    render(<ScanFindings findings={r.result} registry={r.registry} currentRevision={r.revision} />);
     const text = screen.getByRole('article').textContent ?? '';
     expect(text).toMatch(/Can’t tell/);
     expect(text).toMatch(/can’t tell whether it was preselected/);
@@ -87,10 +88,10 @@ describe('F29 ScanFindings', () => {
   it('honest page: a plain "nothing to note"; stale: refresh notice; null: renders nothing', async () => {
     const r = await run(storeTrial());
     expect(r.findings).toEqual([]);
-    const a = render(<ScanFindings findings={r.findings} />);
+    const a = render(<ScanFindings findings={r.result} />);
     expect(a.container.textContent).toMatch(SCAN_COPY.none);
     cleanup();
-    const b = render(<ScanFindings findings={[]} stale />);
+    const b = render(<ScanFindings findings={{ status: 'checked', findings: [] }} stale />);
     expect(b.container.textContent).toMatch(/Check it again/);
     cleanup();
     const c = render(<ScanFindings findings={null} />);
@@ -104,7 +105,7 @@ describe('F29 ScanFindings', () => {
     ];
     for (const [c, first] of pages) {
       const r = await run(c, first);
-      const { container } = render(<ScanFindings findings={r.findings} registry={r.registry} currentRevision={r.revision} />);
+      const { container } = render(<ScanFindings findings={r.result} registry={r.registry} currentRevision={r.revision} />);
       const t = allText(container);
       expect(bannedIn(t)).toEqual([]);
       for (const w of ACCUSE) expect(t.toLowerCase()).not.toContain(w);

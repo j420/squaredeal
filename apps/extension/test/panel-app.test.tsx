@@ -405,7 +405,7 @@ describe('F39: blocked network attempts feed the privacy meter (boot.ts → Priv
     });
     await flush();
     const lines = [...el.querySelectorAll('.sd-privacy li')].map((li) => li.textContent);
-    expect(lines).toEqual(['0 AI checks ran on this device', '0 checks stopped before any AI ran', '1 blocked network attempt', '2 answers thrown away because they didn’t come from this device']);
+    expect(lines).toEqual(['0 AI checks ran on this device', '0 checks stopped before any AI ran', '1 blocked network attempt', '2 answers thrown away because they didn’t come from this device', '0 AI checks stopped with no answer (too slow or an error)']);
     expect(text(el)).not.toMatch(/blocked or discarded/);
     expect(text(el)).toContain('These counts cover this panel only (not the page you are checking, and not the extension’s background)');
     expect(text(el)).not.toMatch(/service worker|content script|non-local|model started/);
