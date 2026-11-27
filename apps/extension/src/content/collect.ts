@@ -37,7 +37,7 @@
  *
  * Deterministic: same DOM + layout → same snippets, ids, order and revision.
  */
-import { MAX_METRIC_COORD_PX, MAX_METRIC_FONT_PX, MAX_SNIPPETS, MAX_SNIPPET_CHARS, countsAsHiddenText, type ControlObs, type Snippet, type SnippetMetrics } from '@sd/domain';
+import { MAX_METRIC_COORD_PX, MAX_METRIC_FONT_FAMILY_CHARS, MAX_METRIC_FONT_PX, MAX_SNIPPETS, MAX_SNIPPET_CHARS, countsAsHiddenText, type ControlObs, type Snippet, type SnippetMetrics } from '@sd/domain';
 import {
   anyShadowRoot, attr, byId, childNodesOf, clientWidth, closest, contains, docBody, docElement, docTitle, docURL, firstLineRect, hasAttr,
   hasChildren, iframeContentDocument, inputChecked, inputDisabled, inputLabels, inputType, isContentEditable, isDisplayed,
@@ -184,6 +184,53 @@ export function fontMetricsOverridden(doc: Document): boolean {
 }
 
 /**
+ * F41 font weight, read-only and fail-closed: the web-font faces document.fonts declares.
+ *  - `null`: the set cannot be read, or ANY face is variable (a weight range such as "100 900", or
+ *    variation settings other than normal): no font weight is reported anywhere on the page.
+ *  - otherwise: for each declared family (unquoted, lower-case), the single weights of its LOADED faces.
+ *    A run whose first family is a declared web font gets a weight only when one of those equals its
+ *    computed weight; any other weight is synthesised or substituted by the browser (font-synthesis),
+ *    so it is not reported. A family not declared here is a local/system font: its weight is reported
+ *    as declared only (labelled; what is drawn is not checked).
+ */
+const faceWeight = lazyGetter<FontFace, string>(() => globalThis.FontFace?.prototype, 'weight');
+const faceFamily = lazyGetter<FontFace, string>(() => globalThis.FontFace?.prototype, 'family');
+const faceStatus = lazyGetter<FontFace, string>(() => globalThis.FontFace?.prototype, 'status');
+const faceVariation = (f: FontFace): string => {
+  const d = globalThis.FontFace ? Object.getOwnPropertyDescriptor(globalThis.FontFace.prototype, 'variationSettings') : undefined;
+  return d?.get ? String(d.get.call(f)) : 'normal';
+};
+export type WebFontWeights = ReadonlyMap<string, ReadonlySet<number>>;
+const unquoteFamily = (f: string): string => f.trim().replace(/^(["'])(.*)\1$/, '$2').trim().toLowerCase();
+const KEYWORD_WEIGHT: Readonly<Record<string, number>> = { normal: 400, bold: 700 };
+export function webFontWeights(doc: Document): WebFontWeights | null {
+  try {
+    const set = docFonts(doc);
+    const forEach = (globalThis.FontFaceSet?.prototype as { forEach?: (this: FontFaceSet, cb: (f: FontFace) => void) => void } | undefined)?.forEach;
+    if (!forEach) return null;
+    const out = new Map<string, Set<number>>();
+    let variable = false;
+    forEach.call(set, (f: FontFace) => {
+      if (variable) return;
+      const w = faceWeight(f).trim().toLowerCase();
+      const n = KEYWORD_WEIGHT[w] ?? (/^\d+(\.\d+)?$/.test(w) ? Number(w) : Number.NaN);
+      const vs = faceVariation(f).trim();
+      if (!Number.isFinite(n) || !(vs === 'normal' || vs === '')) { variable = true; return; } // range / variable / unreadable
+      const fam = unquoteFamily(faceFamily(f));
+      const ws = out.get(fam) ?? new Set<number>();
+      if (faceStatus(f) === 'loaded') ws.add(n);
+      out.set(fam, ws);
+    });
+    return variable ? null : out;
+  } catch { return null; }
+}
+/** First family of a computed font-family list (unquoted, lower-case); '' when unparseable. */
+export function firstFamily(list: string): string {
+  const m = /^\s*("[^"]*"|'[^']*'|[^,]*)/.exec(list);
+  return m ? unquoteFamily(m[1] ?? '') : '';
+}
+
+/**
  * F41 measured style metrics for the runs of one snippet: DECLARED styles (what the page's CSS
  * sets), not pixels. Read-only and FAIL-CLOSED: a metric is reported only when EVERY run of the
  * snippet agrees on it and no known construct makes it differ from what is drawn; otherwise it is
@@ -195,15 +242,20 @@ export function fontMetricsOverridden(doc: Document): boolean {
  *    line box is LINE_TO_FONT_MIN..MAX times that size.
  *  - color/background: every run has an establishable declared composite (see
  *    VisibilityOracle.textColours for the fail-closed constructs) and all runs are equal.
+ *    It is also absent when font-size-adjust, small caps or sub/superscript glyph variants apply.
+ *  - fontWeight / fontFamily (declared; own components, never folded into fontPx): every run equal;
+ *    weight absent under font-variation-settings, a text stroke, a font-restyling pseudo-element, a
+ *    variable FontFace anywhere on the page, or a web font with no loaded face of that weight
+ *    (`webFontWeights`).
  *  - opacity: every run equal.
  *  - box/inInitialViewport: union of the run boxes; absent when any run is in a fixed/sticky chain.
  * Reads: the style parents, text boxes and first line boxes the walk already read, plus memoised
  * getComputedStyle reads of each run's style parent, its pseudo-elements, its ancestors, their
  * children up to the opaque background and, for table cells, the table's col/colgroup/row
- * elements; one read of document.fonts per snapshot. No other geometry reads, no hit-tests, no
+ * elements; two passes over document.fonts per snapshot (overrides; web-font weights). No other geometry reads, no hit-tests, no
  * DOM writes.
  */
-function metricsOf(runs: readonly Run[], oracle: VisibilityOracle, scroll: { x: number; y: number }, vp: { w: number; h: number } | null, fontsOverridden: boolean): SnippetMetrics | undefined {
+function metricsOf(runs: readonly Run[], oracle: VisibilityOracle, scroll: { x: number; y: number }, vp: { w: number; h: number } | null, fontsOverridden: boolean, weights: WebFontWeights | null): SnippetMetrics | undefined {
   const out: SnippetMetrics = {};
   const measured = runs.filter((r) => r.sp !== undefined && normalize(r.text) !== '');
   if (measured.length > 0 && measured.length === runs.filter((r) => normalize(r.text) !== '').length) {
@@ -212,17 +264,53 @@ function metricsOf(runs: readonly Run[], oracle: VisibilityOracle, scroll: { x: 
     for (const r of measured) {
       const sp = r.sp as Element;
       let f = Number.NaN;
-      try { f = Number.parseFloat(style(sp).fontSize); } catch { /* unknown */ }
+      let glyphScaled = true; // font-size-adjust, small caps or sub/superscript glyphs: drawn at another size than font-size
+      try {
+        const cs = style(sp);
+        f = Number.parseFloat(cs.fontSize);
+        const set = (p: string, none: string): boolean => { const v = cs.getPropertyValue(p); return v !== '' && v !== none; }; // '' = property unsupported here, so it cannot apply
+        glyphScaled = set('font-size-adjust', 'none')
+          || set('font-variant-caps', 'normal')
+          || set('font-variant-position', 'normal');
+      } catch { /* unknown */ }
       let scaled = true;
       try { scaled = oracle.scaled(sp); } catch { /* unknown: treat as scaled */ }
-      let pseudoSize = true; // a ::first-line/::first-letter with another font-size
-      try { pseudoSize = oracle.pseudoText(sp).some((x) => x.fontPx !== f); } catch { /* unknown: fail closed */ }
-      if (!Number.isFinite(f) || f <= 0 || f > MAX_METRIC_FONT_PX || scaled || pseudoSize) { fontOk = false; break; }
+      let pseudoSize = true; // a ::first-line/::first-letter with another font-size (or font-size-adjust)
+      try { pseudoSize = oracle.pseudoText(sp).some((x) => x.fontPx !== f) || oracle.pseudoFont(sp); } catch { /* unknown: fail closed */ }
+      if (!Number.isFinite(f) || f <= 0 || f > MAX_METRIC_FONT_PX || scaled || pseudoSize || glyphScaled) { fontOk = false; break; }
       const lh = r.line?.height;
       if (lh === undefined || !(lh / f >= LINE_TO_FONT_MIN && lh / f <= LINE_TO_FONT_MAX)) { fontOk = false; break; }
       fonts.push(f);
     }
     if (fontOk && fonts.every((f) => f === fonts[0])) out.fontPx = Math.round((fonts[0] as number) * 100) / 100;
+
+    // Declared font weight and family: their own components, never folded into fontPx (fail closed, see SnippetMetricsSchema).
+    let weight: number | null = null, family: string | null = null;
+    let weightOk = weights !== null, familyOk = true;
+    for (const r of measured) {
+      const sp = r.sp as Element;
+      let w = Number.NaN, fam = '', vs = '', stroke = Number.NaN, pseudo = true;
+      try {
+        const cs = style(sp);
+        w = Number(cs.getPropertyValue('font-weight'));
+        fam = cs.getPropertyValue('font-family').replace(/\s+/g, ' ').trim();
+        vs = cs.getPropertyValue('font-variation-settings');
+        stroke = Number.parseFloat(cs.getPropertyValue('-webkit-text-stroke-width') || '0');
+      } catch { /* unknown */ }
+      try { pseudo = oracle.pseudoFont(sp); } catch { /* unknown: fail closed */ }
+      const famOk = !pseudo && fam !== '' && fam.length <= MAX_METRIC_FONT_FAMILY_CHARS && /^[\x20-\x7e]+$/.test(fam);
+      if (!famOk || (family !== null && family !== fam)) familyOk = false;
+      else family = fam;
+      let wOk = !pseudo && Number.isInteger(w) && w >= 1 && w <= 1000 && (vs === 'normal' || vs === '') && stroke === 0;
+      if (wOk && weights) {
+        const faces = weights.get(firstFamily(fam));
+        if (faces !== undefined && !faces.has(w)) wOk = false; // a web font without a loaded face of this weight: synthesised/substituted
+      }
+      if (!wOk || (weight !== null && weight !== w)) weightOk = false;
+      else weight = w;
+    }
+    if (weightOk && weight !== null) out.fontWeight = weight;
+    if (familyOk && family !== null) out.fontFamily = family;
 
     let colours: { color: { r: number; g: number; b: number }; background: { r: number; g: number; b: number } } | null = null;
     let colourOk = true;
@@ -458,6 +546,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   try { const v = viewport(); if (Number.isFinite(v.w) && Number.isFinite(v.h)) vp = v; } catch { /* inInitialViewport absent */ }
   const withMetrics = opts.metrics === true;
   const fontsOverridden = withMetrics ? fontMetricsOverridden(doc) : true;
+  const weights = withMetrics ? webFontWeights(doc) : null;
   // Memoised per run list: the chunks of one long block share the same runs (and metrics).
   const measured = new Map<readonly Run[], SnippetMetrics | undefined>();
   const measure = (runs: readonly Run[]): SnippetMetrics | undefined => {
@@ -465,7 +554,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
     if (runs.length > MAX_METRIC_RUNS) return undefined; // cost bound, fail closed: not measured
     if (measured.has(runs)) return measured.get(runs);
     let m: SnippetMetrics | undefined;
-    try { m = metricsOf(runs, oracle, scroll, vp, fontsOverridden); } catch { m = undefined; }
+    try { m = metricsOf(runs, oracle, scroll, vp, fontsOverridden, weights); } catch { m = undefined; }
     measured.set(runs, m);
     return m;
   };

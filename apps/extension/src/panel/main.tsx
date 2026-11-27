@@ -6,7 +6,7 @@
 import { onEgressBlocked } from './boot.js';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { GuardedLocalModel } from '@sd/ai-local';
+import { GuardedLocalModel, checkImageCapability } from '@sd/ai-local';
 import { N1_EXTRACT_PROMPT } from '@sd/extract';
 import { EphemeralRecordStore, openRecordsWithFallback, type RecordStore } from '@sd/records';
 import '@sd/ui/ui.css';
@@ -76,6 +76,7 @@ async function main(): Promise<void> {
     get capability() { return model.capability; },
     refreshCapability: () => model.refreshCapability(),
     arm: (onProgress) => model.arm(N1_EXTRACT_PROMPT, onProgress),
+    pictureCapability: () => checkImageCapability(),
   };
 
   // Side panel: chrome.tabs.getCurrent() is undefined. Opened as a tab: it is this tab.

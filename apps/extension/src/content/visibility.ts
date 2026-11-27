@@ -121,6 +121,7 @@ export class VisibilityOracle {
   private readonly canvasMemo = new Map<Element, boolean>();
   private rootScheme: boolean | undefined;
   private readonly scaledMemo = new Map<Element, boolean>();
+  private readonly pseudoFontMemo = new Map<Element, boolean>();
   private readonly pinnedMemo = new Map<Element, boolean>();
   constructor(private readonly doc: Document, private readonly docBox: Box, private readonly roots: ReadonlySet<Element>) {}
 
@@ -240,6 +241,30 @@ export class VisibilityOracle {
     }
     const v = [...own, ...this.pseudoText(flatParent(el))];
     this.pseudoMemo.set(el, v);
+    return v;
+  }
+
+  /**
+   * F41 only: true when a ::first-line / ::first-letter in the flattened chain sets another font-weight,
+   * font-family, font-variation-settings or font-size-adjust than its element (it restyles part of the
+   * text without changing the element's computed style), or cannot be read (fail closed). Memoised.
+   * Does NOT affect the ADR-006 verdict.
+   */
+  pseudoFont(el: Element | null): boolean {
+    if (!el) return false;
+    const hit = this.pseudoFontMemo.get(el);
+    if (hit !== undefined) return hit;
+    let v = false;
+    try {
+      const cs = style(el);
+      for (const p of ['::first-line', '::first-letter'] as const) {
+        const ps = pseudoStyle(el, p);
+        for (const prop of ['font-weight', 'font-family', 'font-variation-settings', 'font-size-adjust'] as const)
+          if (ps.getPropertyValue(prop) !== cs.getPropertyValue(prop)) v = true;
+      }
+    } catch { v = true; }
+    v = v || this.pseudoFont(flatParent(el));
+    this.pseudoFontMemo.set(el, v);
     return v;
   }
 
