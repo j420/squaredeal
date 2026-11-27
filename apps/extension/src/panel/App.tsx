@@ -24,6 +24,7 @@ import { SubscriptionsLedger } from './SubscriptionsLedger.js';
 import { ReceiptPanel } from './ReceiptPanel.js';
 import { DisarmCard, type DisarmApi } from './DisarmCard.js';
 import { EvidenceHunter } from './EvidenceHunter.js';
+import { PackImport } from './PackImport.js';
 import { EscapeHatch, escapeHatchReader } from './EscapeHatch.js';
 import type { ShowOnPageInput, ShowOnPageOutcome } from '../capture/show-on-page-orchestrator.js';
 
@@ -261,6 +262,11 @@ export function App({ controller, local, privacy, target, records: inner, clock,
   const showHandler = showOnPage && liveRevision !== null ? onShowOnPage : undefined;
 
   const lane = localLane(s);
+  // F21/F23: whether the user-imported pack was used for the shown result (null: nothing to say yet).
+  const imported = controller.importedPack;
+  const importApplied = imported && result?.intent && s.phase === 'ready'
+    ? result.packTests?.digest === imported.digest || result.packNotUsed?.digest === imported.digest
+    : null;
   const modelNote = result && result.extraction.modelOutcome === 'failed' && result.extraction.local && !result.extraction.local.ok
     ? localLaneView({ kind: 'inference', outcome: { ok: false, source: result.extraction.local.source, ...(result.extraction.local.reason ? { reason: result.extraction.local.reason } : {}) } }).detail
     : null;
@@ -292,6 +298,10 @@ export function App({ controller, local, privacy, target, records: inner, clock,
         <span className="sd-badge">Private mode</span>
       </div>
       <LocalAiCard local={local} />
+      <details className="sd-details sd-panel__pack-import" open={imported !== null}>
+        <summary>Policy pack: use a pack file (optional)</summary>
+        <PackImport api={controller} applied={importApplied} />
+      </details>
       {target.mode === 'full_tab' ? <TabPicker target={target} onPick={() => setPickTick((n) => n + 1)} /> : null}
       {modelNote ? <p className="sd-muted sd-panel__note">On-device AI: {modelNote}</p> : null}
       {showOnPage ? <p className="sd-muted sd-panel__note" role="status" data-testid="show-on-page-status">{showStatus ?? ''}</p> : null}

@@ -29,7 +29,7 @@ import type { EngineDecision, PromiseTest, TrueTotal } from '@sd/engine';
 import { evaluate, fieldDescriptors, planExits, testPromise, trueTotal } from '@sd/engine';
 import type { ClaimSet } from '@sd/extract';
 import { extractPromises } from '@sd/extract';
-import { packToEngineHints, type EngineHints } from '../../../../packages/extract/src/pack/index.js';
+import { importCandidatePack, packToEngineHints, type EngineHints } from '../../../../packages/extract/src/pack/index.js';
 import type { ExpiredPack, LoadedPack } from './bundled-pack.js';
 import { combineCapture, findingText, huntTarget, judgeSelection, relabelEvidence, type AppliedSelection } from './evidence-hunter.js';
 import { exitPlanFor } from './exit-plan.js';
@@ -150,6 +150,19 @@ export type PackTests = {
 /** F26: an out-of-date pack that was not used. No hints: none of its tests ran. */
 export type PackNotUsed = Omit<PackTests, 'hints' | 'validTo'> & { validTo: Instant; reason: 'expired' };
 
+/**
+ * F21/F23: what the user's pack file import did. Identity only on success (never the file text);
+ * fixed machine reasons on failure. An imported pack is ALWAYS 'imported-candidate'.
+ */
+export type PackImportOutcome =
+  | {
+    ok: true; packId: string; version: string; digest: string; trust: 'imported-candidate'; bytes: number;
+    merchantKey: string; validTo: Instant | null; builtAt: Instant;
+    /** A reviewState the file claimed (e.g. a forged 'reviewed'); ignored for trust. */
+    ignoredReviewState: string | null;
+  }
+  | { ok: false; reasons: string[] };
+
 type Computed = { verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null; packTests: PackTests | null; packNotUsed: PackNotUsed | null; cancelAt: Instant | null; promiseTests: PromiseTest[] | null };
 
 /** Most promise sentences tested per page (each runs three engine plans); same as the web preview. */
@@ -178,9 +191,14 @@ export class PanelController {
   #answerSeq = 0;
   #answers: Answer[] = [];
   #huntSeq = 0;
+  /** The pack whose tests run: the bundled one, or a user-imported candidate (this session only). */
+  #pack: LoadedPack | null;
+  #imported: Extract<PackImportOutcome, { ok: true }> | null = null;
+  #importSeq = 0;
 
   constructor(deps: ControllerDeps) {
     this.#deps = deps;
+    this.#pack = deps.pack ?? null;
     this.#unsub = deps.capture.onRevisionChanged((rev) => this.#onRevision(rev));
   }
 
@@ -189,6 +207,54 @@ export class PanelController {
   get currentRevision(): string | null { return this.#currentRevision; }
   subscribe(fn: (s: PanelState) => void): () => void { this.#listeners.add(fn); fn(this.#state); return () => this.#listeners.delete(fn); }
   dispose(): void { this.#unsub?.(); this.#listeners.clear(); }
+  /** F21/F23: the user-imported pack now in use (identity only), or null (bundled pack or none). */
+  get importedPack(): Extract<PackImportOutcome, { ok: true }> | null { return this.#imported; }
+
+  /**
+   * F21/F23: use a pack FILE the user picked, for this panel session only (memory; nothing stored,
+   * nothing sent). The shared importer re-checks size (≤ 256 KB, before decoding), strict schema,
+   * schemaVersion, JCS digest, every quote/value against the pack's own source text and validTo by
+   * this controller's clock. Trust is forced to 'imported-candidate' (never reviewed, never definite).
+   * On success the imported pack replaces the bundled one and the shown result is recomputed (engine
+   * only, no model); on failure nothing changes. A newer import supersedes an older one in flight.
+   */
+  async importPackFile(bytes: Uint8Array): Promise<PackImportOutcome> {
+    const seq = ++this.#importSeq;
+    let out: PackImportOutcome;
+    try {
+      const r = await importCandidatePack(bytes, { now: this.#deps.now() });
+      out = r.ok
+        ? {
+          ok: true, packId: r.pack.packId, version: r.pack.version, digest: r.digest, trust: r.trust, bytes: r.bytes,
+          merchantKey: r.pack.scope.merchantKey, validTo: r.pack.scope.validTo ?? null, builtAt: r.pack.scope.observedAt,
+          ignoredReviewState: r.ignoredReviewState,
+        }
+        : { ok: false, reasons: r.reasons.slice(0, 10) };
+      if (seq !== this.#importSeq) return { ok: false, reasons: ['superseded'] };
+      if (r.ok && out.ok) {
+        this.#pack = { pack: r.pack, trust: r.trust, digest: r.digest };
+        this.#imported = out;
+        this.#recomputePack();
+      }
+    } catch {
+      out = { ok: false, reasons: ['import_failed'] };
+    }
+    return out;
+  }
+
+  /** Stop using the imported pack; the build's bundled pack (if any) is used again. */
+  clearImportedPack(): void {
+    ++this.#importSeq;
+    if (!this.#imported) return;
+    this.#imported = null;
+    this.#pack = this.#deps.pack ?? null;
+    this.#recomputePack();
+  }
+
+  #recomputePack(): void {
+    const s = this.#state;
+    if (s.phase === 'ready') this.#set({ ...s, ...this.#compute(s.offer, s.intent, s.capture, s.evidence) });
+  }
 
   #set(s: PanelState): void { this.#state = s; for (const l of this.#listeners) l(s); }
 
@@ -488,10 +554,10 @@ export class PanelController {
    * as out of date and NONE of its tests run. Any other scope mismatch → null (no pack shown).
    */
   #packNotUsed(offer: Offer, now: Instant): PackNotUsed | null {
-    const p = this.#deps.pack;
+    const p = this.#pack;
     const id = p
       ? { packId: p.pack.packId, version: p.pack.version, trust: p.trust, digest: p.digest, scope: p.pack.scope, provider: p.pack.createdWith.provider, tooling: p.pack.createdWith.provider === 'developer-authored' ? p.pack.createdWith.tooling : undefined }
-      : this.#deps.expiredPack ?? null;
+      : this.#imported ? null : this.#deps.expiredPack ?? null;
     if (!id) return null;
     const sc: SourceScope = id.scope;
     if (sc.validTo === undefined) return null;
@@ -512,7 +578,7 @@ export class PanelController {
    * nothing is applied. Any failure → no pack tests (never a changed decision).
    */
   #packTests(offer: Offer, intent: Intent, now: Instant): PackTests | null {
-    const p = this.#deps.pack;
+    const p = this.#pack;
     if (!p || scopeCheck(p.pack.scope, offer.scope).applicability === 'does_not_apply') return null;
     // F26 expiry needs no check here: #compute calls this only when #packNotUsed returned null,
     // which (scope agreeing) means validTo has not been reached by `now`; packToEngineHints also

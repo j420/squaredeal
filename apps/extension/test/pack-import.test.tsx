@@ -1,0 +1,129 @@
+// @vitest-environment jsdom
+/**
+ * WP1 F21/F23: PackImport states (idle, invalid with reasons, accepted candidate, cleared), driven
+ * through the REAL PanelController and shared importer. FAKE: capture/extract ports (no page is
+ * read here). The file is a synthetic pack (the shipped fictional fixture) or a tampered copy.
+ */
+import { readFileSync } from 'node:fs';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { MAX_PACK_BYTES } from '@sd/domain';
+import { PanelController, type ControllerDeps } from '../src/panel/controller.js';
+import { PackImport, importReasonText } from '../src/panel/PackImport.js';
+import { packDigest } from '../../../packages/extract/src/pack/index.js';
+
+const NOW = '2026-11-26T12:00:00Z';
+const PACK_TEXT = readFileSync('apps/extension/src/panel/packs/pk_sd-fixture-shop-brightline.json', 'utf8');
+
+beforeAll(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true; });
+let root: Root | null = null;
+let host: HTMLElement | null = null;
+afterEach(() => { act(() => root?.unmount()); host?.remove(); root = null; host = null; vi.unstubAllGlobals(); });
+
+function controller(): PanelController {
+  const deps: ControllerDeps = {
+    capture: { capture: vi.fn(async () => { throw new Error('not used'); }), onRevisionChanged: () => () => undefined },
+    extract: { rules: vi.fn(() => null), validate: vi.fn(() => ({ proposal: null, rejected: [] })), merge: vi.fn((a) => a as never), compile: vi.fn(async () => { throw new Error('not used'); }), modelPayload: vi.fn(() => []) },
+    local: null, now: () => NOW, merchantKeyFor: () => 'shop.sd-fixture.test', pack: null,
+  };
+  return new PanelController(deps);
+}
+function mount(c: PanelController, applied: boolean | null = null): HTMLElement {
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  act(() => root!.render(<PackImport api={c} applied={applied} />));
+  return host;
+}
+async function pick(el: HTMLElement, file: File): Promise<void> {
+  const input = el.querySelector<HTMLInputElement>('input[type=file]')!;
+  Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+  await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+  // Let file.arrayBuffer() and the async importer settle.
+  for (let i = 0; i < 20 && /Checking/.test(status(el)); i++) await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+}
+const status = (el: HTMLElement) => (el.querySelector('[data-testid=pack-import-status]')?.textContent ?? '').replace(/\s+/g, ' ').trim();
+const json = (text: string, name = 'pack.json') => new File([text], name, { type: 'application/json' });
+
+describe('PackImport (F21/F23)', () => {
+  it('idle: explains local-only, candidate-only; a JSON file input; no status', () => {
+    const el = mount(controller());
+    expect(el.textContent).toContain('kept in this panel’s memory only. Nothing is uploaded or saved');
+    expect(el.textContent).toContain('An imported pack is a candidate, not reviewed');
+    const input = el.querySelector<HTMLInputElement>('input[type=file]')!;
+    expect(input.accept).toBe('application/json,.json');
+    expect(el.querySelector('label')?.textContent).toBe('Pack file (JSON, up to 256 KB)');
+    expect(status(el)).toBe('');
+  });
+
+  it('accepted: identity only (id, version, short digest, merchant, dates), labelled candidate; no fetch; file text never rendered', async () => {
+    const fetchSpy = vi.fn(); vi.stubGlobal('fetch', fetchSpy);
+    const c = controller();
+    const el = mount(c);
+    await pick(el, json(PACK_TEXT, 'brightline.json'));
+    const s = status(el);
+    expect(s).toContain('Using imported pack (candidate, not reviewed): pk_sd-fixture-shop-brightline v1.2.0');
+    expect(s).toContain('For merchantshop.sd-fixture.test');
+    expect(s).toContain('Valid until2027-11-20');
+    expect(s).toContain('Built2026-11-20');
+    expect(s).toMatch(/Digestsha256:f2a50351…6c732cd3/);
+    expect(el.textContent).not.toContain('Cancellation requests are processed within 72 hours');
+    expect(c.importedPack?.trust).toBe('imported-candidate');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    // Stop using it → idle, controller cleared.
+    const stop = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Stop using this pack')!;
+    act(() => stop.click());
+    expect(status(el)).toBe('');
+    expect(c.importedPack).toBeNull();
+  });
+
+  it('applied=false says the pack is for another merchant/plan/region', async () => {
+    const c = controller();
+    const el = mount(c, false);
+    await pick(el, json(PACK_TEXT));
+    expect(status(el)).toContain('Not used on this page: it is for a different merchant, plan or region.');
+  });
+
+  it('invalid: tampered file → digest reason + code; nothing imported', async () => {
+    const c = controller();
+    const el = mount(c);
+    await pick(el, json(PACK_TEXT.replace('within 72 hours', 'within 24 hours'), 'edited.json'));
+    const s = status(el);
+    expect(s).toContain('Not used: edited.json failed the checks. Nothing changed.');
+    expect(s).toContain('the pack’s digest does not match its content');
+    expect(s).toContain('Codes: digest_mismatch');
+    expect(c.importedPack).toBeNull();
+  });
+
+  it('invalid: oversize is refused from the file size before reading; empty file too', async () => {
+    const c = controller();
+    const el = mount(c);
+    const spy = vi.spyOn(c, 'importPackFile');
+    const big = json(' '.repeat(MAX_PACK_BYTES + 1), 'big.json');
+    await pick(el, big);
+    expect(status(el)).toContain('the file is larger than 256 KB');
+    await pick(el, json('', 'empty.json'));
+    expect(status(el)).toContain('the file is empty');
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('forged "reviewed" (re-signed) → accepted as candidate with the claim shown as ignored', async () => {
+    const raw: Record<string, unknown> = { ...(JSON.parse(PACK_TEXT) as Record<string, unknown>), reviewState: 'reviewed' };
+    delete raw['digest'];
+    const signed = { ...raw, digest: await packDigest(raw as never) };
+    const c = controller();
+    const el = mount(c);
+    await pick(el, json(JSON.stringify(signed)));
+    expect(status(el)).toContain('Using imported pack (candidate, not reviewed)');
+    expect(status(el)).toContain('The file says it is “reviewed”. That is ignored');
+  });
+
+  it('every importer reason maps to fixed copy (no raw text echo)', () => {
+    for (const r of ['oversize', 'json_parse', 'invalid_utf8', 'forbidden_key:__proto__', 'unknown_schema_version', 'schema:version', 'schema:scope.merchantKey', 'digest_mismatch', 'scope:stale', 'scenarioCandidates[0].evidenceRefs[1]:quote_not_found', 'packId:claims_status', 'something_new']) {
+      const t = importReasonText(r);
+      expect(t.length).toBeGreaterThan(5);
+      expect(t).not.toContain(r);
+    }
+  });
+});
