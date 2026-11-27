@@ -15,14 +15,17 @@ import type { PackImportOutcome } from './controller.js';
 export type PackImportApi = {
   importPackFile(bytes: Uint8Array): Promise<PackImportOutcome>;
   clearImportedPack(): void;
+  /** Supersede an import still in flight, keeping the pack in use. */
+  cancelPendingImport(): void;
   readonly importedPack: Extract<PackImportOutcome, { ok: true }> | null;
 };
 
-type View =
+/** The last pick's notice. The pack in use is NOT part of it: it is re-read from the controller. */
+type Notice =
   | { kind: 'idle' }
   | { kind: 'checking'; name: string }
-  | { kind: 'invalid'; name: string; reasons: string[] }
-  | { kind: 'accepted'; name: string; pack: Extract<PackImportOutcome, { ok: true }> };
+  | { kind: 'invalid'; name: string; reasons: string[] };
+type Current = Extract<PackImportOutcome, { ok: true }>;
 
 /** Fixed, plain copy for each importer reason (prefix-matched; never file text). */
 export function importReasonText(reason: string): string {
@@ -50,23 +53,35 @@ const day = (at: string | null): string => (at ? at.slice(0, 10) : 'not stated')
 export function PackImport({ api, applied, onChange }: { api: PackImportApi; applied: boolean | null; onChange?: () => void }): ReactNode {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
-  const [view, setView] = useState<View>(() => (api.importedPack ? { kind: 'accepted', name: 'imported file', pack: api.importedPack } : { kind: 'idle' }));
+  const [notice, setNotice] = useState<Notice>({ kind: 'idle' });
+  // The pack actually in use, always re-read from the controller (the source of truth) after an
+  // attempt settles or is stopped — so a rejected pick never hides a pack that is still applied.
+  const [current, setCurrent] = useState<Current | null>(() => api.importedPack);
   const seq = useRef(0);
+  const sync = (): void => { setCurrent(api.importedPack); };
 
   const onPick = (file: File | undefined): void => {
     if (!file) return;
     const n = ++seq.current;
     const name = file.name.slice(0, 80);
-    // Size first, before reading anything (the importer checks again on the bytes).
-    if (file.size > MAX_PACK_BYTES) { setView({ kind: 'invalid', name, reasons: ['oversize'] }); return; }
-    if (file.size === 0) { setView({ kind: 'invalid', name, reasons: ['empty_file'] }); return; }
-    setView({ kind: 'checking', name });
+    // Size first, before reading anything (the importer checks again on the bytes). An earlier pick
+    // still in flight is superseded so it can never be applied after this refusal.
+    if (file.size > MAX_PACK_BYTES || file.size === 0) {
+      api.cancelPendingImport();
+      sync();
+      setNotice({ kind: 'invalid', name, reasons: [file.size === 0 ? 'empty_file' : 'oversize'] });
+      return;
+    }
+    setNotice({ kind: 'checking', name });
     void file.arrayBuffer().then(
-      (buf) => api.importPackFile(new Uint8Array(buf)),
+      // A later pick (accepted, refused or still checking) supersedes this one before it reaches
+      // the controller; once there, the controller's own sequence supersedes it (cancelPendingImport).
+      (buf): Promise<PackImportOutcome> | PackImportOutcome => (n === seq.current ? api.importPackFile(new Uint8Array(buf)) : { ok: false, reasons: ['superseded'] }),
       (): PackImportOutcome => ({ ok: false, reasons: ['not_bytes'] }),
     ).then((out) => {
+      sync();
       if (n !== seq.current) return;
-      setView(out.ok ? { kind: 'accepted', name, pack: out } : { kind: 'invalid', name, reasons: out.reasons });
+      setNotice(out.ok ? { kind: 'idle' } : { kind: 'invalid', name, reasons: out.reasons });
       if (out.ok) onChange?.();
     });
   };
@@ -84,30 +99,33 @@ export function PackImport({ api, applied, onChange }: { api: PackImportApi; app
         <input ref={input} id={`${id}-f`} type="file" accept="application/json,.json" onChange={(e) => { onPick(e.currentTarget.files?.[0]); e.currentTarget.value = ''; }} />
       </div>
       <div role="status" aria-live="polite" data-testid="pack-import-status">
-        {view.kind === 'checking' ? <p>Checking {view.name}…</p> : null}
-        {view.kind === 'invalid' ? (
+        {notice.kind === 'checking' ? <p>Checking {notice.name}…</p> : null}
+        {notice.kind === 'invalid' ? (
           <>
-            <p><strong>Not used:</strong> {view.name} failed the checks. Nothing changed.</p>
+            <p>
+              <strong>Not used:</strong> {notice.name} failed the checks.{' '}
+              {current ? <>Nothing changed: still using {current.packId} v{current.version}.</> : 'Nothing changed.'}
+            </p>
             <ul className="sd-list">
-              {[...new Set(view.reasons.map(importReasonText))].map((t) => <li key={t}>{t}</li>)}
+              {[...new Set(notice.reasons.map(importReasonText))].map((t) => <li key={t}>{t}</li>)}
             </ul>
-            <p className="sd-muted">Codes: <code>{view.reasons.join(', ')}</code></p>
+            <p className="sd-muted">Codes: <code>{notice.reasons.join(', ')}</code></p>
           </>
         ) : null}
-        {view.kind === 'accepted' ? (
-          <>
-            <p><strong>Using imported pack (candidate, not reviewed):</strong> {view.pack.packId} v{view.pack.version}</p>
+        {current ? (
+          <div data-testid="pack-import-current">
+            <p><strong>Using imported pack (candidate, not reviewed):</strong> {current.packId} v{current.version}</p>
             <dl className="sd-pack-import__id">
-              <dt>Digest</dt><dd><code title={view.pack.digest}>{short(view.pack.digest)}</code></dd>
-              <dt>For merchant</dt><dd><code>{view.pack.merchantKey}</code></dd>
-              <dt>Built</dt><dd>{day(view.pack.builtAt)}</dd>
-              <dt>Valid until</dt><dd>{day(view.pack.validTo)}</dd>
+              <dt>Digest</dt><dd><code title={current.digest}>{short(current.digest)}</code></dd>
+              <dt>For merchant</dt><dd><code>{current.merchantKey}</code></dd>
+              <dt>Built</dt><dd>{day(current.builtAt)}</dd>
+              <dt>Valid until</dt><dd>{day(current.validTo)}</dd>
               <dt>Kept</dt><dd>in this panel&rsquo;s memory only, until it closes</dd>
             </dl>
-            {view.pack.ignoredReviewState ? <p>The file says it is &ldquo;{view.pack.ignoredReviewState}&rdquo;. That is ignored: only a pack reviewed and bundled with Square Deal can be reviewed.</p> : null}
+            {current.ignoredReviewState ? <p>The file says it is &ldquo;{current.ignoredReviewState}&rdquo;. That is ignored: only a pack reviewed and bundled with Square Deal can be reviewed.</p> : null}
             {applied === false ? <p className="sd-muted">Not used on this page: it is for a different merchant, plan or region.</p> : null}
-            <button type="button" className="sd-button sd-button--secondary" onClick={() => { seq.current++; api.clearImportedPack(); setView({ kind: 'idle' }); onChange?.(); }}>Stop using this pack</button>
-          </>
+            <button type="button" className="sd-button sd-button--secondary" onClick={() => { seq.current++; api.clearImportedPack(); sync(); setNotice({ kind: 'idle' }); onChange?.(); }}>Stop using this pack</button>
+          </div>
         ) : null}
       </div>
     </section>

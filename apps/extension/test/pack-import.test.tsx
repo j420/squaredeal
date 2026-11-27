@@ -43,6 +43,7 @@ async function pick(el: HTMLElement, file: File): Promise<void> {
   // Let file.arrayBuffer() and the async importer settle.
   for (let i = 0; i < 20 && /Checking/.test(status(el)); i++) await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
 }
+const t = (el: Element | null | undefined) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
 const status = (el: HTMLElement) => (el.querySelector('[data-testid=pack-import-status]')?.textContent ?? '').replace(/\s+/g, ' ').trim();
 const json = (text: string, name = 'pack.json') => new File([text], name, { type: 'application/json' });
 
@@ -117,6 +118,56 @@ describe('PackImport (F21/F23)', () => {
     await pick(el, json(JSON.stringify(signed)));
     expect(status(el)).toContain('Using imported pack (candidate, not reviewed)');
     expect(status(el)).toContain('The file says it is “reviewed”. That is ignored');
+  });
+
+  it('good pick, then a rejected pick: the pack in use stays shown with Stop, and the controller keeps it', async () => {
+    const c = controller();
+    const el = mount(c);
+    await pick(el, json(PACK_TEXT, 'brightline.json'));
+    const digest = c.importedPack?.digest;
+    expect(digest).toBe(JSON.parse(PACK_TEXT).digest);
+    for (const bad of [json(PACK_TEXT.replace('within 72 hours', 'within 24 hours'), 'edited.json'), json(' '.repeat(MAX_PACK_BYTES + 1), 'big.json'), json('', 'empty.json')]) {
+      await pick(el, bad);
+      expect(status(el)).toContain(`Not used: ${bad.name} failed the checks. Nothing changed: still using pk_sd-fixture-shop-brightline v1.2.0.`);
+      const cur = el.querySelector('[data-testid=pack-import-current]');
+      expect(t(cur)).toContain('Using imported pack (candidate, not reviewed): pk_sd-fixture-shop-brightline v1.2.0');
+      expect([...el.querySelectorAll('button')].some((b) => b.textContent === 'Stop using this pack')).toBe(true);
+      expect(c.importedPack?.digest).toBe(digest);
+    }
+    // Stop still works after the rejections.
+    act(() => [...el.querySelectorAll('button')].find((b) => b.textContent === 'Stop using this pack')!.click());
+    expect(c.importedPack).toBeNull();
+    expect(el.querySelector('[data-testid=pack-import-current]')).toBeNull();
+  });
+
+  it('race: a good pick still being checked, then an oversize pick → the good one is never applied unseen', async () => {
+    const c = controller();
+    const el = mount(c);
+    const input = el.querySelector<HTMLInputElement>('input[type=file]')!;
+    const fire = (f: File) => { Object.defineProperty(input, 'files', { configurable: true, value: [f] }); input.dispatchEvent(new Event('change', { bubbles: true })); };
+    await act(async () => {
+      fire(json(PACK_TEXT, 'brightline.json'));
+      fire(json(' '.repeat(MAX_PACK_BYTES + 1), 'big.json'));
+    });
+    for (let i = 0; i < 30; i++) await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    expect(c.importedPack).toBeNull();
+    expect(el.querySelector('[data-testid=pack-import-current]')).toBeNull();
+    expect(status(el)).toContain('Not used: big.json failed the checks. Nothing changed.');
+  });
+
+  it('race: a good pick still being checked, then a tampered pick → neither is applied', async () => {
+    const c = controller();
+    const el = mount(c);
+    const input = el.querySelector<HTMLInputElement>('input[type=file]')!;
+    const fire = (f: File) => { Object.defineProperty(input, 'files', { configurable: true, value: [f] }); input.dispatchEvent(new Event('change', { bubbles: true })); };
+    await act(async () => {
+      fire(json(PACK_TEXT, 'brightline.json'));
+      fire(json(PACK_TEXT.replace('within 72 hours', 'within 24 hours'), 'edited.json'));
+    });
+    for (let i = 0; i < 30; i++) await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    expect(c.importedPack).toBeNull();
+    expect(el.querySelector('[data-testid=pack-import-current]')).toBeNull();
+    expect(status(el)).toContain('Not used: edited.json failed the checks. Nothing changed.');
   });
 
   it('every importer reason maps to fixed copy (no raw text echo)', () => {

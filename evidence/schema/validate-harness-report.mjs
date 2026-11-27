@@ -58,14 +58,38 @@ export function validate(schema, value, path = '$') {
   return errs;
 }
 
-/** Cross-field rules the schema cannot state with the keywords above. */
+const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+const REAL = new Set(['G0b-nano-local', 'G0c-cloud-policy']);
+/** The source a passing real run must report (copied from the SDK outcome). */
+const EXPECTED_SOURCE = { 'G0b-nano-local': 'on_device', 'G0c-cloud-policy': 'in_cloud' };
+
+/**
+ * Cross-field rules the schema cannot state with the keywords above. They stop a relabelled fake,
+ * or a run whose source was not proven, from passing as a real G0b/G0c result.
+ */
 export function semanticIssues(r) {
   const out = [];
+  const sdk = r.sdk && typeof r.sdk === 'object' ? r.sdk : {};
+  const browser = r.browser && typeof r.browser === 'object' ? r.browser : null;
   if (r.harness === 'ci-fake-adapter' && r.inferenceSource !== 'fake_adapter') out.push('ci-fake-adapter runs must report inferenceSource fake_adapter');
+  if (r.harness === 'ci-fake-adapter' && sdk.name !== 'none') out.push('ci-fake-adapter runs must report sdk.name none (no real SDK ran)');
   if (r.inferenceSource === 'fake_adapter' && r.harness !== 'ci-fake-adapter') out.push('a fake adapter result cannot be a G0b/G0c report');
-  if (r.harness === 'G0b-nano-local' && r.inferenceSource === 'in_cloud') out.push('G0b must never report in_cloud (private lane); record it as a failure, not a pass');
+  if (REAL.has(r.harness)) {
+    if (sdk.name !== 'firebase' || typeof sdk.version !== 'string' || !SEMVER.test(sdk.version)) out.push('G0b/G0c reports need sdk.name firebase with a real semver version');
+    if (typeof r.modelId === 'string' && /^fake/i.test(r.modelId)) out.push('G0b/G0c reports cannot name a fake model');
+    const expected = EXPECTED_SOURCE[r.harness];
+    if (r.outcome === 'ok' && r.inferenceSource !== expected) out.push(`an ok ${r.harness} run must report inferenceSource ${expected}; otherwise record it as failed or unavailable with a failureReason`);
+  }
+  if (r.harness === 'G0b-nano-local') {
+    if (!browser || (browser.name !== 'chrome' && browser.name !== 'chromium')) out.push('G0b reports need browser.name chrome or chromium');
+    if (r.inferenceSource === 'in_cloud') out.push('G0b must never report in_cloud (private lane); record it as a failure, not a pass');
+  }
   if (r.outcome === 'ok' && r.failureReason) out.push('ok outcome with a failureReason');
   if (r.outcome !== 'ok' && !r.failureReason) out.push('failed/unavailable outcome needs a failureReason');
+  if (typeof r.timestamp === 'string') {
+    const d = new Date(r.timestamp);
+    if (Number.isNaN(d.getTime()) || d.toISOString().replace(/\.000Z$/, 'Z') !== r.timestamp) out.push('timestamp is not a real UTC instant (it must round-trip)');
+  }
   return out;
 }
 

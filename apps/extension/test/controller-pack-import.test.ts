@@ -128,6 +128,24 @@ describe('PanelController.importPackFile (F21/F23)', () => {
     expect(packTests(c)).toBeNull();
   });
 
+  it('cancelPendingImport supersedes an import in flight and keeps the pack in use', async () => {
+    const bundled = await loadBundledPack(NOW, PACK_TEXT);
+    const c = await readyController(bundled);
+    const first = c.importPackFile(enc(PACK_TEXT));
+    c.cancelPendingImport();
+    expect(await first).toEqual({ ok: false, reasons: ['superseded'] });
+    expect(c.importedPack).toBeNull();
+    expect(packTests(c)?.trust).toBe('bundled-unreviewed');
+    // With an imported pack in use, a cancelled second import leaves the first in place.
+    await c.importPackFile(enc(PACK_TEXT));
+    const digest = c.importedPack?.digest;
+    const second = c.importPackFile(enc(PACK_TEXT));
+    c.cancelPendingImport();
+    expect(await second).toEqual({ ok: false, reasons: ['superseded'] });
+    expect(c.importedPack?.digest).toBe(digest);
+    expect(packTests(c)?.trust).toBe('imported-candidate');
+  });
+
   it('an imported pack for another merchant is accepted but applies nothing on this checkout', async () => {
     const raw = JSON.parse(PACK_TEXT) as { scope: Record<string, unknown> } & Record<string, unknown>;
     const other = { ...raw, scope: { ...raw.scope, merchantKey: 'fictional-other-shop' } };

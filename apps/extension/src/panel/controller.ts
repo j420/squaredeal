@@ -254,6 +254,12 @@ export class PanelController {
     return out;
   }
 
+  /**
+   * Drop any import still in flight without changing the pack in use (e.g. the user picked a file
+   * that the view refused from its size alone): a superseded import is never applied unseen.
+   */
+  cancelPendingImport(): void { ++this.#importSeq; }
+
   /** Stop using the imported pack; the build's bundled pack (if any) is used again. */
   clearImportedPack(): void {
     ++this.#importSeq;

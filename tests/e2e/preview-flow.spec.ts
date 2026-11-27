@@ -248,36 +248,56 @@ test('judge mutation: a preset edit and a free edit mark the result "Page change
 });
 
 /**
- * KNOWN GAP (WP1 found it; the fix is outside WP1's files). A judge's free edit of the renewal
- * clause's AMOUNT does not change the computed result: the rules extractor takes the renewal
- * amount from the plan's price line only and never reads it from an edited terms clause.
- *  - Original page + clause edited to $5.00: the page now states $119.88 (price line) AND $5.00
- *    (clause), yet the result models $119.88 alone, with no conflict shown.
- *  - "Remove the price" + clause edited to $5.00: the only amount on the page is $5.00, yet the
- *    renewal price stays "unknown" (fail closed, but the edit is ignored).
- * Expected behaviour (asserted): the edit changes the computed result — the $5.00 is modeled, or the
- * two amounts are shown as a conflict ("Depends"). Marked test.fail() so it is reported as an
- * expected failure; when extraction is fixed it will "unexpectedly pass" and must be un-marked.
+ * F28 free edit of the renewal AMOUNT. KNOWN GAP (WP1 found it; WP3 owns the extraction fix): the
+ * rules extractor takes the renewal amount from the plan's price line only and never reads it from
+ * an edited terms clause. Today's behaviour is pinned by plain passing tests, one per case; the
+ * desired behaviour is a separate test.fail() per case (expected failure until extraction is
+ * fixed — then it "unexpectedly passes" and its marker must be removed, and the today-test
+ * updated). Each case runs on its own, so one case failing never hides the other.
  */
-test.fail('KNOWN GAP F28: a free edit of the renewal amount changes the computed result (needs rules extraction of clause amounts)', async ({ page }) => {
-  const EDIT = 'Your free 7-day trial ends on Thu 3 Dec 2026, 12:00 UTC. Unless you cancel before then, your Annual plan renews automatically: you will be charged $5.00 on Thu 3 Dec 2026, 12:00 UTC and every year after that.';
-  for (const m of ['none', 'remove-price']) {
-    await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=${m}`);
-    await page.reload();
-    await check(page);
-    await confirmIntent(page);
-    const before = await observe(page, `F28 ${m} before the free edit`);
-    await page.locator('#edit-clause').selectOption('renewal');
-    await page.locator('#edit-text').fill(EDIT);
-    await page.getByRole('button', { name: 'Apply edit to the page' }).click();
-    await expect(panel(page).getByText('Page changed — check again').first()).toBeVisible({ timeout: 5_000 });
-    await check(page);
-    await expect(crash(page)).toBeVisible();
-    const after = await observe(page, `F28 ${m} after the free edit to $5.00`);
-    const pill = (await pillOf(crash(page)).textContent())?.trim();
-    expect(after.total).not.toBe(before.total);
-    expect((await crash(page).textContent())?.includes('$5.00') || pill === 'Depends').toBe(true);
-  }
+const F28_EDIT = 'Your free 7-day trial ends on Thu 3 Dec 2026, 12:00 UTC. Unless you cancel before then, your Annual plan renews automatically: you will be charged $5.00 on Thu 3 Dec 2026, 12:00 UTC and every year after that.';
+async function freeEditRenewalTo5(page: Page, m: 'none' | 'remove-price'): Promise<{ before: Record<string, string>; after: Record<string, string>; pill: string; crashText: string }> {
+  await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=${m}`);
+  await page.reload();
+  await check(page);
+  await confirmIntent(page);
+  const before = await observe(page, `F28 ${m} before the free edit`);
+  await page.locator('#edit-clause').selectOption('renewal');
+  await page.locator('#edit-text').fill(F28_EDIT);
+  await page.getByRole('button', { name: 'Apply edit to the page' }).click();
+  await expect(panel(page).getByText('Page changed — check again').first()).toBeVisible({ timeout: 5_000 });
+  await check(page);
+  await expect(crash(page)).toBeVisible();
+  const after = await observe(page, `F28 ${m} after the free edit to $5.00`);
+  return { before, after, pill: (await pillOf(crash(page)).textContent())?.trim() ?? '', crashText: (await crash(page).textContent()) ?? '' };
+}
+
+test.describe('F28 free edit of the renewal amount (web preview)', () => {
+  test('today (documented gap), original page: the clause says $5.00 but the result still models $119.88 from the price line, with no amount conflict shown', async ({ page }) => {
+    const r = await freeEditRenewalTo5(page, 'none');
+    expect(r.after.total).toContain('If you don’t cancel, up to 1 Dec 2027, 00:00 UTC=$119.88');
+    expect(r.after.total).toBe(r.before.total);
+    expect(r.crashText).not.toContain('$5.00');
+    expect(r.pill).toBe('Conflicts'); // the budget conflict; not "Depends" on the two amounts
+  });
+
+  test('today (documented gap), "Remove the price": the only amount on the page is the clause’s $5.00, yet the renewal stays unknown', async ({ page }) => {
+    const r = await freeEditRenewalTo5(page, 'remove-price');
+    expect(r.after.total).toContain('If you don’t cancel, up to 1 Dec 2027, 00:00 UTC=unknown');
+    expect(r.after.total).toBe(r.before.total);
+    expect(r.crashText).not.toContain('$5.00');
+    expect(r.pill).toBe('Depends');
+  });
+
+  test.fail('KNOWN GAP F28 (original page): the $5.00 clause changes the computed result — modeled, or shown as a conflict', async ({ page }) => {
+    const r = await freeEditRenewalTo5(page, 'none');
+    expect(r.crashText.includes('$5.00') || r.pill === 'Depends').toBe(true);
+  });
+
+  test.fail('KNOWN GAP F28 ("Remove the price"): the $5.00 clause is modeled as the renewal amount', async ({ page }) => {
+    const r = await freeEditRenewalTo5(page, 'remove-price');
+    expect(r.after.total).toContain('$5.00');
+  });
 });
 
 type AxeViolation = { id: string; impact?: string | null; nodes: { target: unknown }[] };

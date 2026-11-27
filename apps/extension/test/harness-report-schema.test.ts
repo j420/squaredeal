@@ -52,9 +52,48 @@ describe('harness report schema (F21)', () => {
   it('cross-field rules: a fake cannot pose as G0b/G0c; G0b never reports in_cloud; failures carry a reason', () => {
     expect(checkReport({ ...G0C_SHAPE, inferenceSource: 'fake_adapter' })).toContain('a fake adapter result cannot be a G0b/G0c report');
     expect(checkReport({ ...SAMPLE, inferenceSource: 'in_cloud' })).toContain('ci-fake-adapter runs must report inferenceSource fake_adapter');
-    expect(checkReport({ ...G0C_SHAPE, harness: 'G0b-nano-local', promptId: 'N1_extract' })).toContain('G0b must never report in_cloud (private lane); record it as a failure, not a pass');
+    expect(checkReport({ ...G0C_SHAPE, harness: 'G0b-nano-local', promptId: 'N1_extract', browser: { name: 'chrome', version: '138.0.1' } })).toContain('G0b must never report in_cloud (private lane); record it as a failure, not a pass');
     expect(checkReport({ ...G0C_SHAPE, outcome: 'failed', failureReason: null })).toContain('failed/unavailable outcome needs a failureReason');
     expect(checkReport({ ...G0C_SHAPE, outcome: 'unavailable', failureReason: 'capability_unavailable' })).toEqual([]);
+  });
+
+  it('a relabelled fake or an unproven source never passes as G0b/G0c', () => {
+    const G0B_SHAPE = { ...G0C_SHAPE, harness: 'G0b-nano-local', inferenceSource: 'on_device', promptId: 'N1_extract', browser: { name: 'chrome', version: '138.0.7204.0' } };
+    expect(checkReport(G0B_SHAPE)).toEqual([]);
+    const has = (r: Record<string, unknown>, msg: string) => expect(checkReport(r)).toContain(msg);
+    const SDK = 'G0b/G0c reports need sdk.name firebase with a real semver version';
+    // The committed fake sample, relabelled as G0c: sdk none, fake model, fake source.
+    const relabelled = { ...SAMPLE, harness: 'G0c-cloud-policy' };
+    has(relabelled, SDK);
+    has(relabelled, 'G0b/G0c reports cannot name a fake model');
+    has(relabelled, 'a fake adapter result cannot be a G0b/G0c report');
+    // Relabelled with the source changed too: still caught by sdk and model id.
+    has({ ...relabelled, inferenceSource: 'in_cloud' }, SDK);
+    has({ ...relabelled, inferenceSource: 'in_cloud', sdk: { name: 'firebase', version: '13.4.0' } }, 'G0b/G0c reports cannot name a fake model');
+    has({ ...G0C_SHAPE, sdk: { name: 'none', version: 'none' } }, SDK);
+    has({ ...G0C_SHAPE, sdk: { name: 'firebase', version: 'none' } }, SDK);
+    has({ ...G0C_SHAPE, modelId: 'FAKE-gemini' }, 'G0b/G0c reports cannot name a fake model');
+    // G0b needs a real browser.
+    const { browser: _b, ...noBrowser } = G0B_SHAPE;
+    void _b;
+    has(noBrowser, 'G0b reports need browser.name chrome or chromium');
+    has({ ...G0B_SHAPE, browser: { name: 'none', version: 'none' } }, 'G0b reports need browser.name chrome or chromium');
+    // ok requires the proven source; an unknown source must be recorded as a failure.
+    has({ ...G0B_SHAPE, inferenceSource: 'unknown' }, 'an ok G0b-nano-local run must report inferenceSource on_device; otherwise record it as failed or unavailable with a failureReason');
+    has({ ...G0C_SHAPE, inferenceSource: 'unknown' }, 'an ok G0c-cloud-policy run must report inferenceSource in_cloud; otherwise record it as failed or unavailable with a failureReason');
+    has({ ...G0C_SHAPE, inferenceSource: 'on_device' }, 'an ok G0c-cloud-policy run must report inferenceSource in_cloud; otherwise record it as failed or unavailable with a failureReason');
+    expect(checkReport({ ...G0B_SHAPE, inferenceSource: 'unknown', outcome: 'failed', failureReason: 'source_unproven' })).toEqual([]);
+    // ci-fake-adapter must not claim a real SDK.
+    has({ ...SAMPLE, sdk: { name: 'firebase', version: '13.4.0' } }, 'ci-fake-adapter runs must report sdk.name none (no real SDK ran)');
+  });
+
+  it('the timestamp must be a real instant that round-trips', () => {
+    const msg = 'timestamp is not a real UTC instant (it must round-trip)';
+    expect(checkReport({ ...G0C_SHAPE, timestamp: '2026-02-30T10:00:00Z' })).toContain(msg);
+    expect(checkReport({ ...G0C_SHAPE, timestamp: '2026-11-28T24:00:00Z' })).toContain(msg);
+    expect(checkReport({ ...G0C_SHAPE, timestamp: '2026-13-01T00:00:00Z' })).toContain(msg);
+    expect(checkReport({ ...G0C_SHAPE, timestamp: '2026-11-28T09:00:60Z' })).toContain(msg);
+    expect(checkReport({ ...G0C_SHAPE, timestamp: '2028-02-29T00:00:00Z' })).toEqual([]);
   });
 
   it('generic checker basics (type unions, integers, items)', () => {
