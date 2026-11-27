@@ -1,14 +1,14 @@
 {
  "note": "Summary of .reports/security/report.json (Playwright --project security, real Chromium, TEST/CONTROL builds, synthetic canaries only). Real Nano and real cloud: NOT RUN.",
  "stamp": {
-  "securitySourceHash": "523157691c4b5b158ae138b41028dc7d200f3069199ec9efb5141f4a6775e91f",
-  "reportSha256": "e2ded3c6b96449ed1fd87cab8faa3ebbb72b102a0abdf6eadc4bf84781c25bb2",
+  "securitySourceHash": "7bd49af039ba67a7e293a14e43772fde90f315605723c5a2df400426b77d8263",
+  "reportSha256": "6922c5dd4395a7585a9108a2154a9301dd7cbe02202f976693f2d18d84eda745",
   "exitCode": 0,
-  "finishedAt": "2026-11-27T05:05:57.736Z"
+  "finishedAt": "2026-11-27T05:15:40.354Z"
  },
  "stats": {
-  "startTime": "2026-11-27T05:05:17.162Z",
-  "duration": 40545.392,
+  "startTime": "2026-11-27T05:15:00.585Z",
+  "duration": 39740.822,
   "expected": 21,
   "skipped": 0,
   "unexpected": 0,
