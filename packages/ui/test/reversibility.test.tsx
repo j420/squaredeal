@@ -90,12 +90,12 @@ describe('F10 ReversibilityMap component', () => {
   it('renders an accessible table (row/column headers, caption, live region) with the oracle values', () => {
     const { container } = render(<ReversibilityMap offer={f10Offer()} intent={f10Intent()} now={F10_NOW} />);
     const table = screen.getByRole('table');
-    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['If you leave', 'Early-exit fee', 'Total paid']);
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['If you leave', 'Early-exit fee', 'Refund', 'Access until', 'Total paid — cannot be undone']);
     const rows = within(table).getAllByRole('row').slice(1);
     expect(rows).toHaveLength(12);
-    expect(rows[0]!.textContent).toMatch(/After 1 paid month.*\$110\.00.*\$130\.00/);
-    expect(rows[5]!.textContent).toMatch(/After 6 paid months.*\$60\.00.*\$180\.00/);
-    expect(rows[11]!.textContent).toMatch(/After 12 paid months.*none.*\$240\.00/);
+    expect(rows[0]!.textContent).toMatch(/After 1 paid month.*\$110\.00.*none stated.*\$130\.00/);
+    expect(rows[5]!.textContent).toMatch(/After 6 paid months.*\$60\.00.*none stated.*\$180\.00/);
+    expect(rows[11]!.textContent).toMatch(/After 12 paid months.*none.*none stated.*\$240\.00/);
     expect(container.querySelector('[aria-live="polite"]')?.contains(table)).toBe(true);
     expect(screen.getByRole('region', { name: 'Cost of leaving early' })).toBeTruthy();
     expect(container.textContent).toMatch(/Showing the first 12 payments only/);
@@ -131,5 +131,52 @@ describe('F10 ReversibilityMap component', () => {
       for (const w of ACCUSE) expect(t.toLowerCase()).not.toContain(w);
       cleanup();
     }
+  });
+});
+
+describe('F10 WP3 columns: refund, retained access, cost that cannot be undone (real engine)', () => {
+  it('access lasts to the end of the paid month (page: "until the end of the paid month"); no refund stated; total = cannot be undone', () => {
+    const v = reversibilityView({ offer: f10Offer(), intent: f10Intent(), now: F10_NOW });
+    if (v.kind !== 'rows') throw new Error(v.kind);
+    expect(v.rows[0]).toMatchObject({ access: { kind: 'at', at: '2027-02-01T00:00:00Z' }, refund: { kind: 'none', text: 'none stated' } });
+    expect(v.rows[5]).toMatchObject({ access: { kind: 'at', at: '2027-07-01T00:00:00Z' } });
+    // Each access cell equals the engine's own accessUntil for that plan.
+    for (const row of v.rows) {
+      const d = evaluate({ offer: f10Offer(), intent: { ...f10Intent(), accessUntil: f10Intent().horizonEnd }, now: F10_NOW, plans: [{ optionId: 'monthly', addOnIds: [], purchaseAt: F10_NOW, cancelRequestAt: row.cancelRequestAt }] });
+      expect(row.access).toEqual({ kind: 'at', at: d.worlds[0]?.accessUntil });
+    }
+  });
+
+  it('access end unknown on the page → "not stated", never a date', () => {
+    const offer = f10Offer();
+    const o = { ...offer, cancellation: { ...offer.cancellation, accessEnd: unk<'on_request' | 'on_completion' | 'at_period_end'>('access end') } };
+    const v = reversibilityView({ offer: o, intent: f10Intent(), now: F10_NOW });
+    if (v.kind !== 'rows') throw new Error(v.kind);
+    for (const r of v.rows) expect(r.access).toEqual({ kind: 'unknown' });
+    render(<ReversibilityMap offer={o} intent={f10Intent()} now={F10_NOW} />);
+    expect(screen.getAllByRole('row')[1]!.textContent).toMatch(/not stated/);
+  });
+
+  it('the confirmed intent is never changed by the access probe', () => {
+    const i = f10Intent();
+    const before = JSON.stringify(i);
+    reversibilityView({ offer: f10Offer(), intent: i, now: F10_NOW });
+    expect(JSON.stringify(i)).toBe(before);
+    expect(i.accessUntil).toBeUndefined();
+  });
+
+  it('extracted page facts → the map shows $130 / $180 / $240 (minimum term + 50% fee read from page text)', async () => {
+    const { compileOffer, mergeRulesAndModel, rulesExtract, validateProposal } = await import('../../extract/src/index.js');
+    const { storeMinTerm } = await import('../../extract/test/wp3-fixtures.js');
+    const { CTX, NOW } = await import('../../extract/test/fixtures.js');
+    const c = storeMinTerm();
+    const offer = (await compileOffer(mergeRulesAndModel(validateProposal(rulesExtract(c), c).proposal, null), c, CTX)).offer;
+    const intent = { id: 'i', revision: 'r', currency: 'USD' as const, horizonEnd: '2028-01-01T00:00:00Z', recurrencePolicy: 'recurring_ok' as const, explicitlyConfirmed: true as const, confirmedAt: NOW };
+    const v = reversibilityView({ offer, intent, now: NOW });
+    if (v.kind !== 'rows') throw new Error(v.kind);
+    expect(v.rows[0]?.total.text).toBe('$130.00');
+    expect(v.rows[5]?.total.text).toBe('$180.00');
+    expect(v.rows[11]?.total.text).toBe('$240.00');
+    expect(v.rows[11]?.fee.kind).toBe('none');
   });
 });
