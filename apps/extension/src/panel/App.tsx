@@ -51,6 +51,8 @@ export type LocalAi = {
   refreshCapability(): Promise<LocalCapability>;
   /** Must be called from a user gesture. */
   arm(onProgress: (fraction: number) => void): Promise<LocalCapability>;
+  /** F41: image-input availability probe only (no model object, no image, no content). Optional. */
+  pictureCapability?: () => Promise<LocalCapability>;
 };
 
 /**
@@ -331,7 +333,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
       {result && hasExitTerms(result.offer) ? (
         <ReversibilityMap offer={result.offer} intent={result.intent} now={result.verify?.computedAt ?? clock()} stale={s.phase === 'stale'} />
       ) : null}
-      {result ? <Prominence capture={result.capture} offer={result.offer} stale={s.phase === 'stale'} /> : null}
+      {result ? <Prominence capture={result.capture} offer={result.offer} stale={s.phase === 'stale'} pictureCapability={local?.pictureCapability} /> : null}
       {disarm && result ? <DisarmCard capture={result.capture} currentRevision={controller.currentRevision} api={disarm} /> : null}
       {result && result.verify ? <EvidenceHunter result={result} onUse={() => { void controller.previewSelection(); }} onConfirm={() => { void controller.applySelection(); }} onCancel={() => controller.cancelSelection()} /> : null}
       <section className="sd-card sd-panel__records" aria-label="Saved records">

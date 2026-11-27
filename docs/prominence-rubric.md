@@ -8,6 +8,9 @@ never combines them into one number, grade or verdict.
 Scope: E tier, measured subset only. The N6 local cropped-image (vision/pixel) verdict described in
 `docs/FEATURES.md` F41 is **not built and NOT RUN**: it needs real on-device multimodal Gemini Nano
 (G0b) and an accepted `data:` image CSP ADR. No image is captured and no `data:` URL is used.
+The card states the picture check's availability explicitly (see "Picture check" below); the
+measured rows are the same whatever the answer. The user-approved crop/preview/redaction pipeline is
+**not built** (see Known limits).
 **Adversarial CSS can make the rendered page differ from every figure below**; the fail-closed
 rules catch the constructs listed, not all of them.
 
@@ -33,7 +36,7 @@ boxes it already reads for the ADR-006 visibility verdict and adds, memoised per
 `getComputedStyle` reads of each text run's style parent, its pseudo-elements (`::before`,
 `::after`, `::first-line`, `::first-letter`), its ancestors, those ancestors' children up to the
 opaque background and, for table cells, the table's `col`/`colgroup`/row elements; plus one read of
-`document.fonts` per capture. Geometry: **no reads beyond the text boxes and first-line boxes (and
+`document.fonts` per capture (two passes over the same set: overrides, and web-font weights). Geometry: **no reads beyond the text boxes and first-line boxes (and
 the visibility verdict's one hit-test per on-screen run) that capture already did before F41**. No
 DOM writes, no listeners, no screenshots.
 
@@ -43,7 +46,9 @@ the others.
 
 | Metric | Source | Absent when |
 |---|---|---|
-| `fontPx` (shown as "CSS font size") | computed `font-size`, identical in every run | runs differ; any element in a run's flattened chain has `transform`, `scale`, `rotate` or `zoom` ≠ 1; a `::first-line`/`::first-letter` in the chain sets another size; any FontFace in `document.fonts` has `size-adjust` ≠ 100% or `ascent-override`/`descent-override` ≠ normal (all sizes on the page); or a run's rendered first-line height ÷ font size is outside 0.9–2.0 |
+| `fontPx` (shown as "CSS font size") | computed `font-size`, identical in every run | runs differ; any element in a run's flattened chain has `transform`, `scale`, `rotate` or `zoom` ≠ 1; a `::first-line`/`::first-letter` in the chain sets another size; any FontFace in `document.fonts` has `size-adjust` ≠ 100% or `ascent-override`/`descent-override` ≠ normal (all sizes on the page); or a run's rendered first-line height ÷ font size is outside 0.9–2.0; a run's computed `font-size-adjust` ≠ none, `font-variant-caps` ≠ normal (small caps) or `font-variant-position` ≠ normal (sub/superscript glyphs), since glyphs are then drawn at another size than `font-size`; a `::first-line`/`::first-letter` in the chain sets another font-weight, family, variation settings or font-size-adjust |
+| `fontWeight` (shown as "Font weight the page's styles set") | computed numeric `font-weight` (1–1000), identical in every run; its own component, **never folded into the size ratio** | runs differ; not an integer; a run's computed `font-variation-settings` ≠ normal; `-webkit-text-stroke-width` > 0; a `::first-line`/`::first-letter` restyles the font; **any** FontFace in `document.fonts` is variable (a weight range such as `100 900`, or variation settings) or the set cannot be read (all weights on the page); the run's first family is a web font declared in `document.fonts` with **no loaded face of exactly that weight** (the browser synthesises or substitutes it, `font-synthesis`). A first family that is not a declared web font (a local/system font) is reported as declared: whether that font has the weight or the browser imitates it is not checked |
+| `fontFamily` (shown as "Font family the page's styles name") | computed `font-family` list, whitespace-normalised, identical in every run | runs differ; a `::first-line`/`::first-letter` restyles the font; longer than 200 characters or not plain printable ASCII. Which family in the list was actually drawn is **not** known |
 | `color`, `background` (shown as declared-style contrast) | each run's declared text colour (or `-webkit-text-fill-color`) composited over the declared opaque composited background of its flattened ancestor chain, sRGB 8-bit, identical in every run | runs differ; background image/gradient or unparseable colour; `::first-line`/`::first-letter` in the chain with another colour, fill or size; `backdrop-filter`; `background-clip`/`-webkit-background-clip` `text`; `text-decoration-line` ≠ none; `-webkit-text-stroke-width` > 0; `text-shadow`; an own `outline`; an `inset` box-shadow; a `display: contents` element with a background; an `inline` element with a background over a block-level descendant on the path; a table cell whose table has `col`/`colgroup`/`tr`/`tbody`/`thead`/`tfoot` backgrounds; between the text and the opaque ancestor, a positioned, box-shadowed, outlined or negatively-margined child of a chain element, a painted `::before`/`::after`, or `mix-blend-mode` |
 | `opacity` | product of `opacity` over the flattened ancestor chain, identical in every run | runs differ; unreadable |
 | `box` | union of the snippet's text boxes, document coordinates, integer CSS px | no text box with area; any run's chain is `position: fixed` or `sticky` |
@@ -89,8 +94,25 @@ ADR-006 visibility verdict (review round 4: a round-3 verdict rule dropped visib
 4. **First screen**: for each text, on it / outside it / not measured. "Outside" does not claim the
    user scrolled; it only says the box did not overlap the first screen.
 
+5. **Font weight** (declared): each text's numeric weight with its CSS keyword name (300 light,
+   700 bold, …), a separate row that says it is not part of the size figure and that what is drawn
+   may differ (not checked). Unknown if either weight is absent. No ratio and no combination.
+6. **Font family** (declared): "the same list for both" or each list quoted; which installed font
+   was drawn is not checked.
+
 The capture's own visibility verdict is carried through: if either text was `suspicious`, the
 panel says Square Deal could not confirm it was clearly visible.
+
+## Picture check (availability only)
+
+When the user opens the card, the panel asks `LanguageModel.availability()` once for image + English
+text input (`packages/ai-local/src/preflight.ts` `checkImageCapability`): a capability guard only. No
+model object, session, download, image or page content is involved, and nothing leaves the device.
+Every answer other than `available` (unavailable, downloadable, downloading, API missing, error, a
+rejected probe, or no local AI wiring) shows "Picture check unavailable on this device. Only the
+measurements above are shown." `available` shows "Picture check: not part of this version" (the N6
+verdict is not built). The measured rows are byte-identical in every state
+(`apps/extension/test/prominence-panel.test.tsx`).
 
 ## Known limits
 
@@ -102,9 +124,23 @@ panel says Square Deal could not confirm it was clearly visible.
   anywhere among the children of the text's ancestors (up to the opaque background), links with
   underlines, and any adjusted web font make contrast or size "not measured" even when they would
   not change what is drawn. On real pages this will often say "not measured".
-- **Size scaling the checks miss.** `font-size-adjust` and other non-transform scaling between about
-  0.78× and 1.6× still pass the 0.9–2.0 line-height ratio rule. Font family and weight are not
-  accounted for, so equal CSS sizes can look different.
+- **Size scaling the checks miss.** `font-size-adjust`, small caps and sub/superscript glyph
+  variants now make the size "not measured"; other non-transform scaling between about 0.78× and
+  1.6× (e.g. `line-height` tuned to hide a size change) still passes the 0.9–2.0 line-height ratio
+  rule. Fonts of the same CSS size can look larger or smaller (x-height differs by family): the
+  declared weight and family are reported next to the size so a reader can see they differ, but
+  neither is converted into an "apparent size".
+- **Weight of local/system fonts is declared, not checked**: if the installed font lacks that weight
+  the browser may imitate it (synthetic bold) or use the nearest weight. Web fonts are checked against
+  `document.fonts` (see the table); a page that loads fonts in other ways (e.g. an `@import` the set
+  does not list yet) is still read as declared.
+- **No user-approved crop.** The crop/preview/redaction pipeline (crop to the two snippets, black out
+  input/select/textarea/contenteditable/payment/personal fields, approval bound to the PNG's
+  SHA-256, memory only) is not built. `chrome.tabs.captureVisibleTab` needs an `activeTab` grant (or
+  `<all_urls>`); the e2e harness substitutes fixture-origin `host_permissions` for the toolbar-click
+  grant, and the API refuses there ("Either the '<all_urls>' or 'activeTab' permission is
+  required"), so it cannot be proved end-to-end without widening the test manifest; showing the
+  preview also needs the image CSP decision above.
 - Mixed-style snippets report no size/colour at all, not an approximation.
 - "First screen" uses the viewport size at capture time; other devices and window sizes differ.
 - The capture never scrolls, so lazy-loaded or collapsed text is only measured as it was.
@@ -131,4 +167,14 @@ panel says Square Deal could not confirm it was clearly visible.
   `colbg-control` and `sizeadjustctl` for the table and font cases; `prominence-rf5-*.html` (round
   5, dark vs light color-scheme) are pairs; `prominence-xr5-{meta,metalightdark}.html` (round 6)
   have `-control` pages with `content="light"`. The round-4 regression pages `prominence-zfl-*.html` /
-  `prominence-rf41h-*.html` must capture exactly like their unstyled control.
+  `prominence-rf41h-*.html` must capture exactly like their unstyled control. Font weight/family
+  and size-chain probes `prominence-f41w-*.html`: `weight` (bold 700 headline vs light 300 renewal,
+  same CSS size: both weights measured, size "about the same"), `variable` (weight-range
+  @font-face: no weight anywhere), `synth` (web font with only a 400 face declared 700: renewal
+  weight not measured) with `synth-control` (a real 700 face: measured), `fvs`
+  (font-variation-settings), `fsa` (font-size-adjust) and `smallcaps` (size not measured; weight
+  still measured).
+- `apps/extension/test/capture-metrics.test.ts` also covers the weight/family rules (variable,
+  synthesised, unloaded and variation-set faces, mixed runs, pseudo-element restyles, family bounds)
+  and the size-chain rules; `packages/ai-local/test/image-capability.test.ts` covers the picture-check
+  probe (labelled CI fake LanguageModel: image input requested, every state mapped, no session, no fetch).
