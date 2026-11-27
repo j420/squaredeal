@@ -14,6 +14,7 @@ import { compileOffer, mergeRulesAndModel, rulesExtract, validateProposal } from
 import { ABSENCE_NOT_CONFIRMED } from '../src/compile.js';
 import { CTX, NOW } from './fixtures.js';
 import { storeMemberMonthly, storeMinTerm } from './wp3-fixtures.js';
+import { realStoreCapture } from './wp3-round5-real.js';
 
 async function compile(c: CaptureResult) {
   return (await compileOffer(mergeRulesAndModel(validateProposal(rulesExtract(c), c).proposal, null), c, CTX)).offer;
@@ -126,5 +127,25 @@ describe('B3: an intro-limited or conditional renewal price is never the indefin
       expect(o.d.state).not.toBe('SUPPORTED_IN_MODEL');
       expect(o.totals).not.toContain('6500');
     });
+  }
+});
+
+describe('B1 on REAL store captures (wp3-round5-real.ts): honest pages keep the evidenced absences; a rider breaks them', () => {
+  for (const s of ['trial-annual-a', 'stream-monthly-b', 'stream-monthly-c'] as const) {
+    it(`${s}: every option keeps "no minimum term" / "no cancellation fee" (as on main)`, async () => {
+      const c = realStoreCapture(s);
+      const o = (await compileOffer(mergeRulesAndModel(validateProposal(rulesExtract(c), c).proposal, null), c, { ...CTX, now: c.capturedAt })).offer;
+      for (const op of o.options) {
+        expect(op.minimumTermPeriods.kind).toBe('not_applicable');
+        expect(op.exitFee.kind).toBe('not_applicable');
+      }
+    });
+    for (const rider of B1_SENTENCES) {
+      it(`${s} + "${rider}" → no option keeps both absences`, async () => {
+        const c = add(realStoreCapture(s), rider);
+        const o = (await compileOffer(mergeRulesAndModel(validateProposal(rulesExtract(c), c).proposal, null), c, { ...CTX, now: c.capturedAt })).offer;
+        for (const op of o.options) expect(op.minimumTermPeriods.kind === 'not_applicable' && op.exitFee.kind === 'not_applicable').toBe(false);
+      });
+    }
   }
 });

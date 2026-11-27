@@ -104,8 +104,9 @@ page)". These rows are candidates only and never change the main result.
    until (UTC, optional)*, for example `2026-12-02T12:00` (the exit plan then says **Depends**); with
    the step 3 requirements alone it does not. *Remove the price* turns the result into **Depends**. The
    other presets are not recorded as outcome changes. A free edit that changes the renewal clause to
-   $5.00 is a known gap (see known-limitations): the result stays modelled on the $119.88 price line,
-   and with *Remove the price* as well the renewal stays unknown (**Depends**); the $5.00 is not read.
+   $5.00 is a known gap (see known-limitations): the $5.00 is not read as the renewal; the projected
+   total becomes unknown (the page now has an amount we did not check), and with *Remove the price* as
+   well the renewal stays unknown (**Depends**).
 9. **Reset this scenario and the demo clock** restores the page (the panel then shows *Page changed*).
 
 **Plain-language view (F30).** After step 3, open **Plain-language view of the terms**. A restatement

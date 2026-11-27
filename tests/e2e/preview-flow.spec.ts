@@ -275,12 +275,15 @@ async function freeEditRenewalTo5(page: Page, m: 'none' | 'remove-price'): Promi
 }
 
 test.describe('F28 free edit of the renewal amount (web preview)', () => {
-  test('today (documented gap), original page: the clause says $5.00 but the result still models $119.88 from the price line, with no amount conflict shown', async ({ page }) => {
+  // WP3 round 5 (B1): the edited clause now carries an amount the rules do not read, so the page's
+  // "no minimum term" / "no cancellation fee" are no longer confirmed and the projection fails closed
+  // (unknown) instead of silently modelling $119.88. The $5.00 itself is still not modelled (gap).
+  test('today (documented gap), original page: the clause says $5.00; the $5.00 is not modelled, and the projection is no longer the silent $119.88 (unknown)', async ({ page }) => {
     const r = await freeEditRenewalTo5(page, 'none');
-    expect(r.after.total).toContain('If you don’t cancel, up to 1 Dec 2027, 00:00 UTC=$119.88');
-    expect(r.after.total).toBe(r.before.total);
+    expect(r.before.total).toContain('If you don’t cancel, up to 1 Dec 2027, 00:00 UTC=$119.88');
+    expect(r.after.total).toContain('If you don’t cancel, up to 1 Dec 2027, 00:00 UTC=unknown');
     expect(r.crashText).not.toContain('$5.00');
-    expect(r.pill).toBe('Conflicts'); // the budget conflict; not "Depends" on the two amounts
+    expect(r.pill).toBe('Conflicts'); // the budget conflict; never a definite pass
   });
 
   test('today (documented gap), "Remove the price": the only amount on the page is the clause’s $5.00, yet the renewal stays unknown', async ({ page }) => {

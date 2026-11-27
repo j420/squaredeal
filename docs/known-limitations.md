@@ -73,8 +73,9 @@ It does not mean it failed.
   the *effective-time* and *access-clause* presets on trial A and an unchanged outcome for the
   *paraphrase* preset. The other presets are not recorded as outcome changes. Real Nano on mutated text
   is NOT RUN. **Renewal amount in a terms clause is not read** (known gap): a free edit that changes
-  the clause to $5.00 leaves the result modelled on the $119.88 price line, with no amount conflict
-  shown; with *Remove the price* the renewal stays unknown ("Depends"). Reading the "Unless you cancel
+  the clause to $5.00 is not modelled as a $5.00 renewal. The projection then becomes unknown (the
+  unread amount means the page's "no minimum term / no cancellation fee" is no longer confirmed),
+  where main kept showing $119.88; with *Remove the price* the renewal stays unknown ("Depends"). Reading the "Unless you cancel
   before then, …" clause was tried in wave 7 and reverted in review round 5, because it also exposed
   intro-limited or conditional prices ("$5.00/month for the first 3 months") as the indefinite renewal.
 - Consent Replay (F14) is mounted in both the web preview and the extension panel (since 66f5e0a). Promise Tests (F03),

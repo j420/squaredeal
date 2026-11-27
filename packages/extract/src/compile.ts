@@ -452,12 +452,17 @@ export const STATED_NOT_CHECKED = 'stated on the page but not checked: a term or
  * is left of that sentence still counts. Otherwise the absence becomes unknown (ABSENCE_NOT_CONFIRMED).
  */
 export const ABSENCE_NOT_CONFIRMED = 'absence not confirmed: other text on the page mentions a cost, amount, period or commitment that was not checked';
-export const ABSENCE_SIGNAL_RE = new RegExp([
+const ABS_ALWAYS_RE = new RegExp([
   String.raw`[$€£¥₹%]`,
-  String.raw`\b(?:usd|eur|gbp|inr|jpy|dollars?|euros?|pounds?|cents?|rupees?)\b`,
-  String.raw`\b(?:hours?|days?|daily|weeks?|weekly|fortnight\w*|months?|monthly|quarters?|quarterly|years?|yearly|annual\w*|biennial\w*|period\w*|term|terms|duration|until|through|throughout)\b`,
-  String.raw`\b(?:fee|fees|charg\w*|cost\w*|pay\w*|paid|owe\w*|owing|balance|penalt\w*|admin\w*|commit\w*|contract\w*|must|stay\w*|remain\w*|minimum|forfeit\w*|deposit\w*|bill\w*|deduct\w*|lock\w*|oblig\w*|bound|binding|surcharge\w*|levy|levied|liable|instal\w*)\b`,
+  String.raw`\b(?:usd|eur|gbp|inr|jpy|dollars?|euros?|pounds?|cents?|rupees?|bucks?)\b`,
+  String.raw`\b(?:hours?|days?|daily|weeks?|weekly|fortnight\w*|months?|monthly|quarters?|quarterly|years?|yearly|annual\w*|biennial\w*|period\w*|term|duration|until|through|throughout)\b`,
+  String.raw`\b(?:owe\w*|owing|balance|penalt\w*|admin\w*|commit\w*|contract\w*|must|stay\w*|remain\w*|minimum|forfeit\w*|deposit\w*|deduct\w*|lock\w*|oblig\w*|bound|binding|surcharge\w*|levy|levied|liable|instal\w*)\b`,
 ].join('|'), 'u');
+/** Generic money words ("payments", "charges and fees") signal a cost only with a number, or an exit / timing / extra-charge word in the same sentence. */
+const ABS_WEAK_RE = /\b(?:fee|fees|charg\w*|cost\w*|pay\w*|paid|bill\w*)\b/u;
+const ABS_CONTEXT_RE = /\p{Nd}|\b(?:cancel\w*|end|ends|ending|ended|stop\w*|leav\w*|exit\w*|terminat\w*|clos\w*|quit\w*|early|downgrad\w*|switch\w*|before|during|within|after|apply|applies|applied|may|might|additional|extra|plus|also|kept|retain\w*|due|unless|if|when|once|upon|on)\b/u;
+/** The broad, fail-closed exit / commitment signal for text the rules did not read (round 5, B1). */
+export const ABSENCE_SIGNAL_RE = { test: (t: string): boolean => ABS_ALWAYS_RE.test(t) || (ABS_WEAK_RE.test(t) && ABS_CONTEXT_RE.test(t)) };
 /**
  * In a sentence the rules READ for an accepted fact (price, trial, renewal, cancellation), the read
  * quotes and any amount equal to an accepted price on the page are set aside; what is left still fails
@@ -468,7 +473,7 @@ export const CONSUMED_RESIDUAL_SIGNAL_RE = new RegExp([
   String.raw`(?:\p{Nd}[\p{Nd}.,]*|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|\w+ty|\w+ty-\w+|hundred|thousand|several|few))\s?-?\s?(?:usd|eur|gbp|inr|jpy|dollars?|euros?|pounds?|cents?|rupees?|bucks?)\b|\b(?:usd|eur|gbp|inr|jpy)\s?\p{Nd}`,
   String.raw`\p{Nd}[\p{Nd}.,]*\s?-?\s?(?:hours?|days?|weeks?|months?|mos?|years?|yrs?)\b`,
   String.raw`\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|\w+ty|\w+ty-\w+|several|few|many)\s?-?\s?(?:hours?|days?|weeks?|months?|years?)\b`,
-  String.raw`\b(?:for|over|during|throughout|within|after|until|till|through)\b[^.!?;]{0,24}?\b(?:weeks?|months?|years?|term|period|duration)\b`,
+  String.raw`\b(?:for|over|during|throughout|within|until|till|through)\b[^.!?;]{0,24}?\b(?:weeks?|months?|years?|term|period|duration)\b`,
   String.raw`\b(?:fee|fees|cost\w*|owe\w*|owing|balance|penalt\w*|admin\w*|commit\w*|contract\w*|must|stay\w*|remain\w*|minimum|at least|forfeit\w*|deposit\w*|deduct\w*|surcharge\w*|levy|levied|liable|oblig\w*|lock\w*|bound|binding|early|exit\w*|leav\w*|terminat\w*|quit\w*|closure|extra|additional|plus|penal\w*)\b`,
 ].join('|'), 'u');
 const MONEY_TOKEN_RE = /[$€£]\s?\d[\d,]*(?:\.\d{1,2})?/g;
@@ -903,10 +908,10 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     ];
     for (const [f, claimsOf] of fieldFacts) if (det(f)) { refsOf(f).forEach(put); for (const oc of own) claimsOf(oc).flat().forEach((c) => put(c.cite)); }
     if (det(o.fixedCharges)) b.seriesConsumed.forEach(put);
-    if (o.dueNow.kind === 'observed') accepted.add(o.dueNow.value.minor);
-    if (o.recurring.kind === 'observed') accepted.add(o.recurring.value.amount.minor);
-    if (o.fixedCharges.kind === 'observed') accepted.add(o.fixedCharges.value.amount.minor);
-    for (const a of addOns) if (a.amount.kind === 'observed') accepted.add(a.amount.value.minor);
+    if (isDeterminate(o.dueNow)) accepted.add(o.dueNow.value.minor);
+    if (isDeterminate(o.recurring)) accepted.add(o.recurring.value.amount.minor);
+    if (isDeterminate(o.fixedCharges)) accepted.add(o.fixedCharges.value.amount.minor);
+    for (const a of addOns) if (isDeterminate(a.amount)) accepted.add(a.amount.value.minor);
     if (isDeterminate(o.recurring)) { const tv = distinctValues(b.trial); if (tv.length === 1) trialDays.add(tv[0] as number); }
   }
   const labels = [...built.map((x) => x.option.label), ...src.addOns.map((a) => a.label)];
