@@ -52,6 +52,9 @@ export type PackBuild = { ok: true; pack: PolicyPack; json: string; trust: PackT
 export async function assemblePack(doc: PublicDoc, c1: CloudRun<ClauseFactValidation>, c2: CloudRun<ScenarioValidation> | null, now: Instant): Promise<PackBuild> {
   if (c1.docId !== doc.id || (c2 !== null && c2.docId !== doc.id)) return { ok: false, issues: ['run_document_mismatch'] };
   if (!c1.validation) return { ok: false, issues: ['no_valid_c1_output'] };
+  // F21: an irrelevant document (e.g. a shipping FAQ) yields no validated fact and no validated
+  // test candidate. No pack is built from it, so nothing can be exported or applied anywhere.
+  if (c1.validation.accepted.length === 0 && (c2?.validation?.accepted.length ?? 0) === 0) return { ok: false, issues: ['no_relevant_terms'] };
   const region = c1.validation.accepted.find((f) => f.key === 'scope.region')?.value;
   const scope = scopeFor(doc.id, now, typeof region === 'string' ? region : undefined);
   if (!scope) return { ok: false, issues: ['no_scope_for_document'] };

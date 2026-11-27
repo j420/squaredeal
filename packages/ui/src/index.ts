@@ -18,7 +18,7 @@ export { ExitPlan } from './components/ExitPlan.js';
 export { Clarification, type ClarificationProps } from './components/Clarification.js';
 export { ProvenanceStrip } from './components/ProvenanceStrip.js';
 export { PrivacyMeter } from './components/PrivacyMeter.js';
-export { IntentForm, intentSummary, utcFromLocalInput, type IntentDraft, type IntentFormProps } from './components/IntentForm.js';
+export { IntentForm, INTENT_REGIONS, intentSummary, utcFromLocalInput, type IntentDraft, type IntentFormProps } from './components/IntentForm.js';
 export { BeforeYouPay, type BeforeYouPayProps } from './components/BeforeYouPay.js';
 export { PlainLanguageView, type PlainLanguageViewProps } from './components/PlainLanguageView.js';
 export { DecisionFlow, type CaptureStatus, type DecisionFlowProps } from './components/DecisionFlow.js';

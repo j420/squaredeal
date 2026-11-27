@@ -1,0 +1,48 @@
+/**
+ * F21 "Irrelevant FAQ rejected": a public shipping FAQ with no subscription terms, put through
+ * C1 → C2 → the real validator with a labelled FAKE generator (test-only, not real inference) whose
+ * replies are plausible but off-topic, yields zero accepted items, no pack and nothing to export.
+ */
+import { describe, expect, it } from 'vitest';
+import { PUBLIC_CORPUS } from '@sd/ai-cloud';
+import { assemblePack, packExportFile, runC1, runC2 } from '../src/logic.js';
+import { FAKE_C1_FAQ, FAKE_C2_FAQ, fakeGenerator } from './fake-generator.js';
+
+const FAQ = PUBLIC_CORPUS.find((d) => d.id === 'fictional-parcel-shipping-faq-v1')!;
+const FIT = PUBLIC_CORPUS[0]!;
+const clock = () => Date.parse('2026-11-26T10:00:00Z');
+const NOW = '2026-11-26T10:00:00Z';
+
+describe('F21 irrelevant public document (fake adapter, not real inference)', () => {
+  it('the FAQ is allowlisted, synthetic and states no subscription terms', () => {
+    expect(FAQ).toBeDefined();
+    expect(FAQ.title).toMatch(/synthetic/);
+    expect(FAQ.text).not.toMatch(/subscri|renew|cancel|trial|membership/i);
+  });
+
+  it('every off-topic item is rejected; no pack is assembled; export is refused', async () => {
+    const gen = fakeGenerator({ C1_interpretPublicPolicy: FAKE_C1_FAQ, C2_generateTestCandidates: FAKE_C2_FAQ });
+    const c1 = await runC1(gen, 'gemini-3.5-flash-lite', FAQ, clock);
+    expect(c1.validation!.accepted).toEqual([]);
+    expect(c1.validation!.facts.every((f) => !f.ok)).toBe(true);
+    const c2 = await runC2(gen, 'gemini-3.5-flash-lite', FAQ, c1.validation!.accepted, clock);
+    expect(c2.validation!.accepted).toEqual([]);
+    const p = await assemblePack(FAQ, c1, c2, NOW);
+    expect(p).toEqual({ ok: false, issues: ['no_relevant_terms'] });
+    expect(packExportFile(p)).toEqual({ ok: false, reason: 'not_built' });
+    // Without C2 as well.
+    expect(await assemblePack(FAQ, c1, null, NOW)).toEqual({ ok: false, issues: ['no_relevant_terms'] });
+  });
+
+  it('control: a relevant document with zero C1 facts but accepted C2 candidates is not refused as irrelevant', async () => {
+    const gen = fakeGenerator({
+      C1_interpretPublicPolicy: { clauseFacts: [], ambiguities: [] },
+      C2_generateTestCandidates: { scenarioCandidates: [{ template: 'cancel_timing', variables: { requestAnchor: 'trial_end', requestOffsetSec: '-86400', processingSec: '259200', hypothesis: null }, evidenceQuotes: ['Unless cancelled, the membership renews automatically at $119.88 per year when the trial ends.', 'Cancellation requests are processed within 72 hours of receipt.'], rationale: 'One day before the trial ends.' }] },
+    });
+    const c1 = await runC1(gen, 'gemini-3.5-flash-lite', FIT, clock);
+    const c2 = await runC2(gen, 'gemini-3.5-flash-lite', FIT, [], clock);
+    expect(c2.validation!.accepted.length).toBe(1);
+    const p = await assemblePack(FIT, c1, c2, NOW);
+    expect(p.ok ? [] : p.issues).not.toContain('no_relevant_terms');
+  });
+});

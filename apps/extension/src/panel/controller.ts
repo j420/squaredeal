@@ -574,8 +574,10 @@ export class PanelController {
       try { verify = evaluate({ ...input, unavailable: true }); } catch { verify = null; }
       return { verify, plan: null, total: null, packTests: null, packNotUsed: null, cancelAt, promiseTests: null, unavailable };
     }
-    const notUsed = this.#packNotUsed(offer, now);
-    return { ...base, packTests: notUsed ? null : this.#packTests(offer, intent, now), packNotUsed: notUsed, promiseTests: promiseTestsFor(offer, intent, now, capture, evidence), unavailable: null };
+    // F21: the pack's scope is judged against the offer plus the region the user confirmed (local only).
+    const scoped = packScopeOffer(offer, intent);
+    const notUsed = scoped ? this.#packNotUsed(scoped, now) : null;
+    return { ...base, packTests: notUsed || !scoped ? null : this.#packTests(scoped, intent, now), packNotUsed: notUsed, promiseTests: promiseTestsFor(offer, intent, now, capture, evidence), unavailable: null };
   }
 
   /**
@@ -625,6 +627,21 @@ export class PanelController {
       };
     } catch { return null; }
   }
+}
+
+/**
+ * F21: the offer as the pack scope check sees it. The region comes ONLY from the user's confirmed
+ * intent (never inferred from IP, locale or the page) and is used here, on this device, to decide
+ * whether a region-scoped public pack applies. No region stated → the offer keeps no region, so a
+ * region-scoped pack stays 'unknown' and its facts are never merged (fail closed). A region the page
+ * itself states that disagrees with the user's → null: the pack is not applied at all (never guessed).
+ * Only the pack check uses this; the decision, total and exit plan use the compiled offer unchanged.
+ */
+export function packScopeOffer(offer: Offer, intent: Intent): Offer | null {
+  const r = intent.region;
+  if (r === undefined) return offer;
+  if (offer.scope.region !== undefined) return offer.scope.region === r ? offer : null;
+  return { ...offer, scope: { ...offer.scope, region: r } };
 }
 
 /**

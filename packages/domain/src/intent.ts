@@ -18,6 +18,12 @@ export const IntentSchema = z.strictObject({
   recurrencePolicy: RecurrencePolicySchema,
   /** Consumer needs access at least until this instant (exclusive end not required). */
   accessUntil: InstantSchema.optional(),
+  /**
+   * F21: the region the USER chose (ISO 3166-1 alpha-2), only to decide locally whether a
+   * region-scoped public pack applies to this purchase. Never inferred (IP, locale, page) and never
+   * sent anywhere; absent = not stated, so a region-scoped pack stays unknown (fail closed).
+   */
+  region: z.string().regex(/^[A-Z]{2}$/).optional(),
   explicitlyConfirmed: z.literal(true),
   confirmedAt: InstantSchema,
 }).refine((i) => (i.maxTotal === undefined || i.maxTotal.currency === i.currency) && (i.maxExitFee === undefined || i.maxExitFee.currency === i.currency), {

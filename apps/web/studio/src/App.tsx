@@ -4,11 +4,12 @@
  * with no Firebase config the page says so and offers no AI output at all.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { PUBLIC_CORPUS, type PublicDoc } from '@sd/ai-cloud';
+import { PUBLIC_CORPUS, PublicCloudModel, type PublicDoc } from '@sd/ai-cloud';
 import type { CloudStatus } from './firebase.js';
 import { assemblePack, compare, packExportFile, runC1, runC2, toInstant, type CloudRun, type Comparison, type PackBuild } from './logic.js';
 import type { ClauseFactValidation, ItemVerdict, ScenarioValidation } from './deps.js';
 import { DEMO_CASES } from './demo.js';
+import { buildRunLog, FAKE_LABEL } from './runlog.js';
 import { PACK_TRUST_LABEL, packFingerprint } from '@sd/ui';
 import type { PackTrust } from '@sd/domain';
 
@@ -122,6 +123,17 @@ export function App({ cloud, clock }: Props) {
   const [download, setDownload] = useState<string | null>(null);
 
   useEffect(() => () => { if (download) URL.revokeObjectURL(download); }, [download]);
+  // F22: the run log of the runs shown (own-origin blob, saved only on click; nothing is sent).
+  // A PublicCloudModel instance is the real adapter; anything else is written as a fake adapter.
+  const adapterKind = cloud.state === 'ready' && cloud.model instanceof PublicCloudModel ? 'firebase-ai-logic' : 'fake';
+  const runLog = useMemo(() => buildRunLog(adapterKind, c1, c2), [adapterKind, c1, c2]);
+  const [runLogUrl, setRunLogUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!runLog.ok) { setRunLogUrl(null); return undefined; }
+    const url = URL.createObjectURL(new Blob([runLog.json], { type: 'application/json' }));
+    setRunLogUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [runLog]);
   // The document currently selected, readable after an await (state closures are stale).
   const docRef = useRef(docId);
   const reset = (id: string) => { docRef.current = id; setDocId(id); setC1(null); setC2(null); setPack(null); setComparison(null); setDownload(null); };
@@ -216,7 +228,9 @@ export function App({ cloud, clock }: Props) {
         <section className={`col ${step === 4 ? 'active' : ''}`} aria-labelledby="h4-pack">
           <h2 id="h4-pack">4. Pack</h2>
           {!pack ? <p className="muted">No pack built yet.</p> : !pack.ok ? (
-            <p className="fail">✗ Pack not built: <code>{pack.issues.join(', ')}</code></p>
+            pack.issues.includes('no_relevant_terms')
+              ? <p className="fail" role="status">✗ Not relevant: no subscription, renewal, cancellation or region term in this document passed the validator, so no pack was built and nothing can be exported (<code>no_relevant_terms</code>).</p>
+              : <p className="fail">✗ Pack not built: <code>{pack.issues.join(', ')}</code></p>
           ) : (
             <>
               <dl>
@@ -242,6 +256,15 @@ export function App({ cloud, clock }: Props) {
         </section>
       </main>
 
+      {runLog.ok && runLogUrl ? (
+        <section className="runlog" aria-label="Run log">
+          <a className="button" href={runLogUrl} download={runLog.filename}>Download run log (synthetic only)</a>
+          <p className="muted">
+            {adapterKind === 'fake' ? <><strong>{FAKE_LABEL}.</strong> </> : null}
+            Records this run&rsquo;s raw cloud replies, the source the adapter reported, the model and prompt versions, and every accepted and rejected item with its reasons, so it can be replayed. No keys, tokens or request headers are included. Saved on your device only.
+          </p>
+        </section>
+      ) : null}
       {comparison && pack?.ok ? <ComparisonPanel comparison={comparison} trust={pack.trust} /> : (
         <section className="comparison" aria-label="Comparison">
           <h2>Baseline vs cloud</h2>
