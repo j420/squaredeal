@@ -52,6 +52,7 @@ const REASON_LABEL: Readonly<Record<string, string>> = {
   offer_has_no_evidenced_trial: 'this checkout doesn’t show a free trial (it charges today or doesn’t renew)',
   trial_end_not_evidenced: 'when the trial ends couldn’t be read from this page',
   next_charge_not_evidenced: 'the next charge date couldn’t be read from this page',
+  offer_has_no_next_charge: 'this checkout states there is no next charge (it doesn’t renew and has no other charges)',
   intent_has_no_access_need: 'you did not say you need access until a date',
   request_outside_horizon: 'the test date falls outside the period you check',
   selected_option_missing: 'no plan is selected on this checkout',

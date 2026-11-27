@@ -33,6 +33,14 @@ export const SnippetSchema = z.strictObject({
    * holds possibly-hidden text. Absent = no such block (the usual case). Structural only.
    */
   block: z.number().int().min(0).max(100000).optional(),
+  /**
+   * ADR-0010: `true` when, in the FULL capture before the bounded snippet selection, a wholly
+   * possibly-hidden block with a letter or digit is this snippet's neighbour in document order
+   * (skipping policy-link duplicates, symbol-only text and hidden runs of a mixed block). Set before
+   * truncation so the caps can never drop the evidence that makes a fact unreliable. Absent = no.
+   * Like `block`, a lone flag is enough: its hidden partner may have been dropped by the caps.
+   */
+  nearHidden: z.literal(true).optional(),
 });
 export type Snippet = z.infer<typeof SnippetSchema>;
 

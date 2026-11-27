@@ -181,8 +181,16 @@ This is deliberately fail-closed, and it has these effects:
   the last captured snippet unreliable.
 - Evidence Hunter selections are appended after the checkout text. If the checkout ends with a wholly hidden block
   that has words, the first applied selection is treated as its neighbour and becomes unknown.
+- It follows every evidence reference of a fact, including supporting ones. For example, a skip link or a visually-hidden
+  heading next to the plan heading makes the renewal unknown on an otherwise honest page. No benign-pattern blocklist is
+  used, because nothing can tell such text from a hidden qualifier.
+- The capture limits (200 snippets, 40 possibly-hidden ones) can drop the hidden text itself, but not the marker on its
+  visible neighbour. The fact is still downgraded, and the capture is reported as incomplete.
 - Hidden text further away, in another block and not next to any cited text, does not downgrade facts. It is only
   reported page-wide ("a term we can't model yet") when it mentions prices, renewal, trials, fees or cancelling.
+- Text the capture never reads at all can still hide a qualifier. This includes shadow-root internals, iframes, `::before` and
+  `::after` content, `visibility:hidden` text and `title` tooltips. ADR-0010 cannot see such text. Wider capture coverage is a
+  separate follow-up.
 
 ## Records and reminders
 

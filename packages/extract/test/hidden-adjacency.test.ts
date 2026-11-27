@@ -70,6 +70,32 @@ describe('ADR-0010 repro: a qualifier in possibly-hidden text', () => {
   });
 });
 
+describe('ADR-0010 review (8559c00): caps and transparent neighbours', () => {
+  const PRICE: S = { id: 'p', role: 'price', text: 'Try 7 days free, then $119.88 per year' };
+  const QUAL: S = { id: 'q', role: 'other', text: 'for the first year only.', vis: 'suspicious' };
+  it('a lone `block` (its hidden partner dropped by the capture caps) still downgrades the price', async () => {
+    const c = withBlock(capture([...HEAD, PRICE, ...TAIL]), ['ev_p'], 2);
+    expect(shadowedEvidence(c).has('ev_p')).toBe(true);
+    expect((await compiled(c)).offer.options[0]?.recurring.kind).toBe('unknown');
+  });
+  it('a lone `nearHidden` (wholly hidden neighbour dropped by the caps) still downgrades the price', async () => {
+    const base = capture([...HEAD, PRICE, ...TAIL]);
+    const c = CaptureResultSchema.parse({ ...base, snippets: base.snippets.map((s) => (s.evidenceId === 'ev_p' ? { ...s, nearHidden: true } : s)) });
+    expect(shadowedEvidence(c).has('ev_p')).toBe(true);
+    expect((await compiled(c)).offer.options[0]?.recurring.kind).toBe('unknown');
+  });
+  it('v14: a visible symbol-only separator between the price and a wholly hidden block is transparent', async () => {
+    const c = capture([...HEAD, PRICE, { id: 'sep', role: 'other', text: '·' }, QUAL, ...TAIL]);
+    expect(shadowedEvidence(c).has('ev_p')).toBe(true);
+    expect((await compiled(c)).offer.options[0]?.recurring.kind).toBe('unknown');
+  });
+  it('v15: a policy-link duplicate between the price and a wholly hidden block is transparent', async () => {
+    const c = capture([...HEAD, { ...PRICE, text: 'Try 7 days free, then $119.88 per year. See terms' }, { id: 'pl', role: 'policy_link', text: 'See terms (link: /terms.html)' }, QUAL, ...TAIL]);
+    expect(shadowedEvidence(c).has('ev_p')).toBe(true);
+    expect((await compiled(c)).offer.options[0]?.recurring.kind).toBe('unknown');
+  });
+});
+
 describe('ADR-0010 does not over-trigger', () => {
   it('a suspicious snippet in another block, far from every cited snippet, changes no fact', async () => {
     const footer: S = { id: 'foot', role: 'other', text: 'Brightline is a fictional product used for testing.' };

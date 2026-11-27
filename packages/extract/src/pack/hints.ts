@@ -104,7 +104,10 @@ function anchorInstant(option: OfferOption, anchor: 'purchase' | 'trial_end' | '
   }
   const fixed = isDeterminate(option.fixedCharges) ? resolveRef(option.fixedCharges.value.first, purchaseAt, zone) : null;
   const cands = [rec, fixed].filter((x): x is Instant => x !== null && x > purchaseAt).sort();
-  return cands[0] !== undefined ? { at: cands[0] } : { reason: 'next_charge_not_evidenced' };
+  if (cands[0] !== undefined) return { at: cands[0] };
+  // Evidenced absence of every further charge is not the same as an unreadable next charge.
+  if (option.recurring.kind === 'not_applicable' && option.fixedCharges.kind === 'not_applicable') return { reason: 'offer_has_no_next_charge' };
+  return { reason: 'next_charge_not_evidenced' };
 }
 
 const ENUMS: Readonly<Record<'effectiveOn' | 'accessEnd' | 'inclusivity', readonly string[]>> = {

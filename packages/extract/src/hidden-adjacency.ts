@@ -5,10 +5,13 @@
  * definite: "then $119.88 per year" + an imperceptible "for the first year only." must not be read
  * as an unqualified annual renewal, when the same qualifier in visible text makes the price unknown.
  *
- * A visible snippet is SHADOWED when a suspicious snippet that carries a letter or digit is
- *  - in the same rendered text block (capture `block`, present only on blocks that mix both), or
- *  - a whole possibly-hidden block (no `block` linkage) that is its immediate neighbour in document
- *    order (the previous or next snippet, skipping hidden runs that belong to another mixed block).
+ * A visible snippet is SHADOWED when
+ *  - it carries capture `block` (its rendered block mixes visible and possibly-hidden text) or
+ *    `nearHidden` (a wholly hidden block was its neighbour) — both set by the capture BEFORE the
+ *    bounded selection, so a lone flag counts even when the caps dropped the hidden partner; or
+ *  - a wholly possibly-hidden snippet with a letter or digit is its immediate neighbour in document
+ *    order among the captured snippets, skipping policy-link duplicates, symbol-only text and
+ *    hidden runs linked to a mixed block (defence in depth for captures without the flags).
  * Hidden text inside a mixed block qualifies that block only; a wholly hidden block may qualify the
  * text on either side of it.
  * Every offer fact whose evidence refs touch a shadowed snippet is downgraded: observed / derived /
@@ -27,22 +30,19 @@ const CARRIES_WORDS = /[\p{L}\p{N}]/u;
 /** Evidence ids of visible snippets that have possibly-hidden text in their block or next to them. */
 export function shadowedEvidence(capture: Pick<CaptureResult, 'snippets'>): ReadonlySet<string> {
   const seen = new Set<string>();
-  // Symbol-only suspicious runs are transparent: left out entirely, so one placed between cited text
-  // and a worded hidden run cannot hide that run from the neighbour check (monotonicity).
   const snippets = capture.snippets.filter((s) => (seen.has(s.evidenceId) ? false : (seen.add(s.evidenceId), true)))
-    .filter((s) => s.visibility === 'visible' || CARRIES_WORDS.test(s.text))
     .sort((a, b) => a.order - b.order || (a.evidenceId < b.evidenceId ? -1 : a.evidenceId > b.evidenceId ? 1 : 0));
   const hidden = (s: (typeof snippets)[number] | undefined): boolean => s !== undefined && s.visibility !== 'visible';
-  // Mixed blocks only (defensive: a `block` with no visible text in it links nothing).
-  const visibleBlocks = new Set(snippets.filter((s) => !hidden(s) && s.block !== undefined).map((s) => s.block));
-  const hiddenBlocks = new Set(snippets.filter((s) => hidden(s) && s.block !== undefined && visibleBlocks.has(s.block)).map((s) => s.block));
-  // Neighbour chain: visible text and wholly hidden blocks. A hidden run linked to a mixed block is
-  // transparent here (it qualifies its own block only), so inserting one never removes a neighbour.
-  const chain = snippets.filter((s) => !(hidden(s) && hiddenBlocks.has(s.block)));
+  // Neighbour chain: worded visible text and wholly hidden blocks. Transparent (left out), so inserting
+  // one never removes a neighbour: symbol-only text (hidden or visible), policy-link duplicates, and
+  // hidden runs linked to a mixed block (`block`: they qualify their own block only).
+  const chain = snippets.filter((s) => CARRIES_WORDS.test(s.text) && s.role !== 'policy_link' && !(hidden(s) && s.block !== undefined));
   const out = new Set<string>();
+  // The capture's own linkage is authoritative even when the bounded selection dropped the hidden
+  // partner: a visible snippet carrying `block` (its block mixes hidden text) or `nearHidden`.
+  for (const s of snippets) if (!hidden(s) && (s.block !== undefined || s.nearHidden === true)) out.add(s.evidenceId);
   chain.forEach((s, i) => {
-    if (s.visibility !== 'visible') return;
-    if (hidden(chain[i - 1]) || hidden(chain[i + 1]) || (s.block !== undefined && hiddenBlocks.has(s.block))) out.add(s.evidenceId);
+    if (!hidden(s) && (hidden(chain[i - 1]) || hidden(chain[i + 1]))) out.add(s.evidenceId);
   });
   return out;
 }

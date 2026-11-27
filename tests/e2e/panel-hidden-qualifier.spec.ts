@@ -43,6 +43,8 @@ const RENEWS_UNRELIABLE = 'Can’t rely on whether it renews: text that may be h
 // Pack test line: the trial end could not be read; the page DOES show a trial.
 const TRIAL_END_UNREAD = 'Cancellation timing. Not applicable: when the trial ends couldn’t be read from this page.';
 const UNMODELLED = 'The page has a term we can’t model yet.';
+const HIDDEN_HEADLINE = 'Depends on something we can’t rely on: text that may be hidden sits next to it on the page';
+const COST_UNRELIABLE = /Unknown — can’t rely on some charges: text that may be hidden sits next to them on the page\./;
 
 test('capture: the real verdict marks the #f4f4f4 qualifier suspicious and links it to the price line (same block)', async () => {
   const { tabId } = await openFixture(e, HIDDEN[0]);
@@ -63,7 +65,11 @@ test('hidden qualifier → the panel shows no definite $119.88 renewal (Depends,
   console.log(`[observation] hidden-qualifier decision: ${(await panel.locator('.sd-crash').first().innerText()).split('\n').slice(0, 3).join(' | ')}`);
   expect(text).not.toContain('$119.88');
   expect(text).not.toContain('Conflicts with what you asked for');
-  await expect(panel.getByText('Depends on something the page doesn’t say').first()).toBeVisible();
+  // Review item 4: no "doesn't say" / "aren't stated" copy for a fact that IS on the page.
+  await expect(panel.getByText(HIDDEN_HEADLINE).first()).toBeVisible();
+  expect(text).not.toContain('Depends on something the page doesn’t say');
+  await expect(panel.getByText(COST_UNRELIABLE).first()).toBeVisible();
+  expect(text).not.toContain('some charges aren’t stated clearly');
   await expect(panel.getByText(RENEWAL_UNRELIABLE).first()).toBeVisible();
   await expect(panel.getByText(PLAIN_UNRELIABLE).first()).toBeAttached(); // inside the collapsed plain-language view
   await expect(panel.getByText(RENEWS_UNRELIABLE).first()).toBeVisible();
@@ -95,3 +101,56 @@ test('baseline: without any qualifier the definite $119.88 renewal IS shown (the
   expect(errors).toEqual([]);
   await panel.close();
 });
+
+// ── Review (8559c00) BLOCKING: the capture caps must never drop the evidence that downgrades a fact ──
+const CAPS = [
+  ['rvc-hid-foot.html', 'RVC hidden foot (fictional)', 'rvc-vis-foot.html', 'RVC visible foot (fictional)'],
+  ['rvc-hid-nav.html', 'RVC hidden nav (fictional)', 'rvc-vis-nav.html', 'RVC visible nav (fictional)'],
+  ['rvc-hid-navfirst.html', 'RVC hidden nav first (fictional)', 'rvc-vis-navfirst.html', 'RVC visible nav first (fictional)'],
+] as const;
+for (const [hid, hidTitle, vis, visTitle] of CAPS) {
+  test(`caps: ${hid} — the bounded selection may drop the qualifier, never the linkage; no definite $119.88`, async () => {
+    const { tabId } = await openFixture(e, hid);
+    const r = await capture(e, tabId);
+    const snippets = r.snippets as { text: string; visibility: string; block?: number; nearHidden?: true }[];
+    expect(r.coverage.truncated).toBe(true);
+    const kept = snippets.some((s) => s.text.includes('for the first year only'));
+    console.log(`[observation] ${hid}: ${snippets.length} snippets, ${snippets.filter((s) => s.visibility !== 'visible').length} suspicious, qualifier kept by the selection: ${kept}`);
+    // foot: 210 visible footer lines outrank it (200-snippet cap); navfirst: 45 earlier hidden runs use up the
+    // 40-run hidden cap. nav (links after the checkout): the qualifier comes first in order and is kept.
+    if (hid !== 'rvc-hid-nav.html') expect(kept).toBe(false);
+    const price = snippets.find((s) => s.text === 'Try 7 days free, then $119.88 per year');
+    expect(price?.visibility).toBe('visible');
+    expect(price?.block).toBeDefined(); // lone linkage: its hidden partner was dropped
+    const { panel, text, errors } = await check(hid, hidTitle);
+    expect(text).not.toContain('$119.88');
+    expect(text).not.toContain('Conflicts with what you asked for');
+    await expect(panel.getByText(RENEWAL_UNRELIABLE).first()).toBeVisible();
+    expect(errors).toEqual([]);
+    await panel.close();
+  });
+  test(`caps control: ${vis} — the same qualifier visible → renewal unstated, no $119.88`, async () => {
+    const { panel, text, errors } = await check(vis, visTitle);
+    expect(text).not.toContain('$119.88');
+    await expect(panel.getByText(RENEWAL_UNSTATED).first()).toBeVisible();
+    expect(errors).toEqual([]);
+    await panel.close();
+  });
+}
+
+// ── Review item 2: a policy-link duplicate or a visible symbol-only separator does not break the chain ──
+for (const [f, title] of [['plink-v14.html', 'Checkout · plink v14 (fictional)'], ['plink-v15.html', 'Checkout · plink v15 (fictional)']] as const) {
+  test(`chain: ${f} — the wholly hidden next block still makes the price unreliable`, async () => {
+    const { tabId } = await openFixture(e, f);
+    const r = await capture(e, tabId);
+    const snippets = r.snippets as { text: string; visibility: string; role: string; nearHidden?: true }[];
+    const price = snippets.find((s) => s.text.startsWith('Try 7 days free, then $119.88 per year'));
+    expect(price?.visibility).toBe('visible');
+    expect(price?.nearHidden).toBe(true);
+    const { panel, text, errors } = await check(f, title);
+    expect(text).not.toContain('$119.88');
+    await expect(panel.getByText(RENEWAL_UNRELIABLE).first()).toBeVisible();
+    expect(errors).toEqual([]);
+    await panel.close();
+  });
+}

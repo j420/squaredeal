@@ -103,7 +103,9 @@ describe('ADR-0010: adding suspicious snippets never makes a fact more definite'
     // The ADR-0010 bug class: "then $119.88 per year" + hidden "for the first year only." must not
     // beat the same words visible. Split any visible snippet at a word boundary; the tail becomes an
     // adjacent suspicious snippet of the same block (as the capture emits it).
-    await fc.assert(fc.asyncProperty(fc.nat({ max: BASES.length - 1 }), fc.nat(), fc.nat(), async (bi, pick, cut) => {
+    // Review (8559c00): the capture's bounded selection may DROP the hidden run (`drop`); the linkage it
+    // set beforehand (`block` for the same block, `nearHidden` for a wholly hidden neighbour block) stays.
+    await fc.assert(fc.asyncProperty(fc.nat({ max: BASES.length - 1 }), fc.nat(), fc.nat(), fc.constantFrom('block', 'near'), fc.boolean(), async (bi, pick, cut, mode, drop) => {
       const full = (BASES[bi] as () => CaptureResult)();
       const vis = full.snippets.filter((x) => x.visibility === 'visible' && /\s/.test(x.text.trim()));
       const target = vis[pick % Math.max(1, vis.length)];
@@ -111,8 +113,11 @@ describe('ADR-0010: adding suspicious snippets never makes a fact more definite'
       const words = target.text.trim().split(/\s+/);
       const k = 1 + (cut % (words.length - 1));
       const head = words.slice(0, k).join(' '), tail = words.slice(k).join(' ');
+      const link = mode === 'block' ? { block: 95000 } : {};
+      const headLink = mode === 'block' ? { block: 95000 } : { nearHidden: true as const };
       const snips = full.snippets.flatMap((x) => (x.evidenceId !== target.evidenceId ? [{ ...x }] : [
-        { ...x, text: head, block: 95000 }, { evidenceId: 'ev_hidden_tail', role: x.role, text: tail, visibility: 'suspicious' as const, order: x.order, block: 95000 },
+        { ...x, text: head, ...headLink },
+        ...(drop ? [] : [{ evidenceId: 'ev_hidden_tail', role: x.role, text: tail, visibility: 'suspicious' as const, order: x.order, ...link }]),
       ])).map((x, i) => ({ ...x, order: i }));
       const hidden = CaptureResultSchema.parse({ ...full, snippets: snips });
       const cf = rulesClaims(full), ch = rulesClaims(hidden);
@@ -121,9 +126,9 @@ describe('ADR-0010: adding suspicious snippets never makes a fact more definite'
       const b = before ? facts(before) : new Map<string, Fact<unknown>>();
       for (const [path, g] of after ? facts(after) : new Map<string, Fact<unknown>>()) {
         const f = b.get(path);
-        expect(rank(g), `fixture ${bi} split ${target.evidenceId}@${k}: ${path} ${f?.kind ?? 'absent'} → ${g.kind}`).toBeLessThanOrEqual(f ? rank(f) : 0);
+        expect(rank(g), `fixture ${bi} split ${target.evidenceId}@${k} ${mode}${drop ? ' dropped' : ''}: ${path} ${f?.kind ?? 'absent'} → ${g.kind}`).toBeLessThanOrEqual(f ? rank(f) : 0);
       }
-    }), { seed: SEED + 2, numRuns: 600 });
+    }), { seed: SEED + 2, numRuns: 800 });
   });
 
   it('random synthetic pages (rules path), random insertions', async () => {

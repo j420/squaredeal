@@ -18,22 +18,35 @@ Near-invisible text is exactly where a merchant would put a qualifier. CLAUDE.md
 definite assurance.
 
 ## Decision
-1. **Linkage, capture side (read-only, additive contract field).** `Snippet.block?: number`, in `packages/domain/src/capture.ts`.
-   It is emitted **only** on snippets of a rendered text block that holds both `visible` and `suspicious` snippets. Its value is
-   the `order` of that block's first snippet, the same for all of them. The items of a line that is not merged count as one
-   block. Policy-link duplicates and accessible names that come only from `aria-label` are not block text, so they never carry
-   it. Pages without such mixed blocks produce byte-identical captures and revisions. `collect.ts` gets 12 added lines and
-   still makes no DOM writes. `visibility.ts` is **unchanged**.
+1. **Linkage, capture side (read-only, additive contract fields).** Both are in `packages/domain/src/capture.ts`.
+   - `Snippet.block?: number` is emitted **only** on snippets of a rendered text block that holds both `visible` and
+     `suspicious` snippets. Its value is the `order` of that block's first snippet, the same for all of them. The items of a
+     line that is not merged count as one block.
+   - `Snippet.nearHidden?: true` is emitted on a visible snippet whose neighbour in document order is a wholly hidden block
+     containing a letter or digit. The neighbour search skips the same transparent snippets as rule 2.
+
+   Both are computed over **all** candidates **before** the bounded selection (`MAX_SNIPPETS` = 200, `MAX_SUSPICIOUS` = 40).
+   The caps can therefore drop the hidden run, but never the linkage that makes its neighbour unreliable (review of 8559c00,
+   BLOCKING). Policy-link duplicates and accessible names that come only from `aria-label` are not block text, so they never
+   carry `block`. Pages without hidden text next to visible text produce byte-identical captures and revisions.
+
+   `collect.ts` still makes no DOM writes, and `visibility.ts` is **unchanged**. The capture changes are all in stage 4,
+   right after `orderOf`: the `blockMix`/`blockLink` and `chainC`/`nearHidden` blocks, plus two lines in the snippet mapping
+   that set `s.block` and `s.nearHidden`.
 2. **Shadowing, extract side (pure).** `packages/extract/src/hidden-adjacency.ts`, function `shadowedEvidence`. A visible
-   snippet is *shadowed* when a suspicious snippet that contains a letter or digit is either:
-   - in the same mixed block (same `block`); or
-   - a wholly hidden block (no `block` linkage) that is its immediate neighbour in document order.
+   snippet is *shadowed* when any of these holds:
+   - it carries `block` or `nearHidden`. A lone flag is enough, because by contract its hidden partner may have been dropped
+     by the caps;
+   - a wholly hidden snippet that contains a letter or digit is its immediate neighbour in document order. This check is
+     defence in depth for captures without the flags.
 
-   Hidden runs that are linked to another mixed block are skipped in the neighbour check. Hidden text inside a block qualifies
-   that block only. A wholly hidden block may qualify the text on either side of it.
+   These are skipped as **transparent** in the neighbour chain, at both ends:
+   - policy-link duplicates;
+   - text with no letter or digit, hidden or visible (icons, separators, a lone `*`), since on its own it cannot qualify anything;
+   - hidden runs linked to a mixed block, which qualify their own block only.
 
-   Symbol-only hidden runs (icons, separators, a lone `*`) are skipped entirely: on their own they cannot qualify anything. The
-   two "skipped" rules keep the check monotone, because adding hidden text never removes a neighbour.
+   A wholly hidden block may qualify the text on either side of it. The transparency rules keep the check monotone, because
+   adding hidden text never removes a neighbour.
 3. **Fail-closed downgrade.** `compileOffer` changes every fact whose evidence refs touch a shadowed snippet:
    - `observed`, `derived`, `not_applicable` or `alternatives` becomes `unknown`, with `missing` set to the field name and the
      reason "possibly hidden text next to the cited text";
@@ -47,14 +60,24 @@ definite assurance.
    `renewal_not_determined`, so the more specific reason is kept.
 4. **Copy in the UI** (`packages/ui/src/view-model.ts`). Such an unknown is shown as "Can't rely on …: text that may be hidden
    sits next to it on the page". It is never shown as "Not stated on the page": the text was on the page. This applies to
-   the crash-test chips, the plain-language view and the "Before you pay" sentence about renewal. Every other unknown
-   keeps its wording.
+   the following places. Every other unknown keeps its wording.
+   - the crash-test chips;
+   - the plain-language view;
+   - the crash/exit/lab headline ("Depends on something we can't rely on: …", when an unresolved result depends on such a
+     field);
+   - the "Before you pay" sentences: today's charge, renewal and the cost line;
+   - the promise-test messages for the first renewal and the exit fee.
+
+   Generic labels and chips are listed once each, by displayed text. Two unsupported ids previously both rendered as "a term
+   we can't model yet".
 
    The reason string is `HIDDEN_NEXT_TO_CITED_REASON`, defined once in `@sd/domain`, so extraction and the UI copy cannot
    drift apart. Related fix found along the way: a pack's cancel-timing test used to say "this checkout shows no free
    trial" when the trial end only could not be read. That was an unknown renewal or today's charge read as absence. It now
    says `trial_end_not_evidenced` ("when the trial ends couldn't be read from this page"). "No free trial" is reserved for
-   an evidenced charge today or an evidenced no-renewal (`packages/extract/src/pack/hints.ts`).
+   an evidenced charge today or an evidenced no-renewal (`packages/extract/src/pack/hints.ts`). The same applies to the
+   next-charge anchor: when renewal and other charges are both evidenced as not applicable, the reason is
+   `offer_has_no_next_charge` ("this checkout states there is no next charge …"), not "couldn't be read".
 5. **Unchanged.** Suspicious text is still never positive evidence (`checkCite`), and it is still never sent to N1.
 
 ## Not over-triggering
@@ -73,6 +96,10 @@ expectations are unchanged. To keep the more specific reason, the F42 scan now c
 `renewal_not_determined`.
 
 ## Known limits
+- **It follows every evidence ref, supporting ones too.** A fact is downgraded when any snippet it cites is shadowed, not
+  only the snippet that states the value. Example: on an otherwise honest page, a skip link ("Skip to content") or a
+  visually-hidden heading next to the plan heading, which a renewal fact also cites, makes that renewal unknown. This is
+  deliberate. Nothing can tell a benign hidden run from a hidden qualifier, so no benign-pattern blocklist is used.
 - A wholly hidden block between two blocks degrades facts cited from **both** of them. This is fail-closed and accepted.
 - Suspicious accessible names that come only from `aria-label` sort after all page text. If such a name carries words, it
   degrades the last captured page snippet. No current fixture store has one.

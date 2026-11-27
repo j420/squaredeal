@@ -448,6 +448,13 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
     blockMix.set(c.key[0], m);
   }
   const blockLink = (c: Cand): number | undefined => { const m = c.block ? blockMix.get(c.key[0]) : undefined; return m && m.vis && m.sus ? Math.min(m.first, 100000) : undefined; };
+  // ADR-0010 neighbour linkage, computed over ALL candidates BEFORE the bounded selection (so the caps
+  // can never drop the hidden text that makes a neighbour unreliable): policy-link duplicates, text
+  // without a letter or digit and hidden runs of a mixed block are transparent.
+  const WORDS = /[\p{L}\p{N}]/u;
+  const chainC = cands.filter((c) => c.role !== 'policy_link' && WORDS.test(c.text) && !(c.vis !== 'visible' && blockLink(c) !== undefined));
+  const nearHidden = new Set<Cand>();
+  chainC.forEach((c, i) => { if (c.vis === 'visible' && ((chainC[i - 1]?.vis ?? 'visible') !== 'visible' || (chainC[i + 1]?.vis ?? 'visible') !== 'visible')) nearHidden.add(c); });
   let selected = cands;
   const suspiciousCount = cands.filter((c) => c.vis === 'suspicious').length;
   if (cands.length > MAX_SNIPPETS || suspiciousCount > MAX_SUSPICIOUS) {
@@ -511,6 +518,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
     if (owner) s.controlId = owner;
     const blk = blockLink(c);
     if (blk !== undefined) s.block = blk;
+    if (nearHidden.has(c)) s.nearHidden = true;
     return s;
   });
 

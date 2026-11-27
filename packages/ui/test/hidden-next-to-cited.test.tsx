@@ -6,8 +6,10 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
-import { BeforeYouPay, CrashTestCard, PackTests, PlainLanguageView, HIDDEN_NEXT_TO_CITED_COPY } from '../src/index.js';
-import { bannedIn, hiddenPriceB, missingPriceB, registryFor } from './cases.js';
+import { HIDDEN_NEXT_TO_CITED_REASON } from '@sd/domain';
+import { evaluate, testPromise, trueTotal } from '@sd/engine';
+import { BeforeYouPay, CrashTestCard, PackTests, PlainLanguageView, HIDDEN_DEPENDS_HEADLINE, HIDDEN_NEXT_TO_CITED_COPY, beforeYouPayView, decisionView, promiseTestView } from '../src/index.js';
+import { B_NOW, bannedIn, caseBIntent, caseBOffer, caseBPlan, hiddenPriceB, missingPriceB, registryFor } from './cases.js';
 
 afterEach(cleanup);
 
@@ -51,11 +53,61 @@ describe('pack tests: a trial end that could not be read is not "no free trial"'
     ['trial_end_not_evidenced', 'Cancellation timing. Not applicable: when the trial ends couldn’t be read from this page.'],
     ['offer_has_no_evidenced_trial', 'Cancellation timing. Not applicable: this checkout doesn’t show a free trial (it charges today or doesn’t renew).'],
     ['next_charge_not_evidenced', 'Cancellation timing. Not applicable: the next charge date couldn’t be read from this page.'],
+    ['offer_has_no_next_charge', 'Cancellation timing. Not applicable: this checkout states there is no next charge (it doesn’t renew and has no other charges).'],
   ])('%s', (reason, copy) => {
     const { container } = render(<PackTests input={input(reason)} />);
     const text = container.textContent ?? '';
     expect(text).toContain(copy);
     expect(text).not.toContain('shows no free trial');
     expect(bannedIn(text)).toEqual([]);
+  });
+});
+
+describe('ADR-0010 review item 4: no "doesn’t say" / "aren’t stated" copy for hidden-downgraded facts', () => {
+  const H = HIDDEN_NEXT_TO_CITED_REASON;
+  it('crash headline, cost line and today’s charge say "can’t rely on"; the unstated control keeps its copy', () => {
+    const c = hiddenPriceB();
+    const d = decisionView({ decision: c.decision, offer: c.offer, intent: c.intent, exitPlan: c.exitPlan });
+    expect(c.decision.state).toBe('UNRESOLVED');
+    expect(d.headline).toBe(HIDDEN_DEPENDS_HEADLINE);
+    const b = beforeYouPayView({ total: c.total, offer: c.offer, decision: c.decision, exitPlan: c.exitPlan });
+    expect(b.cost).toMatch(/^Unknown — can’t rely on some charges: text that may be hidden sits next to them on the page\. Known minimum: /);
+    const m = missingPriceB();
+    expect(decisionView({ decision: m.decision, offer: m.offer, intent: m.intent, exitPlan: m.exitPlan }).headline).toBe('Depends on something the page doesn’t say');
+    expect(beforeYouPayView({ total: m.total, offer: m.offer, decision: m.decision, exitPlan: m.exitPlan }).cost).toMatch(/^Unknown — some charges aren’t stated clearly\./);
+  });
+
+  it('today’s charge: hidden-downgraded dueNow → "Can’t rely on today’s charge"; rendered', () => {
+    const offer = caseBOffer({}, { dueNow: { kind: 'unknown', missing: 'dueNow', reason: H } });
+    const total = trueTotal({ offer, intent: caseBIntent(), now: B_NOW });
+    const decision = evaluate({ offer, intent: caseBIntent(), now: B_NOW, plans: [caseBPlan()] });
+    const { container } = render(<BeforeYouPay total={total} offer={offer} decision={decision} />);
+    const text = container.textContent ?? '';
+    expect(text).toContain('Can’t rely on today’s charge: text that may be hidden sits next to part of it on the page.');
+    expect(text).not.toContain('part of it isn’t stated on the page');
+    expect(bannedIn(text)).toEqual([]);
+  });
+
+  it('promise first-renewal message: "Can’t rely on the first renewal", not "doesn’t say"', () => {
+    const promise = { kind: 'cancel_anytime' as const, ref: { evidenceId: 'ev_terms', quote: 'You can cancel anytime.', start: 0, end: 23 } };
+    const hidden = hiddenPriceB().offer;
+    const t = testPromise({ offer: hidden, intent: caseBIntent(), now: B_NOW, promise });
+    const v = promiseTestView(t, hidden);
+    expect(v.cases.every((x) => x.sentence === 'Can’t rely on the first renewal: text that may be hidden sits next to it on the page, so this time can’t be tested.')).toBe(true);
+    const plain = missingPriceB().offer;
+    const u = promiseTestView(testPromise({ offer: plain, intent: caseBIntent(), now: B_NOW, promise }), plain);
+    expect(u.cases.every((x) => x.sentence.startsWith('The page doesn’t say when or how much the first renewal is'))).toBe(true);
+  });
+
+  it('a duplicated generic label ("a term we can’t model yet") is listed once', () => {
+    const c = hiddenPriceB();
+    const offer = { ...c.offer, unsupported: ['hidden_text_next_to_cited_text', 'suspicious_material_text_ignored'] };
+    const decision = evaluate({ offer, intent: c.intent, now: B_NOW, plans: [caseBPlan()] });
+    const d = decisionView({ decision, offer, intent: c.intent });
+    expect(d.chips.filter((x) => x.text === 'The page has a term we can’t model yet.')).toHaveLength(1);
+    expect(d.unknowns.filter((x) => x === 'a term we can’t model yet')).toHaveLength(1);
+    const total = trueTotal({ offer, intent: c.intent, now: B_NOW });
+    const b = beforeYouPayView({ total, offer, decision });
+    expect(b.unknowns.filter((x) => x === 'a term we can’t model yet')).toHaveLength(1);
   });
 });
