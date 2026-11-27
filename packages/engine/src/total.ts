@@ -10,6 +10,7 @@ import { effectivePlan, evalPlan, missingOf } from './aggregate.js';
 import { calNth, calRef } from './caltime.js';
 import { CHARGE_BEFORE_PURCHASE, addOnZeroChargeField, boundedReadings, effectiveDelayUpper, recurringOverlapField } from './cashflow.js';
 import { coreVerify, guarded, prepare } from './core.js';
+import { applyDiscountDependency, discountDependencyField } from './discount.js';
 import { addOnField, optionField } from './fields.js';
 import { baselinePlan, cancelCandidates, worstTotal } from './plan.js';
 import { summaryDependence } from './uncertainty.js';
@@ -45,14 +46,18 @@ function trueTotalImpl(input: EngineInput): TrueTotal {
   const { offer, intent, zone } = env;
   const given = input.plans?.[0];
   const plan = given ? effectivePlan(offer, normalizePlan({ ...given, cancelRequestAt: null })) : baselinePlan(offer, input.now);
-  const option = offer.options.find((o) => o.id === plan.optionId);
-  if (!option) throw new Error('internal: option missing');
+  const stated = offer.options.find((o) => o.id === plan.optionId);
+  if (!stated) throw new Error('internal: option missing');
+  // F13: amounts resting on an unknown or unmet discount condition are unknown, never the discounted price.
+  const dep = applyDiscountDependency(stated, plan.addOnIds);
+  const option = dep.option;
   const P = epochSec(plan.purchaseAt);
   const H = epochSec(intent.horizonEnd);
   const comps: Comp[] = [];
   const unknowns = new Set<string>();
   const assumptions: string[] = [];
   let dueNowUnknown = false;
+  if (dep.status === 'unknown' || dep.status === 'unmet') unknowns.add(discountDependencyField(option.id));
 
   const amountOf = <T>(field: string, f: Fact<T>, pick: (v: T) => Money): Money | null | 'absent' => {
     if (isDeterminate(f)) return pick(f.value);
