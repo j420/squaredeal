@@ -30,7 +30,7 @@ const until = async (pred: () => boolean) => {
 describe('Policy Studio page', () => {
   it('cloud not configured: honest status, C1 disabled, no cloud cards, zero fetches', async () => {
     await act(async () => root.render(<App cloud={{ state: 'not_configured', reason: 'missing VITE_FIREBASE_CONFIG and VITE_APPCHECK_SITE_KEY' }} clock={() => 0} />));
-    expect(host.textContent).toContain('Cloud not configured (missing VITE_FIREBASE_CONFIG and VITE_APPCHECK_SITE_KEY)');
+    expect(host.textContent).toContain('Cloud not configured: missing VITE_FIREBASE_CONFIG and VITE_APPCHECK_SITE_KEY.');
     const c1 = [...host.querySelectorAll('button')].find((b) => /interpret policy/.test(b.textContent ?? ''));
     expect(c1?.disabled).toBe(true);
     expect(host.querySelectorAll('.badge-cloud')).toHaveLength(0);

@@ -4,7 +4,10 @@ body { margin: 0; font: 14px/1.45 system-ui, sans-serif; color: var(--fg); backg
 main { padding: 12px 0 0; }
 h1 { font-size: 16px; margin: 0 16px 8px; }
 .sd-panel { display: grid; gap: 12px; }
-.sd-panel > .sd-panel__head, .sd-panel > .sd-panel__settings, .sd-panel > .sd-panel__picker, .sd-panel > .sd-panel__note, .sd-panel > .sd-panel__records, .sd-panel > .sd-panel__disarm { margin: 0 16px; }
+/* One left/right edge for every top-level block (cards, notes, the pack disclosure) — the step flow
+   (.sd-root) has its own 16 px padding — so cards line up and no disclosure marker sits at the edge. */
+.sd-panel > :not(.sd-root) { margin: 0 16px; min-width: 0; }
+.sd-panel > details.sd-details:not(.sd-card) > summary { padding-inline: 2px; }
 .sd-panel > .sd-receipt { margin: 0 16px 16px; }
 .sd-receipt__h { font-size: 14px; margin: 8px 0 0; }
 .sd-receipt__facts { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; }

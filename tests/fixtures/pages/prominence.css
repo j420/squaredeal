@@ -1,0 +1,6 @@
+/* F41 prominence fixtures (synthetic). Only presentation differs between the two pages. */
+body { font: 16px/1.4 system-ui, sans-serif; color: #111; background: #fff; margin: 16px; }
+.headline { font-size: 32px; font-weight: bold; color: #000; margin: 8px 0; }
+.equal { font-size: 32px; font-weight: bold; color: #000; margin: 8px 0; }
+.spacer { height: 1400px; }
+.fine { font-size: 11px; color: #999; }

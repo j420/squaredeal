@@ -1,0 +1,179 @@
+{
+  "label": "fake adapter, not real inference",
+  "about": "Persisted validator run log (F22). The C1/C2 envelopes are HAND-WRITTEN FAKE model replies used to exercise the deterministic validator; they are not output of Gemini, Firebase AI Logic or any model. Replayed by packages/extract/test/c2-replay.test.ts.",
+  "report": {
+    "schemaVersion": 1,
+    "harness": "ci-fake-adapter",
+    "inferenceSource": "fake_adapter",
+    "modelId": "fake-model-not-real-inference",
+    "sdk": {
+      "name": "none",
+      "version": "none"
+    },
+    "timestamp": "2026-11-26T10:00:00Z",
+    "syntheticOnly": true,
+    "promptId": "C2_generateTestCandidates",
+    "promptVersion": "c2-2026-11-26.1",
+    "outcome": "ok",
+    "failureReason": null,
+    "inputDocIds": [
+      "fictional-fitness-plus-terms-v1"
+    ],
+    "notes": "fake adapter, not real inference: hand-written C1/C2 replies, replayed through the real validator, pack builder and engine."
+  },
+  "docId": "fictional-fitness-plus-terms-v1",
+  "now": "2026-11-26T10:00:00Z",
+  "c1": {
+    "clauseFacts": [
+      {
+        "key": "cancellation.effectiveOn",
+        "value": "completion",
+        "quote": "A cancellation takes effect when processing is complete."
+      },
+      {
+        "key": "cancellation.processingMaxHours",
+        "value": 72,
+        "quote": "Cancellation requests are processed within 72 hours of receipt."
+      },
+      {
+        "key": "cancellation.accessEnd",
+        "value": "at_period_end",
+        "quote": "Members keep access until the end of the current trial or billing period."
+      },
+      {
+        "key": "renewal.automatic",
+        "value": false,
+        "quote": "The membership never renews."
+      }
+    ],
+    "ambiguities": []
+  },
+  "c2": {
+    "scenarioCandidates": [
+      {
+        "template": "cancel_timing",
+        "variables": {
+          "requestAnchor": "trial_end",
+          "requestOffsetSec": "-86400",
+          "processingSec": "259200",
+          "hypothesis": null
+        },
+        "evidenceQuotes": [
+          "Unless cancelled, the membership renews automatically at $119.88 per year when the trial ends.",
+          "Cancellation requests are processed within 72 hours of receipt."
+        ],
+        "rationale": "Request one day before the trial ends while processing takes the full stated 72 hours."
+      },
+      {
+        "template": "cancel_timing",
+        "variables": {
+          "requestAnchor": "trial_end",
+          "requestOffsetSec": "-172800",
+          "processingSec": null,
+          "hypothesis": {
+            "field": "accessEnd",
+            "value": "on_request"
+          }
+        },
+        "evidenceQuotes": [
+          "Members keep access until the end of the current trial or billing period.",
+          "Fictional Fitness Plus offers a 7-day free trial for new members."
+        ],
+        "rationale": "If access ended on request, two days early would cut access."
+      },
+      {
+        "template": "refund_window",
+        "variables": {},
+        "evidenceQuotes": [
+          "Fictional Fitness Plus offers a 7-day free trial for new members."
+        ],
+        "rationale": "Out-of-template proposal."
+      },
+      {
+        "template": "cancel_timing",
+        "variables": {
+          "requestAnchor": "trial_end",
+          "requestOffsetSec": "-86400",
+          "processingSec": null,
+          "hypothesis": null
+        },
+        "evidenceQuotes": [
+          "Members may cancel at any time for a full refund."
+        ],
+        "rationale": "Quote that is not in the document."
+      },
+      {
+        "template": "cancel_timing",
+        "variables": {
+          "requestAnchor": "trial_end",
+          "requestOffsetSec": "-86400",
+          "processingSec": "345600",
+          "hypothesis": null
+        },
+        "evidenceQuotes": [
+          "Unless cancelled, the membership renews automatically at $119.88 per year when the trial ends.",
+          "Cancellation requests are processed within 72 hours of receipt."
+        ],
+        "rationale": "Processing longer than the stated 72 hours."
+      },
+      {
+        "template": "cancel_timing",
+        "variables": {
+          "requestAnchor": "trial_end",
+          "requestOffsetSec": "-86400",
+          "processingSec": "259200",
+          "hypothesis": null
+        },
+        "evidenceQuotes": [
+          "Unless cancelled, the membership renews automatically at $119.88 per year when the trial ends.",
+          "Cancellation requests are processed within 72 hours of receipt."
+        ],
+        "rationale": "Exact duplicate of the first candidate."
+      },
+      {
+        "template": "access_retention",
+        "variables": {
+          "needAccessDays": 7,
+          "requestAnchor": "purchase",
+          "requestOffsetSec": "0"
+        },
+        "evidenceQuotes": [
+          "Members keep access until the end of the current trial or billing period.",
+          "Fictional Fitness Plus offers a 7-day free trial for new members."
+        ],
+        "rationale": "Request right after signing up and check access through the trial."
+      },
+      {
+        "template": "cancel_timing",
+        "variables": {
+          "requestAnchor": "trial_end",
+          "requestOffsetSec": "-172800",
+          "processingSec": null,
+          "hypothesis": {
+            "field": "accessEnd",
+            "value": "on_request"
+          }
+        },
+        "evidenceQuotes": [
+          "Unless cancelled, the membership renews automatically at $119.88 per year when the trial ends.",
+          "Cancellation requests are processed within 72 hours of receipt."
+        ],
+        "rationale": "An access reading with no access quote."
+      },
+      {
+        "template": "cancel_timing",
+        "variables": {
+          "requestAnchor": "trial_end",
+          "requestOffsetSec": "-90000000",
+          "processingSec": null,
+          "hypothesis": null
+        },
+        "evidenceQuotes": [
+          "Unless cancelled, the membership renews automatically at $119.88 per year when the trial ends.",
+          "Cancellation requests are processed within 72 hours of receipt."
+        ],
+        "rationale": "Offset far beyond the allowed range."
+      }
+    ]
+  }
+}

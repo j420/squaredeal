@@ -30,8 +30,9 @@
 .pv-store { container: pvstore / inline-size; min-width: 0; }
 .pv-store .layout { grid-template-columns: minmax(0, 1fr); }
 .pv-store .controls { position: static; }
-@container pvstore (min-width: 58rem) {
-  .pv-store .layout { grid-template-columns: minmax(0, 1fr) 22rem; align-items: start; }
+@container pvstore (min-width: 62rem) {
+  /* 28rem: wide enough for the longest scenario name in the store's select (same as the store page). */
+  .pv-store .layout { grid-template-columns: minmax(0, 1fr) 28rem; align-items: start; }
 }
 
 .pv-panel {

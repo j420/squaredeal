@@ -9,6 +9,18 @@ package.json files). Those packages are distributed under their own licences
 and are installed from the npm registry via pnpm-lock.yaml; they are not
 vendored in this repository.
 
+Every built output (apps/extension/dist/<variant>/ for the test, control and
+release variants, and apps/web/dist/) includes THIRD_PARTY_NOTICES.txt,
+generated at build time by scripts/third-party-notices.mjs. It lists each npm
+package whose code is bundled into that output. Where the installed package
+ships a licence file, its text is copied from that file. The Firebase JS SDK
+packages ship no licence file: they are listed with the licence their
+package.json declares (Apache-2.0) and the copyright lines found in their
+bundled source files, and the Apache License 2.0 text is copied from this
+repository's LICENSE file. scripts/verify-release.mjs regenerates the text from
+THIRD_PARTY_NOTICES.inputs.json and the installed packages, and fails when the
+file is missing or differs by a single byte.
+
 All merchants, prices, policies and checkout pages in this repository are
 fictional and synthetic. Any resemblance to a real business is unintended.
 
