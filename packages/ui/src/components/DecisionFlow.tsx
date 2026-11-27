@@ -47,6 +47,8 @@ export type DecisionFlowProps = {
   /** F01/F23: candidate tests a policy pack added (shown in the Crash test; never change the decision). */
   packTests?: PackTestsInput;
   privacyEvents: readonly PrivacyEvent[];
+  /** F39 (WP2): user-initiated clear of the host's in-memory privacy log (absent: no button). */
+  onClearPrivacy?: (() => void) | undefined;
   clock: () => Instant;
   format?: FormatOptions | undefined;
   /** FutureLab: current cancellation request time and its setter (host re-runs the engine). */
@@ -149,7 +151,7 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
           <Step n={4} title="Keep a record">
             {p.total && offer ? <BeforeYouPay total={p.total} offer={offer} decision={decision} exitPlan={inactive ? null : p.exitPlan} stale={stale} unavailable={unavailable} {...shared} /> : null}
             {p.onSaveRecord ? <button type="button" className="sd-button" onClick={p.onSaveRecord} disabled={!decision || inactive}>Save a record on this device</button> : null}
-            <PrivacyMeter events={p.privacyEvents} />
+            <PrivacyMeter events={p.privacyEvents} onClear={p.onClearPrivacy} />
           </Step>
         </ol>
       </div>

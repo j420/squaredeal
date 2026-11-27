@@ -18,6 +18,7 @@ import { createShowOnPageOrchestrator } from '../capture/show-on-page-orchestrat
 import { FIREBASE_CONFIG } from './config.js';
 import { PanelController, type LocalModelPort } from './controller.js';
 import { loadBundledPackStatus } from './bundled-pack.js';
+import { meteredLocalPort } from './metered-local.js';
 import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
 import { App, PrivacyLog, type LocalAi, type ShowOnPageApi, type TabChoice, type TabTargetApi } from './App.js';
 import type { DisarmApi } from './DisarmCard.js';
@@ -89,7 +90,8 @@ async function main(): Promise<void> {
   const controller = new PanelController({
     capture: capturePort(orchestrator, captureTarget),
     extract: extractPort,
-    local: (await testBuildFakeLocal(privacy.push)) ?? localModelPort(model),
+    // F39: every local call is metered (source + byte sizes per field; never content).
+    local: meteredLocalPort((await testBuildFakeLocal(privacy.push)) ?? localModelPort(model), privacy.push),
     now: () => nowInstant(),
     merchantKeyFor,
     selection: selectionPort(selection, resolveTab),

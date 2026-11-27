@@ -3,7 +3,7 @@
  * driven only by the `source` the adapter returned (read from the SDK response); missing or
  * contradictory metadata renders "Unknown source", and a cloud source can never get the device label.
  */
-import { Temporal, validToReached, type Instant, type InferenceFailure, type InferenceOutcome, type PackTrust, type ResultSource } from '@sd/domain';
+import { SnippetRoleSchema, Temporal, validToReached, type Instant, type InferenceFailure, type InferenceOutcome, type PackTrust, type ResultSource } from '@sd/domain';
 import { shortDigest } from './format.js';
 
 export type LocalLaneInput =
@@ -151,8 +151,22 @@ export type PrivacyEvent =
   | { type: 'run'; promptId: string; source: string; ok: boolean; durationMs: number; inputChars: number; at: number }
   /** A network attempt this panel refused: a CSP network directive or a fixed hardening channel name. Never a URL. */
   | { type: 'egress_blocked'; channel: string; at: number }
+  /**
+   * F39 (WP2): one local model call as the panel saw it — the source the adapter reported and the
+   * UTF-8 byte SIZE of the approved page text per semantic field (snippet role) it was given.
+   * Sizes only, never content: keys are a fixed enum and values are integers.
+   */
+  | { type: 'local_request'; source: string; ok: boolean; fieldBytes: Partial<Record<PayloadField, number>>; totalBytes: number; at: number }
   /** Counts folded from older events a bounded log no longer keeps (see foldPrivacyEvent). */
   | { type: 'summary'; counts: PrivacyCounts; folded: number; at: number };
+
+/** The approved semantic fields of the local payload: the snippet roles (fixed enum, never page text). */
+export const PAYLOAD_FIELDS = SnippetRoleSchema.options;
+export type PayloadField = (typeof PAYLOAD_FIELDS)[number];
+const FIELD_TEXT: Readonly<Record<PayloadField, string>> = {
+  heading: 'headings', price: 'prices', total: 'totals', terms: 'terms', control_label: 'option labels',
+  button_label: 'button labels', policy_link: 'policy link text', notice: 'notices', other: 'other text',
+};
 
 export type PrivacyCounts = { onDeviceRuns: number; guardRefusals: number; blockedNetwork: number; discardedNonLocal: number; lastDurationMs: number | null };
 export const EMPTY_PRIVACY_COUNTS: PrivacyCounts = Object.freeze({ onDeviceRuns: 0, guardRefusals: 0, blockedNetwork: 0, discardedNonLocal: 0, lastDurationMs: null });
@@ -175,11 +189,44 @@ export function foldPrivacyEvent(c: PrivacyCounts, e: PrivacyEvent): PrivacyCoun
   }
 }
 
-export type PrivacyMeterView = PrivacyCounts & { lines: string[]; scope: string };
+/** F39 (WP2): one recent local model call, in fixed words and sizes. */
+export type PrivacyRunView = { source: string; sourceLabel: string; handedToModel: boolean; totalBytes: number; fields: { field: PayloadField; label: string; bytes: number }[]; text: string };
+export type PrivacyMeterView = PrivacyCounts & { lines: string[]; runs: PrivacyRunView[]; scope: string };
+
+/** How many recent local calls the meter lists (older ones still count in the totals). */
+export const PRIVACY_RECENT_RUNS = 5;
+const RUN_SOURCE_TEXT = (source: string, ok: boolean): string => {
+  switch (source) {
+    case 'on_device': return ok ? 'On this device' : 'On this device (answer not usable)';
+    case 'in_cloud': return 'Cloud — not expected here; discarded';
+    case 'unavailable': return 'Not run — on-device AI unavailable';
+    default: return 'Unknown source; discarded';
+  }
+};
+const isPayloadField = (k: string): k is PayloadField => (PAYLOAD_FIELDS as readonly string[]).includes(k);
+const isSize = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+
+function runView(e: Extract<PrivacyEvent, { type: 'local_request' }>): PrivacyRunView {
+  // Only enum keys with integer sizes are shown: a malformed event can never put text on screen.
+  const fields = Object.entries(e.fieldBytes).flatMap(([k, v]) => (isPayloadField(k) && isSize(v) && v > 0 ? [{ field: k, label: FIELD_TEXT[k], bytes: v }] : []))
+    .sort((a, b) => PAYLOAD_FIELDS.indexOf(a.field) - PAYLOAD_FIELDS.indexOf(b.field));
+  const totalBytes = isSize(e.totalBytes) ? e.totalBytes : fields.reduce((n, f) => n + f.bytes, 0);
+  // 'unavailable' = the guard refused before any model call: nothing was handed to a model.
+  const handedToModel = e.source !== 'unavailable';
+  const sourceLabel = RUN_SOURCE_TEXT(e.source, e.ok);
+  const sizes = fields.map((f) => `${f.label} ${f.bytes} B`).join(', ');
+  // Never a "0 bytes sent" style claim (the meter only knows what this panel handed over).
+  const amount = totalBytes === 0 ? 'no page text' : `${totalBytes} ${totalBytes === 1 ? 'byte' : 'bytes'} of page text`;
+  const text = handedToModel
+    ? `${sourceLabel}: ${amount} handed to the model call${sizes ? ` (${sizes})` : ''}.`
+    : `${sourceLabel}: nothing was handed to a model (${amount} prepared, then not used).`;
+  return { source: e.source, sourceLabel, handedToModel, totalBytes, fields, text };
+}
 
 export function privacyMeterView(events: readonly PrivacyEvent[]): PrivacyMeterView {
   const c = events.reduce(foldPrivacyEvent, EMPTY_PRIVACY_COUNTS);
   const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+  const runs = events.flatMap((e) => (e.type === 'local_request' ? [runView(e)] : [])).slice(-PRIVACY_RECENT_RUNS);
   return {
     ...c,
     // One line per kind; kinds are never merged into one figure.
@@ -189,6 +236,7 @@ export function privacyMeterView(events: readonly PrivacyEvent[]): PrivacyMeterV
       plural(c.blockedNetwork, 'blocked network attempt', 'blocked network attempts'),
       plural(c.discardedNonLocal, 'discarded non-local result', 'discarded non-local results'),
     ],
-    scope: 'Counts cover this panel only, for this session, from its own log; the log never stores page text or web addresses. The service worker and content script are protected by their own policy but not counted here. Chrome itself may download or update its built-in model.',
+    runs,
+    scope: 'Counts cover this panel only (this panel page, since it was opened or its log was last cleared), from its own log, which keeps sizes and fixed labels, never page text or web addresses. The service worker and content script are protected by their own policy but not counted here. Chrome itself may download or update its built-in model.',
   };
 }

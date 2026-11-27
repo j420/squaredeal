@@ -85,6 +85,11 @@ export class PrivacyLog {
     return this.#snapshot;
   };
   readonly subscribe = (fn: () => void): (() => void) => { this.#listeners.add(fn); return () => { this.#listeners.delete(fn); }; };
+  /** F39 (WP2): user-initiated; empties this panel's in-memory log (folded counts too). Sends nothing. */
+  readonly clear = (): void => {
+    this.#events = []; this.#folded = null; this.#foldedCount = 0; this.#dirty = true;
+    for (const l of this.#listeners) l();
+  };
 }
 
 export type TabChoice = { id: number; title: string; origin: string | null };
@@ -308,6 +313,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
         pack={packInput(result?.packTests, result?.packNotUsed)}
         packTests={packTestsInput(result?.packTests)}
         privacyEvents={events}
+        onClearPrivacy={privacy.clear}
         clock={clock}
         cancelAt={result?.cancelAt ?? null}
         onCancelAtChange={(at) => controller.setCancelAt(at)}
