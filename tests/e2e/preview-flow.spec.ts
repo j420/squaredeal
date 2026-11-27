@@ -470,3 +470,84 @@ test.describe('F25 Show on page (web preview)', () => {
     expect(w.errors).toEqual([]);
   });
 });
+
+test.describe('F14 Consent Replay (web preview)', () => {
+  const replay = (page: Page) => panel(page).locator('.sd-replay');
+  const open = async (page: Page): Promise<void> => {
+    await panel(page).locator('summary', { hasText: 'Choose for yourself, with nothing preselected' }).click();
+    await expect(replay(page)).toBeVisible();
+  };
+  const storeState = (page: Page) => page.locator('#pv-store-root').evaluate((el) => ({
+    html: el.outerHTML,
+    checked: [...el.querySelectorAll('input')].map((i) => `${i.id}:${String(i.checked)}`).join(','),
+  }));
+  const totals = (page: Page) => panel(page).locator('.sd-total .sd-figures').first().textContent();
+
+  for (const [scenario, label] of [['trial-annual-a', 'trial A'], ['mealkit-intro-a', 'meal kit']] as const) {
+    test(`${label}: nothing preselected; choices explained neutrally, keyboard only; page, price and terms unchanged; Skip; axe clean`, async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      const w = await watch(page);
+      await page.goto(`${previewUrl}#s=${scenario}&t=${T}&m=none`);
+      await check(page);
+      await confirmIntent(page);
+      await expect(panel(page).locator('.sd-total .sd-figures').first()).toBeVisible();
+      const storeBefore = await storeState(page);
+      const totalsBefore = await totals(page);
+      await open(page);
+
+      const radios = replay(page).getByRole('radio');
+      const boxes = replay(page).getByRole('checkbox');
+      const nRadios = await radios.count();
+      expect(nRadios).toBeGreaterThan(0);
+      for (const l of [...await radios.all(), ...await boxes.all()]) await expect(l).not.toBeChecked();
+      const optionLabels = await replay(page).locator('input[type=radio] + label').allTextContents();
+      const addOnLabels = await replay(page).locator('input[type=checkbox] + label').allTextContents();
+      console.log(`[observation] ${scenario} replay options: ${JSON.stringify(optionLabels)}; add-ons: ${JSON.stringify(addOnLabels)}`);
+      await expect(replay(page).getByRole('group', { name: 'Which option do you want?' })).toBeVisible();
+      await expect(replay(page).locator('.sd-replay__choice blockquote').first()).toBeVisible();
+
+      // Keyboard only: focus the first radio, Space selects, Enter submits the form.
+      await radios.first().focus();
+      await page.keyboard.press('Space');
+      await expect(radios.first()).toBeChecked();
+      await page.keyboard.press('Enter');
+      const result = replay(page).getByTestId('replay-result');
+      await expect(result).toContainText(/You chose |Same as what the page had selected\./);
+      const firstText = (await result.textContent()) ?? '';
+      console.log(`[observation] ${scenario} first choice: ${firstText}`);
+      expect(firstText).not.toMatch(/score|manipulat|dark pattern|trick|decept|misleading/i);
+
+      // Choose again with every option: each result is one of the two neutral templates; with ≥ 2
+      // options at least one differs from the page's selection.
+      const seen: string[] = [];
+      for (let i = 0; i < nRadios; i++) {
+        await replay(page).getByRole('button', { name: 'Choose again' }).click();
+        await radios.nth(i).check();
+        await replay(page).getByRole('button', { name: 'Confirm my choice' }).click();
+        seen.push((await result.textContent()) ?? '');
+      }
+      console.log(`[observation] ${scenario} per-option results: ${JSON.stringify(seen)}`);
+      for (const s of seen) expect(s).toMatch(/Same as what the page had selected\.|You chose [^;]+; the page had [^.]+ selected\./);
+      if (nRadios >= 2) expect(seen.some((s) => s.includes('You chose'))).toBe(true);
+
+      await expect(replay(page).getByTestId('replay-unchanged-totals')).toContainText('Price and terms are unchanged.');
+      expect(await totals(page)).toBe(totalsBefore);
+      expect(await storeState(page)).toEqual(storeBefore);
+      await expect(panel(page).getByText('Page changed — check again')).toHaveCount(0);
+
+      const axe = await new AxeBuilder({ page }).include('#sd-preview-panel .sd-replay').analyze();
+      expect(axe.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => v.id)).toEqual([]);
+
+      await replay(page).getByRole('button', { name: 'Skip this' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(replay(page).getByRole('status')).toHaveText('Skipped. Nothing was recorded.');
+      await expect(replay(page).getByRole('radio')).toHaveCount(0);
+      expect(await storeState(page)).toEqual(storeBefore);
+
+      await page.waitForTimeout(300);
+      expect(w.external).toEqual([]);
+      expect(await w.violations()).toEqual([]);
+      expect(w.errors).toEqual([]);
+    });
+  }
+});

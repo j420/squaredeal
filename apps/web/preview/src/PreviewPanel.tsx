@@ -139,6 +139,7 @@ export function PreviewPanel({ controller, clock }: { controller: PanelControlle
         }}
         onIntentConfirmed={(i) => { setIntent(i); controller.setIntent(i); }}
         promiseTests={promiseTests}
+        consentReplay
         onShowOnPage={result?.phase === 'ready' ? onShowOnPage : undefined}
       />
       <p className="sd-muted pv-foot">Results model the page under stated assumptions. They are not legal advice and not a merchant guarantee.</p>

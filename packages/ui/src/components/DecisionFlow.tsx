@@ -10,6 +10,7 @@ import type { FormatOptions } from '../format.js';
 import type { LocalLaneInput, PackInput, PrivacyEvent } from '../provenance.js';
 import { BeforeYouPay } from './BeforeYouPay.js';
 import { Clarification } from './Clarification.js';
+import { ConsentReplay } from './ConsentReplay.js';
 import { CrashTestCard } from './CrashTestCard.js';
 import { ExitPlan } from './ExitPlan.js';
 import { FutureLab } from './FutureLab.js';
@@ -60,6 +61,8 @@ export type DecisionFlowProps = {
    * Omitted / null = the host does not run promise tests and nothing is rendered.
    */
   promiseTests?: readonly PromiseTest[] | null | undefined;
+  /** F14: offer the neutral consent replay (no preselection, read-only) in step 1, behind a disclosure. */
+  consentReplay?: boolean | undefined;
 };
 
 function Step({ n, title, children }: { n: number; title: string; children: ReactNode }): ReactNode {
@@ -116,6 +119,12 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
               <details className="sd-details">
                 <summary>Plain-language view of the terms</summary>
                 <PlainLanguageView offer={offer} optionId={p.total?.optionId} {...shared} />
+              </details>
+            ) : null}
+            {p.consentReplay && offer ? (
+              <details className="sd-details">
+                <summary>Choose for yourself, with nothing preselected</summary>
+                <ConsentReplay key={`${offer.id}|${offer.revision}`} offer={offer} total={p.total} stale={stale} {...shared} />
               </details>
             ) : null}
           </Step>

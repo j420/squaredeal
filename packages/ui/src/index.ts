@@ -7,6 +7,7 @@ export * from './copy.js';
 export * from './format.js';
 export * from './view-model.js';
 export * from './provenance.js';
+export * from './consent-replay.js';
 export { FormatContext, StatePill, TimeText } from './components/primitives.js';
 export { EvidenceQuote, QuoteList, type EvidenceQuoteProps, type QuoteItem } from './components/EvidenceQuote.js';
 export { CrashTestCard, type CrashTestCardProps } from './components/CrashTestCard.js';
@@ -25,3 +26,4 @@ export { ScanFindings, type ScanFinding, type ScanFindingsProps } from './compon
 export { ReversibilityMap, reversibilityView, hasExitTerms, MAX_REVERSIBILITY_ROWS, type ReversibilityCell, type ReversibilityMapProps, type ReversibilityRow, type ReversibilityView } from './components/ReversibilityMap.js';
 export { PromiseTests, type PromiseTestsProps } from './components/PromiseTests.js';
 export { PROMISE_COPY, PROMISE_STATUS_COPY, PROMISE_CASE_TITLES, promiseTestView, promiseCaseView, type PromiseCaseView, type PromiseTestView } from './promise-view.js';
+export { ConsentReplay, type ConsentReplayProps } from './components/ConsentReplay.js';
