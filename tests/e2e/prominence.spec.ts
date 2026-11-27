@@ -10,8 +10,9 @@
  * What is proved:
  *  - the collapsed card's measured components (size, contrast, distance, first screen) on each page;
  *  - the capture makes ZERO DOM mutations on the page, and the content script registers no event
- *    listener beyond capture's own known staleness pair (capture-phase 'change' on document,
- *    'pagehide' on window) in its ISOLATED world, and none in the MAIN world;
+ *    listener beyond capture's own known staleness listeners (capture-phase 'change' on document,
+ *    'pagehide' and 'popstate' on window, 'navigatesuccess' on navigation; F19 ADR-0012) in its
+ *    ISOLATED world, and none in the MAIN world;
  *  - zero egress beyond a no-extension baseline of the same page (differential rule); the fixture
  *    origin sees only the page load and its stylesheet; zero console errors;
  *  - axe: no serious/critical violations on the panel with the card open.
@@ -124,6 +125,9 @@ async function expectReadOnly(page: Page, tabId: number): Promise<void> {
   expect(iso).toEqual([
     { type: 'pagehide', target: 'window', capture: false, via: 'addEventListener' },
     { type: 'change', target: 'document', capture: true, via: 'addEventListener' },
+    // F19 (WP8b, ADR-0012): read-only same-document address-change listeners, added with the observer.
+    { type: 'popstate', target: 'window', capture: false, via: 'addEventListener' },
+    { type: 'navigatesuccess', target: '[object Navigation]', capture: false, via: 'addEventListener' },
   ]);
   expect(main).toEqual([]);
 }
