@@ -240,8 +240,8 @@ included, or keep it if they did not happen.]**
 - **[OWNER]** Real Gemini Nano run on supported hardware (G0b), and real cloud run with App Check (G0c).
 - Import studio packs into the extension panel, and an owner review of a bundled pack, so the
   cloud-to-device bridge works end to end.
-- Mount Consent Replay in the extension panel; show pack age in the panel (F26); record outcome changes
-  for every clause-mutation preset; a Disclosure Score (F41, not started).
+- Record outcome changes for every clause-mutation preset; the image-based Disclosure Score check (F41
+  has only the declared-style measured slice).
 - Turn on encrypted on-device records after a real Chrome restart test.
 - The rest of the 50-feature plan: more languages, currencies and time zones; more offer types; and,
   only with explicit approvals, integrations such as email renewal watch and Android.

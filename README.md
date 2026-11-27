@@ -151,7 +151,7 @@ tests open the panel as a tab on a fixture origin; the desktop Chrome side-panel
 | Privacy meter, source badge, offline (F39, F40, F26) | PARTIAL, PARTIAL, IN_PROGRESS | The meter counts CSP network-directive blocks and hardening refusals, for this panel only; non-on-device results are discarded (mocked-SDK logic tests); an offline re-check gives the same outcome, rules-only | Real Nano figures NOT RUN (G0b); pack age not shown in the panel |
 | Records, reminders, request draft (F17, F18, F20, F33, F42) | PARTIAL | Receipts, reconciliation, calendar (.ics) file, local request draft | **Records are kept in memory only**; the encrypted store stays off until the owner's desktop Chrome restart test (NOT RUN) |
 
-Not started: Disclosure Score (F41).
+Disclosure Score (F41) is PARTIAL: a measured-only Prominence card compares the renewal terms with the headline price using the sizes and colours the page's styles declare (labelled as such, with "not measured" for known CSS tricks). The image-based check is not built.
 
 ## Quick start (developers)
 

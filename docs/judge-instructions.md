@@ -294,7 +294,7 @@ desktop Chrome side panel.
   exists.]** On that origin, choose the preselected add-on scenario (version G), **Preview untick**,
   then **Confirm: untick it**; the panel verifies the new total and offers **Undo (tick it again)**.
 
-Not in the extension panel: Consent Replay (F14, web preview only). Not built: Disclosure Score (F41).
+Disclosure Score (F41) is a measured-only slice: declared-style size and contrast, labelled as such, with no score or verdict; the image-based check is not built.
 
 ### 4e. Reset
 
