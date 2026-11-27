@@ -5,11 +5,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NOTICES_HEADER, packagesFor, renderNotices } from '../../../scripts/third-party-notices.mjs';
+import { NOTICES_FILE, NOTICES_HEADER, NOTICES_INPUTS_FILE, checkNotices, noticesArtifacts, packagesFor, renderNotices } from '../../../scripts/third-party-notices.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, '..', '..', '..');
@@ -55,5 +56,59 @@ describe('third-party notices', () => {
       rmSync(dir, { recursive: true, force: true });
     }
     expect(() => renderNotices(['\0some-other-plugin/helper.js'])).toThrow(/cannot attribute/);
+  });
+
+  describe('checkNotices (verify:release)', () => {
+    const ids = [join(reactRoot, 'index.js'), join(fbAppRoot, 'dist/esm/index.esm.js')];
+    function outputDir(): string {
+      const dir = mkdtempSync(join(tmpdir(), 'sd-notices-out-'));
+      const { text, inputs } = noticesArtifacts(ids, { output: 'a test build' });
+      writeFileSync(join(dir, NOTICES_FILE), text);
+      writeFileSync(join(dir, NOTICES_INPUTS_FILE), inputs);
+      return dir;
+    }
+
+    it('accepts the files exactly as generated, with repo-relative inputs', () => {
+      const dir = outputDir();
+      try {
+        expect(checkNotices(dir)).toEqual([]);
+        const rec = JSON.parse(readFileSync(join(dir, NOTICES_INPUTS_FILE), 'utf8')) as { modules: string[] };
+        expect(rec.modules.every((m) => m.startsWith('node_modules/'))).toBe(true);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    it('fails a file truncated to the header plus one package', () => {
+      const dir = outputDir();
+      try {
+        const text = readFileSync(join(dir, NOTICES_FILE), 'utf8');
+        const firstPkg = text.split('\n').findIndex((l) => l.startsWith('  - '));
+        writeFileSync(join(dir, NOTICES_FILE), text.split('\n').slice(0, firstPkg + 1).join('\n') + '\n');
+        expect(checkNotices(dir, 'out').join('\n')).toMatch(/out: THIRD_PARTY_NOTICES\.txt (sha256 differs|differs from the regenerated text)/);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    it('fails a one-character edit even when the recorded sha256 is updated to match', () => {
+      const dir = outputDir();
+      try {
+        const edited = readFileSync(join(dir, NOTICES_FILE), 'utf8').replace('MIT License', 'MlT License');
+        writeFileSync(join(dir, NOTICES_FILE), edited);
+        const rec = JSON.parse(readFileSync(join(dir, NOTICES_INPUTS_FILE), 'utf8')) as Record<string, unknown>;
+        rec.sha256 = createHash('sha256').update(edited).digest('hex');
+        writeFileSync(join(dir, NOTICES_INPUTS_FILE), JSON.stringify(rec));
+        expect(checkNotices(dir)).toEqual([expect.stringMatching(/differs from the regenerated text/)]);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    it('fails when either file is missing or the inputs are malformed', () => {
+      const dir = outputDir();
+      try {
+        rmSync(join(dir, NOTICES_INPUTS_FILE));
+        expect(checkNotices(dir)[0]).toMatch(/inputs\.json missing/);
+        writeFileSync(join(dir, NOTICES_INPUTS_FILE), JSON.stringify({ format: 1, sha256: 'x', modules: ['/etc/passwd'] }));
+        expect(checkNotices(dir)[0]).toMatch(/unexpected shape/);
+        rmSync(join(dir, NOTICES_FILE));
+        expect(checkNotices(dir)[0]).toMatch(/THIRD_PARTY_NOTICES\.txt missing/);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
   });
 });

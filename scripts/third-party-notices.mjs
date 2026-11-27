@@ -1,14 +1,17 @@
 /**
  * THIRD_PARTY_NOTICES generator (submission audit A9). Lists every npm package whose code the
- * bundler actually put into a built output, with the licence text taken from that installed
- * package's own files under node_modules. Fully offline: nothing is fetched and no licence text is
+ * bundler actually put into a built output. Fully offline: nothing is fetched and no licence text is
  * written by hand. Output is sorted and has no timestamps or absolute paths, so builds stay
  * reproducible.
  *
  * - `noticesCollector()` returns a Vite/Rolldown plugin that records the module ids of every emitted
- *   chunk, plus `render()` for the notices text. One collector can be shared by several builds that
- *   write into the same output directory (the extension's page build and content-script build).
- * - `noticesPlugin()` is the single-build form: it emits `THIRD_PARTY_NOTICES.txt` into the bundle.
+ *   chunk, plus `write(dir, opts)`. One collector can be shared by several builds that write into
+ *   the same output directory (the extension's page build and content-script build).
+ * - `noticesPlugin()` is the single-build form: it emits both files into the bundle.
+ * - Each output gets `THIRD_PARTY_NOTICES.txt` and `THIRD_PARTY_NOTICES.inputs.json` (the bundled
+ *   module ids relative to the repository, the output label and the text's sha256).
+ *   `checkNotices(dir)` regenerates the text from those inputs and the installed packages and
+ *   compares it byte for byte, so an edited, truncated or stale notices file fails verify:release.
  *
  * A package with no licence file of its own (the Firebase JS SDK packages ship none) is listed with
  * the licence its package.json declares and the copyright lines found in the bundled source files.
@@ -16,12 +19,14 @@
  * file (the unmodified Apache License 2.0 text). Any other licence without a file fails the build,
  * so a notice is never silently incomplete.
  */
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { dirname, join, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const NOTICES_FILE = 'THIRD_PARTY_NOTICES.txt';
+export const NOTICES_INPUTS_FILE = 'THIRD_PARTY_NOTICES.inputs.json';
 export const NOTICES_HEADER = 'Square Deal: third-party software notices';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -90,7 +95,10 @@ export function renderNotices(ids, { output } = {}) {
     NOTICES_HEADER, '',
     `This file lists the third-party open-source packages whose code is bundled into ${output ?? 'this build'}.`,
     'Square Deal itself is licensed under the Apache License, Version 2.0. Each package below remains under',
-    'its own licence. The licence texts are copied from each installed package; nothing was retrieved online.',
+    'its own licence. Where an installed package ships a licence file, its text is copied from that file.',
+    'Where it ships none, the package is listed with the licence its package.json declares and the copyright',
+    'lines found in its bundled source files; for Apache-2.0 the licence text is copied once, at the end, from',
+    'the Square Deal repository LICENSE file. Nothing was retrieved online.',
     '',
     'Packages:',
     ...pkgs.map((p) => `  - ${p.name} ${p.version} (${p.licence})`),
@@ -127,10 +135,52 @@ function recordChunks(ids) {
   };
 }
 
+const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+
+/** The recorded inputs plus the rendered text for one output. Module ids are stored repo-relative. */
+export function noticesArtifacts(ids, { output } = {}) {
+  const text = renderNotices(ids, { output });
+  const modules = [...new Set([...ids].filter((id) => id.startsWith('\0') || packageRootOf(id)).map((id) => (id.startsWith('\0') ? id : relative(repo, id.split('?')[0]).split(sep).join('/'))))].sort();
+  const inputs = JSON.stringify({ format: 1, output: output ?? null, sha256: sha256(text), modules }, null, 2) + '\n';
+  return { text, inputs };
+}
+
+/**
+ * Problems with the notices in a built output directory ([] = OK): both files present, and the text
+ * equal byte for byte to the text regenerated from the recorded inputs and the installed packages.
+ */
+export function checkNotices(dir, label = dir) {
+  const txt = join(dir, NOTICES_FILE);
+  const inp = join(dir, NOTICES_INPUTS_FILE);
+  if (!existsSync(txt)) return [`${label}: ${NOTICES_FILE} missing (third-party licence notices)`];
+  if (!existsSync(inp)) return [`${label}: ${NOTICES_INPUTS_FILE} missing (cannot regenerate the notices)`];
+  let rec;
+  try { rec = JSON.parse(readFileSync(inp, 'utf8')); } catch { return [`${label}: ${NOTICES_INPUTS_FILE} is not valid JSON`]; }
+  const okModule = (m) => typeof m === 'string' && (m.startsWith('\0') || (m.startsWith('node_modules/') && !isAbsolute(m) && !m.split('/').includes('..')));
+  if (rec?.format !== 1 || typeof rec.sha256 !== 'string' || !Array.isArray(rec.modules) || rec.modules.length === 0 || !rec.modules.every(okModule)) {
+    return [`${label}: ${NOTICES_INPUTS_FILE} has an unexpected shape`];
+  }
+  const actual = readFileSync(txt, 'utf8');
+  const problems = [];
+  if (sha256(actual) !== rec.sha256) problems.push(`${label}: ${NOTICES_FILE} sha256 differs from the build record (edited or truncated)`);
+  let expected;
+  try { expected = renderNotices(rec.modules.map((m) => (m.startsWith('\0') ? m : join(repo, m))), { output: rec.output ?? undefined }); }
+  catch (e) { return [...problems, `${label}: cannot regenerate the notices (${e instanceof Error ? e.message : 'error'})`]; }
+  if (expected !== actual) problems.push(`${label}: ${NOTICES_FILE} differs from the regenerated text (edited, truncated or stale)`);
+  return problems;
+}
+
 /** Shared collector for several builds into one output directory. */
 export function noticesCollector() {
   const ids = new Set();
-  return { plugin: () => ({ name: 'sd-third-party-notices-collect', ...recordChunks(ids) }), render: (opts) => renderNotices(ids, opts) };
+  return {
+    plugin: () => ({ name: 'sd-third-party-notices-collect', ...recordChunks(ids) }),
+    write(dir, opts) {
+      const { text, inputs } = noticesArtifacts(ids, opts);
+      writeFileSync(join(dir, NOTICES_FILE), text);
+      writeFileSync(join(dir, NOTICES_INPUTS_FILE), inputs);
+    },
+  };
 }
 
 /** Single-build plugin: emits THIRD_PARTY_NOTICES.txt at the root of the build output. */
@@ -142,7 +192,9 @@ export function noticesPlugin({ output } = {}) {
     enforce: 'post',
     generateBundle(opts, bundle) {
       rec.generateBundle.call(this, opts, bundle);
-      this.emitFile({ type: 'asset', fileName: NOTICES_FILE, source: renderNotices(ids, { output }) });
+      const { text, inputs } = noticesArtifacts(ids, { output });
+      this.emitFile({ type: 'asset', fileName: NOTICES_FILE, source: text });
+      this.emitFile({ type: 'asset', fileName: NOTICES_INPUTS_FILE, source: inputs });
     },
   };
 }

@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { EXTENSION_PAGES_CSP } from './csp.mjs';
 import { sourceHash } from './source-hash.mjs';
 import { buildContent } from './content.build.mjs';
-import { noticesCollector, NOTICES_FILE } from '../../scripts/third-party-notices.mjs';
+import { noticesCollector } from '../../scripts/third-party-notices.mjs';
 
 /**
  * Origins of the hosted FICTIONAL test store where the content script may skip the store's own
@@ -71,7 +71,7 @@ async function buildVariant(variant) {
   writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   writeFileSync(join(out, 'build-info.json'), JSON.stringify({ variant, sourceHash: sourceHash() }, null, 2) + '\n');
   await buildContent(out, { harness: variant === 'test', demoStoreOrigins: demoStoreOrigins(variant), plugins: [notices.plugin()] });
-  writeFileSync(join(out, NOTICES_FILE), notices.render({ output: `the Square Deal Chrome extension (${variant} build)` }));
+  notices.write(out, { output: `the Square Deal Chrome extension (${variant} build)` });
   console.log(`[build] ${variant}: ${out}`);
   return true;
 }

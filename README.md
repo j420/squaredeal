@@ -206,7 +206,7 @@ These scripts exist in `package.json`:
 | `pnpm test:security` | Build + Playwright security project (real Chromium, egress sink, control build) |
 | `pnpm test:e2e` | Build + Playwright e2e, records-browser and studio projects |
 | `pnpm build` / `pnpm build:release` | Extension variants + web / release build only |
-| `pnpm verify:release` | Post-build audit (CSP, manifest allowlist, bundle marker scan, `THIRD_PARTY_NOTICES.txt` present) |
+| `pnpm verify:release` | Post-build audit (CSP, manifest allowlist, bundle marker scan, `THIRD_PARTY_NOTICES.txt` regenerated and compared byte for byte) |
 
 Playwright needs its Chromium: `npx playwright install chromium`.
 

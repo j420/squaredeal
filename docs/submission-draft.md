@@ -1,7 +1,11 @@
 # Devpost submission (draft)
 
-> Draft. Every claim was checked against [`STATUS.md`](STATUS.md) as of commit `fffb697`. Re-check
-> against STATUS on submission day, and update or remove anything that changed. **[OWNER: …]** marks
+> Draft. The feature and status sections were written against [`STATUS.md`](STATUS.md) as of commit
+> `fffb697`. STATUS has changed since, and those sections have not all been re-checked (for example
+> the F14, F26 and F41 lines are being updated separately). The sections added on 27 Nov (Deadlines,
+> Platform, Value proposition, the App Check note, the licence line and the Submission checklist) were
+> checked against STATUS and the code at `0ea3c27`. Re-check everything against STATUS on submission
+> day, and update or remove anything that changed. **[OWNER: …]** marks
 > items only the owner can supply. Do not submit with placeholders left in.
 
 > **Deadlines**
@@ -263,16 +267,21 @@ can still do. Quotes are from the official rules page.
 |---|---|---|
 | "Include a Project built with the required developer tools": Firebase AI Logic "imported and actually called" | `packages/ai-local/src/guarded-adapter.ts`, `packages/ai-cloud/src/cloud-adapter.ts`, `apps/extension/src/panel/main.tsx`, `apps/web/studio/src/firebase.ts` | Real on-device run (G0b, [`owner-runbook-g0b.md`](owner-runbook-g0b.md)) and real cloud run (G0c, [`owner-runbook-g0c.md`](owner-runbook-g0c.md)): both NOT RUN |
 | "Select at least one platform" | **Platform** line above: Web (Chrome) | Select "Web (Chrome)" on the Devpost form |
+| "Web (Chrome): Integrating with Gemini Nano 4 via Firebase AI Logic; The build must support Web applications or Chrome extensions" | Chrome MV3 extension built to use Gemini Nano through Firebase AI Logic in `ONLY_ON_DEVICE` mode (`packages/ai-local/src/guarded-adapter.ts`); web app in `apps/web` | Run G0b and record the model version exactly as `chrome://on-device-internals` shows it. Do not write "Nano 4" anywhere unless that run shows it |
+| "The Project must be capable of being successfully installed and run consistently on the platform for which it is intended, and must function as depicted in the video and/or expressed in the text description that you submit with the Project." | Load-unpacked steps in `README.md` and [`judge-instructions.md`](judge-instructions.md); the text marks every real-model part NOT RUN and every rules-only part as such | Install and run the release build in desktop Chrome (side panel NOT RUN), and keep the description and the video limited to what that run shows |
 | Text description: "how you used Firebase AI Logic" | [Hybrid AI design](#hybrid-ai-design) | Replace the honest-status paragraph with measured G0b/G0c results, or keep it |
-| Text description: "a summary of the Project's features and functionality" | [What it does](#what-it-does) | Re-check against `STATUS.md` on submission day |
+| Text description: "a summary of the Project’s features and functionality" | [What it does](#what-it-does) | Re-check against `STATUS.md` on submission day |
 | Text description: "a value proposition"; repository must "detail the value proposition" | [Value proposition](#value-proposition) here and in `README.md` | None |
 | Repository URL, "public", with "all necessary source code, assets, and instructions" | Source, assets and `README.md` (Quick start), [`judge-instructions.md`](judge-instructions.md) | Make the repository public and fill in the URL above |
 | "Must have an open source license", visible in the About section | `LICENSE` (Apache-2.0), `NOTICE`, `THIRD_PARTY_NOTICES.txt` in each build output | Confirm the About sidebar shows Apache-2.0 |
 | "Firebase AI Logic requires App Check; debug tokens are accepted in submissions." | Studio: `apps/web/studio/src/firebase.ts` (reCAPTCHA Enterprise). Extension: no Firebase backend request by design (App Check bullet above) | G0c: register the studio with App Check, record one `in_cloud` response and one rejected request |
 | Video: "publicly visible on YouTube", not "longer than 3 minutes", "in English or include English subtitles" | [`video-shot-list.md`](video-shot-list.md) (2:50 plan) | Record, upload as a public YouTube video, add the link |
+| Video: "Should include footage that shows the Project functioning on the platform(s) for which it was built." | [`video-shot-list.md`](video-shot-list.md): every beat is recorded in desktop Chrome, and beats that did not run are cut | Film the extension in the desktop Chrome side panel and the web app in Chrome; film the real-model beats only from real G0b and G0c runs |
 | Testing access: "a link to a website, functioning demo, or a test build", available "until the Judging Period ends" | [`judge-instructions.md`](judge-instructions.md) | Deploy Hosting (NOT RUN), attach the release ZIP with its SHA-256 (release build BLOCKED), keep both live until 16 Dec 2026, 14:00 PT |
+| "If Entrant’s website is private, Entrant must include login credentials in its testing instructions." | No login is needed: the app has no Firebase Auth or other sign-in, so there are no credentials to give | Keep the hosted pages public (no Auth) through judging |
 | "disclose any other pre-existing code or work" and "a summary of what you built during the submission period" | [How we built it](#how-we-built-it), `README.md` (AI-assisted development) | Confirm the pre-existing-work line in the links list above |
 | Third-party tools used "in accordance with any terms and conditions or licensing requirements" | `THIRD_PARTY_NOTICES.txt` (generated by the build, checked by `pnpm verify:release`) | Accept the terms listed in the runbooks' terms step and record it in `STATUS.md` |
 | No "production API keys, live Google Cloud project secrets, confidential commercial data, or personally identifiable information" | `pnpm check:secrets`, `.gitignore` (local config, `.env*`, `dist/`); fictional data only | Use a judging-only, restricted web app config; never commit `firebase.web-config.local.json`; never put a debug token in the form or the testing instructions |
 | Materials "in English" | All docs and UI text are English | None |
+| "Make sure to complete and enter all of the required fields on the “Enter a Submission” or similar worded page of the Contest Site" | The links list above and this draft hold the text for each field | Fill in every required Devpost field and resolve every **[OWNER]** marker in this draft |
 | Commit freeze after the Submission Period | **Deadlines** box above | Push and tag the evaluated commit before 30 Nov 2026, 14:00 PST |
