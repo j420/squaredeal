@@ -263,7 +263,7 @@ describe('plain-language view (F30)', () => {
   it('negation present on both sides → restatement shown', () => {
     const base = mealKitA().offer;
     const o: Offer = { ...base, options: base.options.map((x) => (x.id === 'intro' ? { ...x, recurring: { kind: 'not_applicable', refs: [{ evidenceId: 'ev_checkout', quote: 'no automatic renewal' }] } } : x)) };
-    expect(plainLanguageView(o).find((i) => i.key === 'option:intro.recurring')?.paraphrase).toBe('Does not renew.');
+    expect(plainLanguageView(o).find((i) => i.key === 'option:intro.recurring')?.paraphrase).toBe('Does not renew automatically.'); // the quote says "automatic"
     const obsQ = plainLanguageView({ ...o, cancellation: { ...o.cancellation, effectiveOn: obs('request', 'effective when you request it') } });
     expect(obsQ.find((i) => i.key === 'cancellation.effectiveOn')?.paraphrase).toBe('Cancelling counts when you request it.');
   });

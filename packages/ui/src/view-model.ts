@@ -998,10 +998,10 @@ const NEUTRAL: Readonly<Record<string, ReadonlySet<string>>> = {
   'recurring:na': W(`${NEUTRAL_COMMON} no not does doesn't automatic renewal renew renews this plan there is subscription`),
   fixedCharges: W(`${NEUTRAL_COMMON} further more mandatory required charges charge payments payment boxes box deliveries delivery at each then are is`),
   'fixedCharges:na': W(`${NEUTRAL_COMMON} there are is no other further additional mandatory charges`),
-  dueNow: W(`${NEUTRAL_COMMON} due today now charged pay you total`),
-  'dueNow:na': W(`${NEUTRAL_COMMON} nothing is charged due today no charge`),
+  dueNow: W(`${NEUTRAL_COMMON} due today now charged pay you total at purchase checkout`),
+  'dueNow:na': W(`${NEUTRAL_COMMON} nothing is charged due today now no charge at purchase checkout`),
   extraFees: W(`${NEUTRAL_COMMON} extra mandatory fees fee shipping delivery tax taxes and service`),
-  'extraFees:na': W(`${NEUTRAL_COMMON} prices price include includes included all taxes tax and delivery shipping fees`),
+  'extraFees:na': W(`${NEUTRAL_COMMON} prices price include includes included all taxes tax vat and delivery shipping fees fee`),
   minimumTermPeriods: W(`${NEUTRAL_COMMON} minimum term billing periods commitment`),
   'minimumTermPeriods:na': W(`${NEUTRAL_COMMON} there is no minimum term commitment`),
   'exitFee:fixed': W(`${NEUTRAL_COMMON} early exit cancellation termination fee is`),
@@ -1035,8 +1035,15 @@ export function nonNeutralWords(kind: string, f: Fact<unknown>, quote: string, l
   const label = new Set(labelWords.map((w) => w.toLowerCase()));
   return tokenize(quote).words.filter((w) => !allowed.has(w) && !label.has(w));
 }
-const labelWordsOf = (offer: Offer | undefined, optionId: string | undefined): string[] =>
-  (offer?.options.find((o) => o.id === optionId)?.label.toLowerCase().match(/\p{L}+/gu) ?? []);
+/**
+ * Plan-name words an option label may contribute. A label is merchant text too: if it has ANY other
+ * word ("Annual unless upgraded", "Pay once", "First box") it gets no exemption at all.
+ */
+const PLAN_NAME_WORDS = W('annual monthly yearly weekly quarterly basic standard premium plus pro plan individual family starter');
+function labelWordsOf(offer: Offer | undefined, optionId: string | undefined): string[] {
+  const words = offer?.options.find((o) => o.id === optionId)?.label.toLowerCase().match(/\p{L}+/gu) ?? [];
+  return words.every((w) => PLAN_NAME_WORDS.has(w)) ? words : [];
+}
 
 /**
  * Tokens a quote may also carry because they state ANOTHER typed field of the same fact (or, for a
@@ -1105,14 +1112,70 @@ export const negationCount = (s: string): number =>
  */
 const AUTO = /\brenews? automatically\b|\bauto-?renews\b/i;
 
+/** A not-applicable renewal quote that says "automatic": the restatement keeps that word. */
+const NA_AUTO = /\bautomatic(?:ally)?\b|\bauto-?renew/i;
+/** "Today"/"now" in a due-now quote; otherwise the restatement says "at purchase". */
+const TODAY = /\b(?:today|now)\b/i;
+
+/**
+ * "… are included in the shown price", naming only the items the quotes name (tax, shipping,
+ * delivery, fees), in a fixed order. null when no quote names any of them.
+ */
+function includedSentence(quotes: readonly string[]): string | null {
+  const t = quotes.join(' ').toLowerCase();
+  const names = [
+    /\b(?:tax|taxes|vat)\b/.test(t) ? 'tax' : null,
+    /\bshipping\b/.test(t) ? 'shipping' : null,
+    /\bdelivery\b/.test(t) ? 'delivery' : null,
+    /\bfees?\b/.test(t) ? 'fees' : null,
+  ].filter((x): x is string => x !== null);
+  if (names.length === 0) return null;
+  const list = joinAnd(names);
+  const plural = names.length > 1 || names[0] === 'fees';
+  return `${capitalise(list)} ${plural ? 'are' : 'is'} included in the shown price.`;
+}
+
+/**
+ * Self-contradiction: the same verb both negated and affirmed across the cited quotes ("No renewal:
+ * this plan renews"). A form is negated when a negation word is among the 3 words before it in the
+ * same sentence.
+ */
+const CONTRA_STEMS = ['renew', 'charg', 'bill', 'cancel', 'includ', 'refund', 'apply', 'appl'];
+export function selfContradicts(quotes: readonly string[]): boolean {
+  const polarity = new Map<string, Set<boolean>>();
+  for (const q of quotes) {
+    for (const sentence of q.replace(/[’]/g, '\'').toLowerCase().split(/[.;:!?]+/)) {
+      const words = sentence.match(/\p{L}+(?:'\p{L}+)?/gu) ?? [];
+      words.forEach((w, i) => {
+        const stem = CONTRA_STEMS.find((s) => w.startsWith(s));
+        if (!stem) return;
+        const before = words.slice(Math.max(0, i - 3), i).join(' ');
+        const neg = negationCount(before) > 0;
+        const set = polarity.get(stem) ?? new Set<boolean>();
+        set.add(neg);
+        polarity.set(stem, set);
+      });
+    }
+  }
+  return [...polarity.values()].some((s) => s.size > 1);
+}
+
 function paraphraseOf(kind: string, f: Fact<unknown>, quotes: readonly string[]): string | null {
   if (f.kind === 'not_applicable') {
-    return ({ recurring: 'Does not renew.', fixedCharges: 'No mandatory follow-on charges.', extraFees: 'Shipping, tax and other fees are included in the shown price.', minimumTermPeriods: 'No minimum term.', exitFee: 'No fee for leaving early.', dueNow: 'Nothing is charged today.' } as Record<string, string>)[kind] ?? null;
+    switch (kind) {
+      case 'recurring': return quotes.some((q) => NA_AUTO.test(q)) ? 'Does not renew automatically.' : 'Does not renew.';
+      case 'fixedCharges': return 'No mandatory follow-on charges.';
+      case 'extraFees': return includedSentence(quotes);
+      case 'minimumTermPeriods': return 'No minimum term.';
+      case 'exitFee': return 'No fee for leaving early.';
+      case 'dueNow': return quotes.some((q) => TODAY.test(q)) ? 'Nothing is charged today.' : 'Nothing is due at purchase.';
+      default: return null;
+    }
   }
   if (!isDeterminate(f)) return null;
   const v = f.value as never;
   switch (kind) {
-    case 'dueNow': return `Charged today: ${fmtMoney(v)}.`;
+    case 'dueNow': return quotes.some((q) => TODAY.test(q)) ? `Charged today: ${fmtMoney(v)}.` : `Due at purchase: ${fmtMoney(v)}.`;
     case 'extraFees': return `Extra mandatory fees: ${fmtMoney(v)}.`;
     case 'quantity': return `Includes ${String(v)} unit${v === 1 ? '' : 's'}.`;
     case 'recurring': {
@@ -1148,6 +1211,7 @@ export function plainLanguageView(offer: Offer, optionId?: string): PlainItem[] 
     if (d.fact.kind === 'alternatives') doubt = 'The wording allows more than one reading, so only the original text is shown.';
     else if (d.fact.kind === 'conflict') doubt = 'The page says different things here, so only the original text is shown.';
     else if (para === null) doubt = 'Shown as written.';
+    else if (selfContradicts(texts)) doubt = 'The quoted text both says and denies this, so only the original text is shown.';
     else {
       const qNeg = texts.map(negationCount);
       const pNeg = negationCount(para);

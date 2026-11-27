@@ -218,3 +218,45 @@ describe('F30 property: open-vocabulary modifiers on every field kind are never 
     }), { numRuns: 3000, seed: 30_31 });
   });
 });
+
+// ── option labels and n/a extra fees (review round 3) ───────────────────────────────────────
+// ("Monthly" is left out: it reads as a period, so in a yearly quote it is a conflicting figure, correctly withheld.)
+const PLAN_WORDS = ['Annual', 'Basic', 'Standard', 'Premium', 'Pro', 'Family', 'Starter'];
+const LABEL_SCOPES = ['unless upgraded', '(members only)', 'cancel anytime', 'for students', 'billed later', 'first box', 'gift', 'pay once', 'intro offer', 'limited edition', 'trial', 'no commitment'];
+const labelledOffer = (label: string, over: Parameters<typeof option>[1]) => offer({ options: [option('p', { label, ...over })] });
+const LABEL_BASES: { quote: string; key: string; over: (q: string) => Parameters<typeof option>[1] }[] = [
+  { quote: 'then $119.88/year', key: 'option:p.recurring', over: (q) => ({ recurring: obs({ amount: money('USD', 11988n), period: { unit: 'calendar_year', n: 1 }, first: abs }, q) }) },
+  { quote: 'Due today: $9.99', key: 'option:p.dueNow', over: (q) => ({ dueNow: obs(money('USD', 999n), q) }) },
+  { quote: 'There is no cancellation fee', key: 'option:p.exitFee', over: (q) => ({ exitFee: naRef(q) }) },
+];
+
+describe('F30 property: option labels never exempt scope or condition words', () => {
+  it('a label with a scope/condition word, echoed in the quote, is withheld; plan-name-only labels are exempt', () => {
+    fc.assert(fc.property(fc.constantFrom(...LABEL_BASES), fc.subarray(PLAN_WORDS, { minLength: 1, maxLength: 2 }), fc.constantFrom(...LABEL_SCOPES), fc.boolean(), (b, plan, scope, before) => {
+      const label = before ? `${scope} ${plan.join(' ')}` : `${plan.join(' ')} ${scope}`;
+      const bad = plainLanguageView(labelledOffer(label, b.over(`${label}: ${b.quote}`))).find((x) => x.key === b.key)?.paraphrase ?? null;
+      expect(bad, `${label}: ${b.quote}`).toBeNull();
+      const okLabel = plan.join(' ');
+      const ok = plainLanguageView(labelledOffer(okLabel, b.over(`${okLabel}: ${b.quote}`))).find((x) => x.key === b.key)?.paraphrase ?? null;
+      expect(ok, `${okLabel}: ${b.quote}`).not.toBeNull();
+    }), { numRuns: 1000, seed: 30_32 });
+  });
+});
+
+describe('F30 property: n/a extra fees names exactly the included items the quote names', () => {
+  const ITEMS = { tax: ['tax', 'taxes', 'VAT'], shipping: ['shipping'], delivery: ['delivery'], fees: ['fees'] } as const;
+  type Item = keyof typeof ITEMS;
+  it('tax-only, delivery-only, shipping-only, fees and combinations', () => {
+    fc.assert(fc.property(fc.subarray(Object.keys(ITEMS) as Item[], { minLength: 1 }), fc.nat(), fc.nat(2), (items, k, tpl) => {
+      const words = items.map((it, i) => ITEMS[it][(k + i) % ITEMS[it].length] ?? it);
+      const list = words.length === 1 ? words[0] ?? '' : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1] ?? ''}`;
+      const quote = [`Prices include ${list}`, `${list} included`, `All prices include ${list}`][tpl] ?? '';
+      const para = plainLanguageView(offer({ options: [option('p', { extraFees: naRef(quote) })] })).find((x) => x.key === 'option:p.extraFees')?.paraphrase ?? null;
+      expect(para, quote).not.toBeNull();
+      if (para === null) return;
+      // Independent oracle: each item noun appears iff the quote named it; never "other".
+      for (const it of Object.keys(ITEMS) as Item[]) expect(para.toLowerCase().includes(it), `${quote} → ${para}`).toBe(items.includes(it));
+      expect(para).not.toMatch(/other/i);
+    }), { numRuns: 1000, seed: 30_33 });
+  });
+});

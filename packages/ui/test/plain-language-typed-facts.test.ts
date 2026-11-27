@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { calendarDays, money, type Fact, type Offer, type OfferOption } from '@sd/domain';
-import { expectedTypedFacts, negationCount, plainLanguageView, typedFactMismatch, typedFactsOf } from '../src/index.js';
+import { expectedTypedFacts, negationCount, plainLanguageView, selfContradicts, typedFactMismatch, typedFactsOf } from '../src/index.js';
 import { na, obs, offer, option, usd } from '../../engine/test/fixtures.js';
 
 const yearly = (minor = 11988, currency: 'USD' | 'EUR' = 'USD') =>
@@ -221,11 +221,61 @@ describe('neutral-word allowlist (review round 2 repros)', () => {
       expect(opt({ dueNow: obs(usd(999), q) }, 'dueNow'), q).toBeNull();
     }
     expect(opt({ dueNow: obs(usd(999), 'Due today: $9.99') }, 'dueNow')).toBe('Charged today: $9.99.');
-    expect(opt({ extraFees: na('Prices include taxes and delivery.') }, 'extraFees')).toBe('Shipping, tax and other fees are included in the shown price.');
+    expect(opt({ extraFees: na('Prices include taxes and delivery.') }, 'extraFees')).toBe('Tax and delivery are included in the shown price.');
   });
 
   it("the option's own label words are neutral; other words are not", () => {
     expect(opt({ recurring: obs(yearlyAbs(), 'annual plan: $119.88/year') }, 'recurring')).toBe('Recurring charge: $119.88 every year.'); // option label "annual"
     expect(opt({ recurring: obs(yearlyAbs(), 'premium plan: $119.88/year') }, 'recurring')).toBeNull();
+  });
+});
+
+// Review round 3 (of a10ca90): option labels, n/a templates, due-now wording, self-contradiction.
+describe('round 3: labels, n/a templates, due now, self-contradiction', () => {
+  const yearlyAbs = () => ({ amount: usd(11988), period: { unit: 'calendar_year' as const, n: 1 }, first: { kind: 'absolute' as const, at: '2026-12-03T12:00:00Z' } });
+  const labelled = (label: string, over: Partial<OfferOption>, key: string) =>
+    item(offer({ options: [option('annual', { label, ...over })] }), `option:annual.${key}`)?.paraphrase ?? null;
+
+  it('an option label with any non-plan-name word gives no exemption', () => {
+    expect(labelled('Annual unless upgraded', { recurring: obs(yearlyAbs(), 'then $119.88/year unless upgraded') }, 'recurring')).toBeNull();
+    expect(labelled('Annual (members only)', { recurring: obs(yearlyAbs(), 'then $119.88/year, members only') }, 'recurring')).toBeNull();
+    expect(labelled('Pay once', { recurring: obs(yearlyAbs(), 'then $119.88/year, pay once') }, 'recurring')).toBeNull();
+    expect(labelled('Annual, cancel anytime', { recurring: obs(yearlyAbs(), 'then $119.88/year, cancel anytime') }, 'recurring')).toBeNull();
+    expect(labelled('Gift - billed later', { dueNow: obs(usd(999), '$9.99 billed later') }, 'dueNow')).toBeNull();
+    expect(labelled('First box', { dueNow: obs(usd(999), '$9.99 first box') }, 'dueNow')).toBeNull();
+    // plan-name-only labels still exempt their own words
+    expect(labelled('Premium Annual', { recurring: obs(yearlyAbs(), 'Premium Annual plan: $119.88/year') }, 'recurring')).toBe('Recurring charge: $119.88 every year.');
+  });
+
+  it('n/a extra fees: the sentence names only what the quote names', () => {
+    const fees = (q: string) => labelled('Annual', { extraFees: na(q) }, 'extraFees');
+    expect(fees('Price includes tax')).toBe('Tax is included in the shown price.');
+    expect(fees('Tax included')).toBe('Tax is included in the shown price.');
+    expect(fees('Prices include delivery')).toBe('Delivery is included in the shown price.');
+    expect(fees('All prices include tax and fees')).toBe('Tax and fees are included in the shown price.');
+    expect(fees('Prices include taxes and delivery.')).toBe('Tax and delivery are included in the shown price.'); // store wording
+    expect(fees('Prices include shipping')).toBe('Shipping is included in the shown price.');
+    for (const q of ['Price includes tax', 'Prices include delivery', 'Prices include taxes and delivery.']) expect(fees(q)).not.toContain('other fees');
+  });
+
+  it('n/a renewal keeps "automatic"', () => {
+    const ren = (q: string) => labelled('Annual', { recurring: na(q) }, 'recurring');
+    expect(ren('No automatic renewal')).toBe('Does not renew automatically.');
+    expect(ren('Renewal is not automatic')).toBe('Does not renew automatically.');
+    expect(ren('Does not renew')).toBe('Does not renew.');
+  });
+
+  it('due now: "Charged today" only when the quote says today/now', () => {
+    expect(labelled('Annual', { dueNow: obs(usd(999), 'Due today: $9.99') }, 'dueNow')).toBe('Charged today: $9.99.');
+    expect(labelled('Annual', { dueNow: obs(usd(999), 'Pay now: $9.99') }, 'dueNow')).toBe('Charged today: $9.99.');
+    expect(labelled('Annual', { dueNow: obs(usd(999), '$9.99') }, 'dueNow')).toBe('Due at purchase: $9.99.');
+    expect(labelled('Annual', { dueNow: obs(usd(999), '$9.99 due at checkout') }, 'dueNow')).toBe('Due at purchase: $9.99.');
+  });
+
+  it('self-contradiction → quote only', () => {
+    expect(labelled('Annual', { recurring: na('No renewal: this plan renews') }, 'recurring')).toBeNull();
+    expect(labelled('Annual', { recurring: { kind: 'not_applicable', refs: [{ evidenceId: 'ev_checkout', quote: 'No automatic renewal' }, { evidenceId: 'ev_checkout', quote: 'the plan renews' }] } }, 'recurring')).toBeNull();
+    expect(selfContradicts(['No renewal: this plan renews'])).toBe(true);
+    expect(selfContradicts(['This plan does not renew; no renewal charges'])).toBe(false);
   });
 });
