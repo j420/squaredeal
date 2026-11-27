@@ -9,6 +9,8 @@ import type { CloudStatus } from './firebase.js';
 import { assemblePack, compare, packExportFile, runC1, runC2, toInstant, type CloudRun, type Comparison, type PackBuild } from './logic.js';
 import type { ClauseFactValidation, ItemVerdict, ScenarioValidation } from './deps.js';
 import { DEMO_CASES } from './demo.js';
+import { PACK_TRUST_LABEL, packFingerprint } from '@sd/ui';
+import type { PackTrust } from '@sd/domain';
 
 type Props = { cloud: CloudStatus; clock: () => number };
 type Step = 1 | 2 | 3 | 4;
@@ -84,11 +86,11 @@ function Verdicts<T>({ title, verdicts, raws, offset = 0 }: { title: string; ver
   );
 }
 
-function ComparisonPanel({ comparison, trust }: { comparison: Comparison; trust: string }) {
+function ComparisonPanel({ comparison, trust }: { comparison: Comparison; trust: PackTrust }) {
   return (
     <section className="comparison" aria-labelledby="cmp-h">
       <h2 id="cmp-h">Baseline vs baseline + cloud candidates (computed locally by the deterministic engine)</h2>
-      <p className="muted">Pack trust here: <strong>{trust}</strong>. Candidate hypotheses can only add conditional tests; they never change the decision.</p>
+      <p className="muted">Pack trust here: <strong>{PACK_TRUST_LABEL[trust]}</strong>. Candidate hypotheses can only add conditional tests; they never change the decision.</p>
       <table>
         <thead><tr><th scope="col">Synthetic intent</th><th scope="col">Decision (baseline)</th><th scope="col">Exit-plan search</th><th scope="col">Baseline witnesses</th><th scope="col">Cloud candidates tested</th><th scope="col">Added material witnesses</th></tr></thead>
         <tbody>
@@ -218,11 +220,16 @@ export function App({ cloud, clock }: Props) {
           ) : (
             <>
               <dl>
-                <dt>Pack</dt><dd><code>{pack.pack.packId}@{pack.pack.version}</code></dd>
-                <dt>Digest (RFC 8785 JCS, SHA-256)</dt><dd><code className="digest">{pack.pack.digest}</code></dd>
+                <dt>Trust</dt><dd>{PACK_TRUST_LABEL[pack.trust]} — any review state written in the file is ignored</dd>
                 <dt>Contents</dt><dd>{pack.pack.clauseFacts.length} clause facts · {pack.pack.scenarioCandidates.length} scenario candidates</dd>
-                <dt>Trust</dt><dd>{pack.trust} — review state in the file is ignored</dd>
               </dl>
+              <details>
+                <summary>Details</summary>
+                <dl>
+                  <dt>Pack</dt><dd><code>{pack.pack.packId}@{pack.pack.version}</code></dd>
+                  <dt>Fingerprint</dt><dd><code className="digest" title={pack.pack.digest}>{packFingerprint(pack.pack.digest)}</code> (first characters of its RFC 8785 JCS SHA-256 digest)</dd>
+                </dl>
+              </details>
               <p className="note">Imported packs stay candidates in the extension. Only a digest added to the bundled manifest after human review becomes “bundled-reviewed”.</p>
               {download ? (
                 <>

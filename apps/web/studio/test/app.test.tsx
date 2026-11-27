@@ -53,9 +53,12 @@ describe('Policy Studio page', () => {
     expect(rejected.some((t) => /quote_not_found/.test(t ?? ''))).toBe(true);
     expect(rejected.some((t) => /unknown_template/.test(t ?? ''))).toBe(true);
     await click(/Build pack/);
-    await until(() => /sha256:[0-9a-f]{64}/.test(host.textContent ?? ''));
-    expect(host.textContent).toMatch(/sha256:[0-9a-f]{64}/);
-    expect(host.textContent).toContain('imported-candidate');
+    // The pack card shows the shared trust label and a short fingerprint; the full digest is kept in its title.
+    await until(() => /sha256:[0-9a-f]{64}/.test(host.querySelector('code.digest')?.getAttribute('title') ?? ''));
+    expect(host.querySelector('code.digest')?.getAttribute('title')).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(host.querySelector('code.digest')?.textContent).not.toMatch(/[0-9a-f]{64}/);
+    expect(host.textContent).toContain('Unreviewed (candidate)');
+    expect(host.textContent).not.toContain('imported-candidate');
     expect(host.querySelector('a[download]')?.getAttribute('href')).toBe('blob:test-pack');
     expect(host.textContent).toContain('Added material witnesses');
     expect(fetchSpy).not.toHaveBeenCalled();
