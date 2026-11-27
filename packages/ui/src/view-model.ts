@@ -628,6 +628,9 @@ function componentLabel(field: string, offer?: Offer): string {
   return ({ dueNow: 'Due now', extraFees: 'Mandatory extra fees', fixedCharges: 'Mandatory follow-on charges', recurring: 'Renewal charge (avoidable only by cancelling in time)' } as Record<string, string>)[k] ?? 'Charge';
 }
 
+/** Label of the plan's own due-now component when today's total is unknown (trial G: an add-on of unknown optionality). */
+export const PLAN_LINE_ONLY = 'Plan price today (plan only — today’s total is unknown)';
+
 export function trueTotalView(t: TrueTotal, offer?: Offer): TrueTotalView {
   const projected = t.projectedToHorizon ? fmtMoney(t.projectedToHorizon)
     : t.projectedRange ? `${fmtMoney(t.projectedRange.min)} to ${fmtMoney(t.projectedRange.max)}` : 'unknown';
@@ -645,7 +648,8 @@ export function trueTotalView(t: TrueTotal, offer?: Offer): TrueTotalView {
     // it is mandatory are known (SP-6).
     components: t.components.map((c) => ({
       key: c.field,
-      label: componentLabel(c.field, offer),
+      // WP3 (F31): when today's total is unknown, the plan's own due-now line must not read as that total.
+      label: t.dueNow === null && fieldKindOf(c.field) === 'dueNow' ? PLAN_LINE_ONLY : componentLabel(c.field, offer),
       amount: fmtMoney(c.amount),
       detail: [
         c.occurrences > 1 ? `${c.occurrences} times` : null,
@@ -1367,7 +1371,9 @@ export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decisio
     statements: [s1, s2, s3],
     cost: t.projectedToHorizon ? `${fmtMoney(t.projectedToHorizon)} if you don’t cancel, up to ${fmtInstantUTC(t.horizon.to)}.`
       : t.projectedRange ? `${fmtMoney(t.projectedRange.min)} to ${fmtMoney(t.projectedRange.max)} if you don’t cancel, up to ${fmtInstantUTC(t.horizon.to)}.`
-        : `Unknown — some charges aren’t stated clearly. Known minimum: ${fmtMoney(t.minimumCommitted)}.`,
+        // WP3 (F31): never "Known minimum: unknown" — without a computed minimum, no minimum is named.
+        : t.minimumCommitted ? `Unknown — some charges aren’t stated clearly. Known minimum: ${fmtMoney(t.minimumCommitted)}.`
+          : 'Unknown — some charges aren’t stated clearly. No total or minimum is shown.',
     unknowns: uniq([...t.unknowns, ...fromDecision]).sort().map((f) => fieldLabel(f, offer)),
     stale: false,
     staleText: null,
