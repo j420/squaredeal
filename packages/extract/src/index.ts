@@ -17,8 +17,10 @@ export {
 export { N1_EXTRACT_PROMPT, N1_MAX_INPUT_CHARS, buildN1Payload, type N1Control, type N1Payload, type N1Record, type PromptSpecShape } from './prompt.js';
 export { DERIVERS, type FieldId, type Derived } from './derive.js';
 export {
-  scanPatterns, SUSPECTED_SENTENCES, PATTERN_CATEGORIES, UNKNOWN_REASONS,
-  type ObservedControl, type ObservedFact, type ObservedQuote, type PatternCategory, type PatternFinding, type PatternSubject, type ScanInput, type UnknownReason,
+  scanPage, scanPatterns, isScannableLanguage, SUSPECTED_SENTENCES, NEUTRAL_DECLINE, PATTERN_CATEGORIES, UNKNOWN_REASONS, NOT_CHECKED_REASONS,
+  N2_CLASSIFY_PROMPT, N2_MAX_INPUT_CHARS, N2_MAX_EXPLANATION_CHARS, N2OutputSchema, applyN2, buildN2Payload,
+  type N2Applied, type N2FindingInput, type N2Output, type N2Payload, type N2Record, type N2RejectReason,
+  type NotCheckedReason, type ObservedControl, type ObservedCountdown, type ObservedFact, type ObservedQuote, type PatternCategory, type PatternFinding, type PatternSubject, type ScanInput, type ScanResult, type UnknownReason,
 } from './patterns/index.js';
 export { extractPromises, CANCEL_ANYTIME_PHRASES, PROMISE_PHRASE_KINDS, type ExtractedPromise, type PromiseExtraction, type PromisePhraseKind, type PromiseSkip, type PromiseSkipReason } from './promises.js';
 export {
