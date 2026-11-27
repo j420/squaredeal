@@ -43,3 +43,11 @@ R3 minified conditional hybrid mode: guarded-adapter.ts line set to
    the pinned SDK accounts for 3. Reverted and rebuilt: OK.
 R4 F19 change inside the debounce then navigation: new nav-stale case passes; with capture.ts reverted to
    the pre-fix version it fails (STALE never shown).
+
+Review round 2 follow-ups (27 Nov 2026, merged with origin 1d8542a):
+F1 deleted required spec: tests/security/listener-audit.spec.ts moved away, run-security stamped 18 tests →
+   verify:release — security report: FAIL — required security spec file(s) missing from the report:
+   tests/security/listener-audit.spec.ts; 3 required security test(s) missing. File restored.
+F2 token swap: unit-planted (one SDK ONLY_IN_CLOUD removed, a hybrid conditional added in our chunk; total equal)
+   → "assets/panel.js: cloud/hybrid token(s) outside the pinned SDK chunk (ONLY_IN_CLOUD×1)"; a count below
+   baseline → "missing". Residual: a swap made entirely inside the SDK chunk is not distinguishable by counts.

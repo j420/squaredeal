@@ -1,0 +1,95 @@
+{
+ "note": "Reviewed list of security tests a release requires (F27). verify:release fails if any listed file or test is missing from the security report or did not pass. Removing an entry is a security decision: it needs review.",
+ "files": [
+  "tests/security/content-egress.spec.ts",
+  "tests/security/disarm-content.spec.ts",
+  "tests/security/egress.spec.ts",
+  "tests/security/listener-audit.spec.ts"
+ ],
+ "tests": [
+  {
+   "file": "tests/security/content-egress.spec.ts",
+   "title": "CONTROL: deliberate egress from the content-script (ISOLATED) world reaches the sink — the CSP does not protect content scripts"
+  },
+  {
+   "file": "tests/security/content-egress.spec.ts",
+   "title": "ESLint: src/content and src/capture are clean, and the content-script bans actually fire on violating code"
+  },
+  {
+   "file": "tests/security/content-egress.spec.ts",
+   "title": "built content.js: self-contained classic IIFE with no network, navigation, postMessage, HTML-sink, DOM-write or eval constructs"
+  },
+  {
+   "file": "tests/security/content-egress.spec.ts",
+   "title": "capture + live MutationObserver on canary-laden pages: zero sink hits beyond baseline (TCP+UDP), zero extra merchant-origin requests"
+  },
+  {
+   "file": "tests/security/disarm-content.spec.ts",
+   "title": "ESLint: page-acting constructs are banned in src/content/** except content/action.ts"
+  },
+  {
+   "file": "tests/security/disarm-content.spec.ts",
+   "title": "built content.js: one audited write path — CONTENT_FORBIDDEN clean, one dispatchEvent and one checked-setter reference, no click/submit"
+  },
+  {
+   "file": "tests/security/disarm-content.spec.ts",
+   "title": "untick + undo on the demo store: zero egress beyond baseline, merchant origin sees only the page load, no submit/beforeunload/click"
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "CONTROL build (no CSP) — proves the harness detects egress › deliberate probes and the raw SDK cloud fallthrough reach the sink"
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "F39 privacy meter records CSP-blocked attempts (test build) › egress probes from the panel page are blocked, counted by the meter (≥ 1), and the log holds no URL; zero sink hits"
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "TEST build (normative CSP) — fail-closed private zone (extension pages + service worker) › all nine CSP-governed egress channels from an extension page are blocked; zero sink hits"
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "TEST build (normative CSP) — fail-closed private zone (extension pages + service worker) › guarded adapter refuses before the SDK when LanguageModel is missing; zero sink hits"
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "TEST build (normative CSP) — fail-closed private zone (extension pages + service worker) › raw SDK fallthrough is attempted but blocked by CSP (defence in depth); zero sink hits"
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "TEST build (normative CSP) — fail-closed private zone (extension pages + service worker) › records the real LanguageModel availability in this browser (observation, not a pass criterion)"
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "TEST build (normative CSP) — fail-closed private zone (extension pages + service worker) › service worker egress is blocked by the same CSP; zero sink hits"
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "TEST build — channels the CSP does not govern (navigation, WebRTC) › window.open, chrome.tabs.create, anchor clicks and WebRTC are disabled by runtime hardening; zero TCP/UDP hits"
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "manifest › test build carries the exact normative CSP; control build has none"
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "owner real-Nano harness page (test build) › loads under the production CSP with zero errors and reports the observed capability"
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "panel under the strict CSP › renders with zero console errors (Chrome logs CSP violations as console errors) and zero leaks; reports rules-only when unavailable"
+  },
+  {
+   "file": "tests/security/listener-audit.spec.ts",
+   "title": "CONTROL: deliberate ISOLATED-world registrations (listener with preventDefault, on* properties, on* attribute) are all logged; the page sees defaultPrevented"
+  },
+  {
+   "file": "tests/security/listener-audit.spec.ts",
+   "title": "F25 Show on page registers NO listener of any type in either world (shown, ambiguous and page_changed paths)"
+  },
+  {
+   "file": "tests/security/listener-audit.spec.ts",
+   "title": "capture registers no click/submit/keydown (or other activation) listeners in either world; the store Buy click reaches the page with defaultPrevented=false"
+  }
+ ]
+}
