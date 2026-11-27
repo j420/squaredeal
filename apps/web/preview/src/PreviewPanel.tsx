@@ -4,18 +4,28 @@
  * model, no records store and no network. Every figure shown comes from the engine; the provenance
  * strip is derived from the controller's actual extraction summary.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { Instant, Intent } from '@sd/domain';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { EvidenceRef, Instant, Intent } from '@sd/domain';
 import { EngineInputError, testPromise, type PromiseTest } from '@sd/engine';
 import { extractPromises } from '@sd/extract';
 import { DecisionFlow, clarificationView, type CaptureStatus, type LocalLaneInput } from '@sd/ui';
 import type { PanelController, PanelState } from '../../../extension/src/panel/controller.js';
-import { EXCLUDED_ATTR } from './capture.js';
+import { snapshot } from '../../../extension/src/content/collect.js';
+import { EXCLUDED_ATTR, STORE_ROOT_ID } from './capture.js';
+import { SHOW_ON_PAGE_COPY, clearShowOnPage, showOnPage } from './show-on-page.js';
+import './show-on-page.css';
 
 export const BANNER = 'Web preview on a fictional store · rules only (no AI) · nothing leaves this page — install the extension to use on-device AI on your own pages';
 export const PANEL_ID = 'sd-preview-panel';
 
 const excluded = { [EXCLUDED_ATTR]: '' };
+
+/** Revision of the store as rendered now: the same snapshot function and options as the preview capture port. */
+function liveRevision(doc: Document): string | null {
+  let origin = 'null';
+  try { origin = new URL(doc.URL).origin; } catch { /* opaque */ }
+  try { return snapshot(doc, { demoStoreOrigins: [origin] }).revision; } catch { return null; }
+}
 
 function captureStatus(s: PanelState): CaptureStatus {
   switch (s.phase) {
@@ -72,6 +82,24 @@ export function PreviewPanel({ controller, clock }: { controller: PanelControlle
   const result = s.phase === 'ready' || s.phase === 'stale' ? s : null;
   const registry = useMemo(() => new Map((result?.evidence ?? []).map((e) => [e.id, e])), [result?.evidence]);
   const promiseTests = usePromiseTests(result, clock);
+  const [showStatus, setShowStatus] = useState<string | null>(null);
+
+  // F25: highlight the unique exact quote in the store for the checked revision; otherwise say why.
+  const onShowOnPage = useCallback((ref: EvidenceRef) => {
+    const saved = registry.get(ref.evidenceId)?.revision ?? null;
+    // The live revision closes the debounce window between a page edit and the panel noticing it.
+    const live = liveRevision(document);
+    const current = controller.currentRevision === live ? live : null;
+    const outcome = showOnPage({ doc: document, root: document.getElementById(STORE_ROOT_ID), quote: ref.quote, savedRevision: saved, currentRevision: current, excluded: `[${EXCLUDED_ATTR}]` });
+    setShowStatus(outcome.kind === 'shown' && !outcome.focused ? `${SHOW_ON_PAGE_COPY.shown} Focus stays in this panel.` : SHOW_ON_PAGE_COPY[outcome.kind]);
+  }, [registry, controller]);
+
+  // A highlight belongs to one checked revision: drop it as soon as the page changes or is re-read.
+  const checkedRevision = s.phase === 'ready' ? s.capture.revision : null;
+  useEffect(() => {
+    if (checkedRevision === null) { clearShowOnPage(document); setShowStatus(null); }
+    return () => { clearShowOnPage(document); };
+  }, [checkedRevision]);
 
   return (
     <aside id={PANEL_ID} className="sd-root pv-panel" aria-labelledby="pv-panel-h" tabIndex={-1} {...excluded}>
@@ -86,6 +114,7 @@ export function PreviewPanel({ controller, clock }: { controller: PanelControlle
           <li>Nothing is stored or sent: this page is served with a policy that blocks all network requests. Records, reminders and on-device AI are in the extension.</li>
         </ul>
       </details>
+      <p className={showStatus ? 'sd-muted pv-show-status' : 'pv-show-status pv-show-status--empty'} role="status" data-testid="show-on-page-status">{showStatus ?? ''}</p>
       <DecisionFlow
         capture={captureStatus(s)}
         offer={result?.offer ?? null}
@@ -110,6 +139,7 @@ export function PreviewPanel({ controller, clock }: { controller: PanelControlle
         }}
         onIntentConfirmed={(i) => { setIntent(i); controller.setIntent(i); }}
         promiseTests={promiseTests}
+        onShowOnPage={result?.phase === 'ready' ? onShowOnPage : undefined}
       />
       <p className="sd-muted pv-foot">Results model the page under stated assumptions. They are not legal advice and not a merchant guarantee.</p>
     </aside>

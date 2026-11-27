@@ -397,3 +397,76 @@ test('F03 promise tests: page-level wording on a two-plan page and paraphrased w
   expect(await w.violations()).toEqual([]);
   expect(w.errors).toEqual([]);
 });
+
+// ── F25 "Show on page" in the web preview (WP-A; appended) ─────────────────────────────────────
+// Real Chromium, real built page under the strict CSP. The highlight is the CSS Custom Highlight
+// API styled by a stylesheet ::highlight() rule: no element, attribute or inline style is added to
+// the store's DOM. After a page edit only the saved excerpt with the "Page changed" badge remains.
+test.describe('F25 Show on page (web preview)', () => {
+  const RENEWAL = 'then $119.88/year';
+  const quoteFig = (page: Page, text: string) =>
+    panel(page).locator('.sd-quote').filter({ visible: true }).filter({ has: page.locator('blockquote', { hasText: `“${text}”` }) });
+  const highlighted = (page: Page) => page.evaluate(() => {
+    const reg = (globalThis as unknown as { CSS: { highlights?: Map<string, Iterable<Range>> } }).CSS.highlights;
+    const h = reg?.get('sd-show-on-page');
+    return h ? [...h].map((r) => ({ text: r.toString(), inStore: document.getElementById('pv-store-root')?.contains(r.commonAncestorContainer) ?? false })) : [];
+  });
+  const storeHtml = (page: Page) => page.locator('#pv-store-root').evaluate((el) => el.outerHTML);
+
+  test("'Show on page' highlights and focuses the exact renewal quote; after a page edit only the saved excerpt + STALE shows", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const w = await watch(page);
+    await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
+    await check(page);
+    await confirmIntent(page);
+    await expect(pillOf(crash(page))).toHaveText('Conflicts');
+
+    // The stylesheet rule exists (no inline style is needed or used).
+    const rule = await page.evaluate(() => [...document.styleSheets].some((s) => {
+      try { return [...s.cssRules].some((r) => r.cssText.includes('::highlight(sd-show-on-page)')); } catch { return false; }
+    }));
+    expect(rule).toBe(true);
+    expect(await page.evaluate(() => 'highlights' in CSS && typeof (globalThis as unknown as { Highlight?: unknown }).Highlight === 'function')).toBe(true);
+
+    const fig = quoteFig(page, RENEWAL).first();
+    await expect(fig).toBeVisible();
+    const before = await storeHtml(page);
+    await fig.getByRole('button', { name: 'Show on page' }).click();
+    await expect(panel(page).getByTestId('show-on-page-status')).toHaveText('The quote is highlighted on the page.');
+    expect(await highlighted(page)).toEqual([{ text: RENEWAL, inStore: true }]);
+    // Focus moves to the existing control of the label that holds the quote (no tabindex added).
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe('plan-annual');
+    await expect(page.locator('#plan-annual')).toBeInViewport();
+    expect(await storeHtml(page)).toBe(before); // no DOM writes to the merchant content
+    await expect(panel(page).getByText('Page changed — check again')).toHaveCount(0); // highlighting is not a page change
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'preview-show-on-page.png') });
+
+    // A quote that occurs more than once on the page is never highlighted (when the panel offers it).
+    const dup = quoteFig(page, '7-day free trial').first();
+    if (await dup.count() && await dup.getByRole('button', { name: 'Show on page' }).count()) {
+      await dup.getByRole('button', { name: 'Show on page' }).click();
+      await expect(panel(page).getByTestId('show-on-page-status')).toContainText('found more than once');
+      expect(await highlighted(page)).toEqual([]);
+    } else console.log('[observation] no "7-day free trial" quote with Show on page in the panel');
+
+    // Mark the renewal again, then the merchant page changes.
+    await fig.getByRole('button', { name: 'Show on page' }).click();
+    expect(await highlighted(page)).toEqual([{ text: RENEWAL, inStore: true }]);
+    await page.locator('#mut-effective-time').check();
+    await expect(panel(page).getByText('Page changed — check again').first()).toBeVisible({ timeout: 5_000 });
+    await expect.poll(() => highlighted(page)).toEqual([]);
+    await expect(panel(page).getByTestId('show-on-page-status')).toHaveText('');
+    await expect(panel(page).getByRole('button', { name: 'Show on page' })).toHaveCount(0);
+    // The stale result keeps the quotes in the plain-language view: saved excerpt + badge, no button.
+    await panel(page).locator('summary', { hasText: 'Plain-language view of the terms' }).click();
+    const saved = quoteFig(page, RENEWAL).first();
+    await expect(saved).toBeVisible();
+    await expect(saved.getByRole('button', { name: 'Show on page' })).toHaveCount(0);
+    await expect(saved).toContainText('Page changed — saved excerpt');
+
+    await page.waitForTimeout(300);
+    expect(w.external).toEqual([]);
+    expect(await w.violations()).toEqual([]);
+    expect(w.errors).toEqual([]);
+  });
+});

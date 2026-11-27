@@ -1,0 +1,18 @@
+/* F25 "Show on page" (web preview). The CSS Custom Highlight API paints the quote, so no element,
+   attribute or inline style is added to the store's DOM and style-src 'self' is unchanged. */
+::highlight(sd-show-on-page) {
+  background-color: #ffe066;
+  color: #1b1f24;
+  text-decoration: underline 2px #1d4ed8;
+}
+.pv-show-status {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin: 0 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 2px solid var(--sd-accent);
+  border-radius: var(--sd-radius);
+  background: var(--sd-surface);
+}
+.pv-show-status--empty { padding: 0; border: 0; margin: 0; }
