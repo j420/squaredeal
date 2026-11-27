@@ -1,0 +1,6 @@
+ Test Files  154 passed (154)
+      Tests  2187 passed | 2 skipped (2189)
+      Tests  52 passed (52)
+   Start at  18:37:47
+   Duration  82.81s (tests 98%, import 2%)
+

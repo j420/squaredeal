@@ -836,14 +836,14 @@ test.describe('WP1 F29 scan findings in the web preview', () => {
     await expect(scan).toContainText('Optional add-on already ticked');
     await expect(scan).toContainText('“Add Priority Support — $4.99/month”');
     await expect(scan).toContainText('“Optional”');
-    await expect(scan).not.toContainText('Nothing to note for these two checks on this page.');
+    await expect(scan).not.toContainText('Nothing to note for these checks on this page.');
     console.log(`[observation] F29 trial G: ${(await scan.innerText()).replace(/\s+/g, ' ').slice(0, 400)}`);
 
     await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
     await page.reload();
     await check(page);
     const scanA = panel(page).locator('section', { has: page.getByRole('heading', { name: 'How this page presents its terms' }) });
-    await expect(scanA).toContainText('Nothing to note for these two checks on this page.');
+    await expect(scanA).toContainText('Nothing to note for these checks on this page.');
     await expect(scanA).not.toContainText('Optional add-on already ticked');
     expect(w.external).toEqual([]);
     expect(await w.violations()).toEqual([]);

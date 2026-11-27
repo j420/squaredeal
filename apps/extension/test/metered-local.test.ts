@@ -35,7 +35,33 @@ describe('meteredLocalPort', () => {
     const out = await meteredLocalPort(inner, (e) => events.push(e), () => 7).generate(payload);
     expect(seen).toEqual([payload]);
     expect(out).toEqual({ ok: false, reason: 'source_mismatch', source: 'in_cloud', detail: 'non-local result discarded' });
-    expect(events).toEqual([{ type: 'local_request', source: 'in_cloud', ok: false, fieldBytes: { total: 15 }, totalBytes: 15, at: 7 }]);
+    expect(events).toEqual([{ type: 'local_request', source: 'in_cloud', ok: false, reason: 'source_mismatch', fieldBytes: { total: 15 }, totalBytes: 15, at: 7, durationMs: 0 }]);
+  });
+
+  it("F39: records each call's failure reason (fixed enum) and its own duration, for every outcome", async () => {
+    const outcomes = [
+      { ok: false, reason: 'timeout', source: 'unknown', detail: 'Error' },
+      { ok: false, reason: 'sdk_error', source: 'unknown', detail: 'AIError' },
+      { ok: true, value: {}, source: 'on_device', durationMs: 1, promptId: 'N1', promptVersion: 'v' },
+    ] as const;
+    const events: PrivacyEvent[] = [];
+    let t = 100;
+    const ticks = [100, 30_100, 200, 450, 1000, 1640];
+    const clock = () => (t = ticks.shift() ?? t);
+    for (const o of outcomes) await meteredLocalPort({ generate: async () => o }, (e) => events.push(e), clock).generate([]);
+    expect(events.map((e) => e.type === 'local_request' ? [e.reason ?? null, e.durationMs ?? null] : null)).toEqual([['timeout', 30_000], ['sdk_error', 250], [null, 640]]);
+    // A clock that goes backwards (or is not a number) gives no duration, never a negative one.
+    const ev2: PrivacyEvent[] = [];
+    const back = [50, 10];
+    await meteredLocalPort(refused, (e) => ev2.push(e), () => back.shift() ?? 0).generate([]);
+    expect(ev2[0]).not.toHaveProperty('durationMs');
+    const v = privacyMeterView(events);
+    expect(v.runs.map((r) => r.text)).toEqual([
+      'Stopped: the on-device model took too long, so there was no answer: no page text given to the AI. It took 30000 ms.',
+      'Stopped: the on-device model reported an error, so there was no answer: no page text given to the AI. It took 250 ms.',
+      'Ran on this device: no page text given to the AI. It took 640 ms.',
+    ]);
+    expect(v.stoppedRuns).toBe(2);
   });
 
   it('property: no page text, evidence id or URL ever reaches the log or the meter view', async () => {

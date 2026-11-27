@@ -295,3 +295,14 @@ export function validateScenarioCandidates(output: unknown, doc: PublicDocInput,
 
 
 
+
+/**
+ * F21 (review): deterministic, model-free relevance of a public document. True when at least one
+ * sentence of the document itself matches one of the validator's TOPIC patterns (renewal,
+ * cancellation effect/processing, access, region). Model output never enters this decision, so an
+ * empty or mis-keyed model answer can never make a relevant document look irrelevant.
+ */
+export function documentHasPolicyTerms(text: string): boolean {
+  const topics = Object.values(TOPIC);
+  return text.split(/(?<=[.!?])\s+/).some((sentence) => topics.some((re) => re.test(sentence)));
+}

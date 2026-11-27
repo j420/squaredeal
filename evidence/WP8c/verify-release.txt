@@ -1,0 +1,11 @@
+
+> square-deal@0.1.0 verify:release /home/user/squaredeal
+> node scripts/verify-release.mjs
+
+verify:release — control: no fixture pack, THIRD_PARTY_NOTICES.txt matches (OK)
+verify:release — web: THIRD_PARTY_NOTICES.txt matches its regenerated text (OK)
+verify:release — control: no cloud adapter, no fake local adapter (OK)
+verify:release — security report: OK (21 passed in 4 spec file(s), bound to source 7a71331e676c…)
+verify:release — test: OK (25 files, tree sha256 5a48c41d42a6031c…)
+verify:release — release build: BLOCKED (owner Firebase web config not provided). Not a pass.
+ ELIFECYCLE  Command failed with exit code 1.

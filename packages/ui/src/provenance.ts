@@ -174,7 +174,13 @@ export type PrivacyEvent =
    * UTF-8 byte SIZE of the approved page text per semantic field (snippet role) it was given.
    * Sizes only, never content: keys are a fixed enum and values are integers.
    */
-  | { type: 'local_request'; source: string; ok: boolean; fieldBytes: Partial<Record<PayloadField, number>>; totalBytes: number; at: number }
+  | {
+    type: 'local_request'; source: string; ok: boolean; fieldBytes: Partial<Record<PayloadField, number>>; totalBytes: number; at: number;
+    /** F39: why the call failed (fixed enum, never error text); absent when ok. */
+    reason?: InferenceFailure;
+    /** F39: integer milliseconds measured around this call, whatever its outcome. */
+    durationMs?: number;
+  }
   /** Counts folded from older events a bounded log no longer keeps (see foldPrivacyEvent). */
   | { type: 'summary'; counts: PrivacyCounts; folded: number; at: number };
 
@@ -186,8 +192,14 @@ const FIELD_TEXT: Readonly<Record<PayloadField, string>> = {
   button_label: 'button labels', policy_link: 'policy link text', notice: 'notices', other: 'other text',
 };
 
-export type PrivacyCounts = { onDeviceRuns: number; guardRefusals: number; blockedNetwork: number; discardedNonLocal: number; lastDurationMs: number | null };
-export const EMPTY_PRIVACY_COUNTS: PrivacyCounts = Object.freeze({ onDeviceRuns: 0, guardRefusals: 0, blockedNetwork: 0, discardedNonLocal: 0, lastDurationMs: null });
+const isSize = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+/** stoppedRuns: local calls that ended with no answer because the model timed out or reported an error (F39). */
+export type PrivacyCounts = { onDeviceRuns: number; guardRefusals: number; blockedNetwork: number; discardedNonLocal: number; stoppedRuns: number; lastDurationMs: number | null };
+export const EMPTY_PRIVACY_COUNTS: PrivacyCounts = Object.freeze({ onDeviceRuns: 0, guardRefusals: 0, blockedNetwork: 0, discardedNonLocal: 0, stoppedRuns: 0, lastDurationMs: null });
+
+/** Every InferenceFailure value (fixed enum); an event's reason is shown only if it is one of these. */
+export const INFERENCE_FAILURES: readonly InferenceFailure[] = ['capability_missing', 'model_unavailable', 'source_mismatch', 'invalid_output', 'timeout', 'stale', 'input_too_large', 'sdk_error'];
+const isFailure = (r: unknown): r is InferenceFailure => typeof r === 'string' && (INFERENCE_FAILURES as readonly string[]).includes(r);
 
 /** Pure: the counts after one more event. The meter and a bounded log fold with the same rules. */
 export function foldPrivacyEvent(c: PrivacyCounts, e: PrivacyEvent): PrivacyCounts {
@@ -198,9 +210,12 @@ export function foldPrivacyEvent(c: PrivacyCounts, e: PrivacyEvent): PrivacyCoun
       return c;
     case 'guard_refused': return { ...c, guardRefusals: c.guardRefusals + 1 };
     case 'egress_blocked': return { ...c, blockedNetwork: c.blockedNetwork + 1 };
+    // The adapter emits no 'run' event for a timeout or an SDK error, so these are counted here only.
+    case 'local_request': return !e.ok && (e.reason === 'timeout' || e.reason === 'sdk_error') ? { ...c, stoppedRuns: c.stoppedRuns + 1 } : c;
     case 'summary': return {
       onDeviceRuns: c.onDeviceRuns + e.counts.onDeviceRuns, guardRefusals: c.guardRefusals + e.counts.guardRefusals,
       blockedNetwork: c.blockedNetwork + e.counts.blockedNetwork, discardedNonLocal: c.discardedNonLocal + e.counts.discardedNonLocal,
+      stoppedRuns: c.stoppedRuns + (isSize(e.counts.stoppedRuns) ? e.counts.stoppedRuns : 0),
       lastDurationMs: c.lastDurationMs ?? e.counts.lastDurationMs,
     };
     default: return c;
@@ -208,12 +223,29 @@ export function foldPrivacyEvent(c: PrivacyCounts, e: PrivacyEvent): PrivacyCoun
 }
 
 /** F39 (WP2): one recent local model call, in fixed words and sizes. */
-export type PrivacyRunView = { source: string; sourceLabel: string; handedToModel: boolean; totalBytes: number; fields: { field: PayloadField; label: string; bytes: number }[]; text: string };
+export type PrivacyRunView = { source: string; sourceLabel: string; handedToModel: boolean; totalBytes: number; fields: { field: PayloadField; label: string; bytes: number }[]; durationMs: number | null; text: string };
 export type PrivacyMeterView = PrivacyCounts & { lines: string[]; runs: PrivacyRunView[]; scope: string };
 
 /** How many recent local calls the meter lists (older ones still count in the totals). */
 export const PRIVACY_RECENT_RUNS = 5;
-const RUN_SOURCE_TEXT = (source: string, ok: boolean): string => {
+/**
+ * What happened to one call, in fixed words. A failure reason (fixed enum) is described first, so a
+ * timeout or an SDK error is never reported as an answer that was thrown away. An event without a
+ * reason falls back to the reported source; a reason outside the enum gets a generic safe line.
+ */
+const RUN_SOURCE_TEXT = (source: string, ok: boolean, reason?: unknown): string => {
+  if (!ok && reason !== undefined) {
+    if (!isFailure(reason)) return 'Stopped without a usable answer';
+    switch (reason) {
+      case 'timeout': return 'Stopped: the on-device model took too long, so there was no answer';
+      case 'sdk_error': return 'Stopped: the on-device model reported an error, so there was no answer';
+      case 'input_too_large': return 'Not run: the page is too long for the on-device model';
+      case 'capability_missing': case 'model_unavailable': return 'Not run (on-device AI unavailable)';
+      case 'stale': return 'Stopped: the page changed while it was being read';
+      case 'invalid_output': return 'Ran on this device (answer not usable)';
+      case 'source_mismatch': break; // described by the reported source below
+    }
+  }
   switch (source) {
     case 'on_device': return ok ? 'Ran on this device' : 'Ran on this device (answer not usable)';
     case 'in_cloud': return 'Answer said it came from the cloud, so it was thrown away';
@@ -222,7 +254,6 @@ const RUN_SOURCE_TEXT = (source: string, ok: boolean): string => {
   }
 };
 const isPayloadField = (k: string): k is PayloadField => (PAYLOAD_FIELDS as readonly string[]).includes(k);
-const isSize = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
 
 function runView(e: Extract<PrivacyEvent, { type: 'local_request' }>): PrivacyRunView {
   // Only enum keys with integer sizes are shown: a malformed event can never put text on screen.
@@ -231,14 +262,17 @@ function runView(e: Extract<PrivacyEvent, { type: 'local_request' }>): PrivacyRu
   const totalBytes = isSize(e.totalBytes) ? e.totalBytes : fields.reduce((n, f) => n + f.bytes, 0);
   // 'unavailable' = the guard refused before any model call: nothing was handed to a model.
   const handedToModel = e.source !== 'unavailable';
-  const sourceLabel = RUN_SOURCE_TEXT(e.source, e.ok);
+  const sourceLabel = RUN_SOURCE_TEXT(e.source, e.ok, e.reason);
+  // F39: this call's own duration (integer ms measured around it), whatever its outcome.
+  const durationMs = isSize(e.durationMs) ? e.durationMs : null;
+  const took = durationMs === null ? '' : ` It took ${durationMs} ms.`;
   const sizes = fields.map((f) => `${f.label} ${f.bytes} ${f.bytes === 1 ? 'byte' : 'bytes'}`).join(', ');
   // Never a "0 bytes sent" style claim (the meter only knows what this panel handed over).
   const amount = totalBytes === 0 ? 'no page text' : `${totalBytes} ${totalBytes === 1 ? 'byte' : 'bytes'} of page text`;
   const text = handedToModel
-    ? `${sourceLabel}: ${amount} given to the AI${sizes ? ` (${sizes})` : ''}.`
-    : `${sourceLabel}: nothing was given to an AI (${amount} prepared, then not used).`;
-  return { source: e.source, sourceLabel, handedToModel, totalBytes, fields, text };
+    ? `${sourceLabel}: ${amount} given to the AI${sizes ? ` (${sizes})` : ''}.${took}`
+    : `${sourceLabel}: nothing was given to an AI (${amount} prepared, then not used).${took}`;
+  return { source: e.source, sourceLabel, handedToModel, totalBytes, fields, durationMs, text };
 }
 
 export function privacyMeterView(events: readonly PrivacyEvent[]): PrivacyMeterView {
@@ -253,6 +287,7 @@ export function privacyMeterView(events: readonly PrivacyEvent[]): PrivacyMeterV
       plural(c.guardRefusals, 'check stopped before any AI ran', 'checks stopped before any AI ran'),
       plural(c.blockedNetwork, 'blocked network attempt', 'blocked network attempts'),
       `${plural(c.discardedNonLocal, 'answer', 'answers')} thrown away because ${c.discardedNonLocal === 1 ? 'it' : 'they'} didn’t come from this device`,
+      `${plural(c.stoppedRuns, 'AI check', 'AI checks')} stopped with no answer (too slow or an error)`,
     ],
     runs,
     scope: 'These counts cover this panel only (not the page you are checking, and not the extension’s background), since the panel was opened or its log was last cleared. The log keeps sizes and fixed labels, never page text or web addresses. Chrome itself may download or update its built-in AI model.',

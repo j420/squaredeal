@@ -2,7 +2,8 @@
  * F39 (WP2): wraps the panel's local model port and records, per call, the source the adapter
  * reported and the UTF-8 byte SIZE of the approved page text per semantic field (the N1 records'
  * snippet roles). Sizes only — the event holds a fixed-enum key set and integers, never text, ids
- * or addresses. The payload and the outcome pass through unchanged.
+ * or addresses. The payload and the outcome pass through unchanged. F39: each call also records its
+ * failure reason (the fixed InferenceFailure enum, never error text) and its duration in whole ms.
  */
 import { PAYLOAD_FIELDS, type PayloadField, type PrivacyEvent } from '@sd/ui';
 import type { LocalModelPort } from './controller.js';
@@ -32,8 +33,16 @@ export function meteredLocalPort(inner: LocalModelPort, push: (e: PrivacyEvent) 
   return {
     async generate(payload: unknown) {
       const sizes = payloadFieldBytes(payload);
+      const t0 = clock();
       const out = await inner.generate(payload);
-      push({ type: 'local_request', source: String(out.source), ok: out.ok, ...sizes, at: clock() });
+      const t1 = clock();
+      // Per-call duration (F39), for every outcome; dropped if the clock reading is not usable.
+      const d = Math.round(t1 - t0);
+      push({
+        type: 'local_request', source: String(out.source), ok: out.ok, ...sizes, at: t1,
+        ...(out.ok ? {} : { reason: out.reason }),
+        ...(Number.isSafeInteger(d) && d >= 0 ? { durationMs: d } : {}),
+      });
       return out;
     },
   };

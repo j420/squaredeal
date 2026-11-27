@@ -83,8 +83,12 @@ export class PublicCloudModel {
         new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), p.timeoutMs); }),
       ]);
       const durationMs = Math.round(this.#clock() - t0);
-      if (res.response.inferenceSource !== undefined && res.response.inferenceSource !== InferenceSource.IN_CLOUD) {
-        return { ok: false, reason: 'source_mismatch', source: SOURCE.UNKNOWN, detail: String(res.response.inferenceSource) };
+      // F40: the label comes only from the metadata the SDK returned. Missing metadata (undefined;
+      // the pinned SDK always sets it on a cloud response) or any other value is contradictory for a
+      // cloud call: the result is discarded and NOT labelled in_cloud.
+      const src: unknown = res.response.inferenceSource;
+      if (src !== InferenceSource.IN_CLOUD) {
+        return { ok: false, reason: 'source_mismatch', source: src === InferenceSource.ON_DEVICE ? SOURCE.ON_DEVICE : SOURCE.UNKNOWN, detail: 'expected_in_cloud' };
       }
       let parsed: unknown;
       try { parsed = JSON.parse(res.response.text()); } catch { return { ok: false, reason: 'invalid_output', source: SOURCE.IN_CLOUD, detail: 'json_parse' }; }
