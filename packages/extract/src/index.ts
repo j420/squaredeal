@@ -20,7 +20,7 @@ export {
   scanPatterns, SUSPECTED_SENTENCES, PATTERN_CATEGORIES, UNKNOWN_REASONS,
   type ObservedControl, type ObservedFact, type ObservedQuote, type PatternCategory, type PatternFinding, type PatternSubject, type ScanInput, type UnknownReason,
 } from './patterns/index.js';
-export { extractPromises, CANCEL_ANYTIME_PHRASES, PROMISE_PHRASE_KINDS, type ExtractedPromise, type PromiseExtraction, type PromisePhraseKind, type PromiseSkip, type PromiseSkipReason } from './promises.js';
+export { extractPromises, CANCEL_ANYTIME_PHRASES, PROMISE_NEUTRAL_WORDS, PROMISE_PHRASE_KINDS, type ExtractedPromise, type PromiseExtraction, type PromisePhraseKind, type PromiseSkip, type PromiseSkipReason } from './promises.js';
 export {
   classifyCancelStep, CANCEL_STEP_KINDS, CANCEL_STEP_UNKNOWN_REASONS, MAX_CANCEL_STEP_CUES,
   type CancelStepCue, type CancelStepKind, type CancelStepRef, type CancelStepResult, type CancelStepUnknownReason, type KnownCancelStep,
