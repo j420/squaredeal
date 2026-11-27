@@ -376,7 +376,6 @@ const nextSecond = (i: Instant): Instant => instantFromEpochSec(epochSec(i) + 1n
 const ceilMinute = (i: Instant): Instant => { const t = epochSec(i); const r = t % 60n; return r === 0n ? i : instantFromEpochSec(t - r + 60n); };
 const floorMinute = (i: Instant): Instant => { const t = epochSec(i); return instantFromEpochSec(t - (t % 60n)); };
 const hasSeconds = (i: Instant): boolean => epochSec(i) % 60n !== 0n;
-const SECONDS_WHY = ' (to the second, because the result changes at that second)';
 
 function latestRequestOf(plan: EngineDecision | null | undefined, ref: Plan | undefined, opts: { minutes?: boolean } = {}): LatestRequest | null {
   const ps = plan?.planSearch;
@@ -411,9 +410,13 @@ function latestRequestOf(plan: EngineDecision | null | undefined, ref: Plan | un
   // Minute mode: shown window ⊆ computed window; if no whole minute fits, keep seconds and say why.
   let shownFrom = from, shownAt = lr.at, windowWhy = '';
   if (opts.minutes) {
-    const f = ceilMinute(from), a = floorMinute(lr.at);
-    if (epochSec(f) <= epochSec(a)) { shownFrom = f; shownAt = a; }
-    else if (hasSeconds(from) || hasSeconds(lr.at)) windowWhy = ' (to the second, because the window is shorter than a minute)';
+    // The end is kept to the second when it is the boundary itself (the next second no longer works).
+    const endIsBoundary = lr.firstFailingAfter !== null && lr.firstFailingAfter === nextSecond(lr.at);
+    const f = ceilMinute(from), a = endIsBoundary ? lr.at : floorMinute(lr.at);
+    if (epochSec(f) <= epochSec(a)) {
+      shownFrom = f; shownAt = a;
+      if (endIsBoundary && hasSeconds(lr.at)) windowWhy = ' (the end is to the second, because the next second no longer works in every modeled case)';
+    } else if (hasSeconds(from) || hasSeconds(lr.at)) windowWhy = ' (to the second, because the window is shorter than a minute)';
   }
   if (opts.minutes && from === lr.at && hasSeconds(lr.at)) windowWhy = ' (to the second, because only that moment was shown to work)';
   const window = (from === lr.at ? `at ${fmtInstantUTC(lr.at)}`
@@ -422,7 +425,7 @@ function latestRequestOf(plan: EngineDecision | null | undefined, ref: Plan | un
   const totalTxt = worstTotal ? `the modeled total is at most ${fmtMoney(worstTotal)} in every modeled case` : 'your requirements hold in every modeled case';
   let after = '';
   if (limited) after = ` This works at least until ${fmtInstantUTC(opts.minutes && epochSec(floorMinute(lr.at)) >= epochSec(from) ? floorMinute(lr.at) : lr.at)}; later times weren’t all checked.${capNote}`;
-  else if (lr.firstFailingAfter && lr.firstFailingAfter === nextSecond(lr.at)) after = ` From ${fmtInstantUTC(lr.firstFailingAfter)}${opts.minutes && hasSeconds(lr.firstFailingAfter) ? SECONDS_WHY : ''} it no longer works in every modeled case.`;
+  else if (lr.firstFailingAfter && lr.firstFailingAfter === nextSecond(lr.at)) after = ` From ${fmtInstantUTC(lr.firstFailingAfter)} it no longer works in every modeled case.`;
   else if (lr.firstFailingAfter) after = ` The next time we checked, ${fmtInstantUTC(lr.firstFailingAfter)}, doesn’t work in every modeled case; times in between weren’t checked.`;
   const before = earlierFails ? ` Earlier requests don’t work in every modeled case (for example ${fmtInstantUTC(timed[iFrom - 1]?.plan.cancelRequestAt ?? from)}).` : '';
   return {

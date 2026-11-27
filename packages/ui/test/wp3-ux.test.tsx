@@ -92,6 +92,15 @@ describe('5. Before you pay shows minutes unless a boundary needs seconds (and t
     if (secs.length > 0) expect(s3).toMatch(/to the second, because/);
     expect(s3).not.toContain('08:00:34');
   });
+  it('the window end that is the boundary itself keeps its seconds and says why', () => {
+    const now = '2026-11-26T08:00:34Z';
+    const o = offer({ options: [caseBOption()], cancellation: caseBCancellation({ effectiveOn: obs('request') }) });
+    const i = intent({ maxTotal: usd(1000) });
+    const b = beforeYouPayView({ total: trueTotal({ offer: o, intent: i, now }), offer: o, decision: evaluate({ offer: o, intent: i, now }), exitPlan: planExits({ offer: o, intent: i, now }) });
+    const s3 = b.statements[2] ?? '';
+    expect(s3).toMatch(/up to 3 Dec 2026, 11:59:59 UTC \(the end is to the second, because the next second no longer works in every modeled case\)/);
+    expect(s3).toMatch(/from 26 Nov 2026, 08:01 UTC/);
+  });
 });
 
 describe('6. the question that unblocks the headline result is asked first', () => {
