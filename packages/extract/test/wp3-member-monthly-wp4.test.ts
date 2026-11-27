@@ -55,7 +55,9 @@ describe('F10 WP4 member-monthly-a, real captured text', () => {
     const c = wp4MemberMonthlyReal();
     const stripped: CaptureResult = {
       ...c,
-      snippets: c.snippets.filter((s) => !/^Order date:|^Then:|no real payments|never collects|Payment details|Secure checkout|\(demo only\)|^Read the subscription terms/.test(s.text)),
+      snippets: c.snippets.filter((s) => !/^Order date:|^Then:|^Minimum term:|no real payments|never collects|Payment details|Secure checkout|\(demo only\)|^Read the subscription terms/.test(s.text))
+        // the plan line restates the term ("…, 12-month minimum term"): a commitment phrase outside the accepted sentence
+        .map((s) => (s.text === '$20.00/month, 12-month minimum term' ? { ...s, text: '$20.00/month' } : s)),
     };
     const o = await compile(stripped);
     expect(o.options[0]?.exitFee).toMatchObject({ kind: 'observed', value: { kind: 'remaining_fraction', num: 1, den: 2 } });

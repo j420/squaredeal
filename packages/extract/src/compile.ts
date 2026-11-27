@@ -469,7 +469,7 @@ const RESIDUAL_BANNED: readonly [string, RegExp][] = [
  * fee sentences themselves — a claim's cited span (e.g. a renewal quote that also says "for a minimum
  * of 24 months") never hides them.
  */
-const COMMITMENT_SIGNAL_RE = /\b(?:minimum|at least|requires?|required|commit(?:s|ted|ment|ments)?|lock(?:ed)?[- ]in|contract)\b|\p{Nd}+\s?[- ]?(?:months?|years?)\b|\buntil\b[^.!?]*\b(?:months?|years?)\b/iu;
+const COMMITMENT_SIGNAL_RE = /\b(?:minimum|at least|requires?|required|commit(?:s|ted|ment|ments)?|lock(?:ed)?[- ]in|contract)\b|\p{Nd}+\s?[- ]?(?:months?|years?)\b|\buntil\b[^.!?]*(?:\p{Nd}|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|eighteen|twenty|thirty|forty|fifty|sixty)\b)[^.!?]*\b(?:months?|years?)\b/iu;
 
 export function residualSignal(scope: readonly ScopeQuote[], consumed: ReadonlyMap<string, readonly [number, number][]>, accepted: ReadonlyMap<string, readonly [number, number][]> = new Map()): string | null {
   const done = new Set<string>();
@@ -479,7 +479,6 @@ export function residualSignal(scope: readonly ScopeQuote[], consumed: ReadonlyM
     // Spans are UTF-16 offsets into the snippet's normalized text.
     let residual = sq.norm;
     for (const [a, b] of consumed.get(sq.evidenceId) ?? []) residual = residual.slice(0, a) + ' '.repeat(Math.max(0, b - a)) + residual.slice(b);
-    if (process.env.SD_DBG) for (const [what, re] of RESIDUAL_BANNED) if (re.test(residual)) console.error('RESID', what, JSON.stringify(residual.replace(/ +/g, ' ')));
     for (const [what, re] of RESIDUAL_BANNED) if (re.test(residual)) return `text next to the terms has ${what} that was not read as part of them`;
     let outside = sq.norm;
     for (const [a, b] of accepted.get(sq.evidenceId) ?? []) outside = outside.slice(0, a) + ' '.repeat(Math.max(0, b - a)) + outside.slice(b);
@@ -844,8 +843,9 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
       for (const r of refsOf(f)) mark(r.evidenceId, r.quote, r.start, r.end);
     }
     const g = scopeTermGuards(scope, tf, consumed, option.recurring);
-    if (g.feeOpen) { option = { ...option, exitFee: unknownF('exitFee', g.feeOpen) }; unsupported.add(`exit_fee_trigger_not_modelled:${o.optionKey}`); }
-    if (g.termOpen) option = { ...option, minimumTermPeriods: unknownF('minimumTermPeriods', g.termOpen) };
+    // Only a still-definite fact is opened (a conflict with an evidenced absence stays a conflict).
+    if (g.feeOpen && isDeterminate(option.exitFee)) { option = { ...option, exitFee: unknownF('exitFee', g.feeOpen) }; unsupported.add(`exit_fee_trigger_not_modelled:${o.optionKey}`); }
+    if (g.termOpen && isDeterminate(option.minimumTermPeriods)) option = { ...option, minimumTermPeriods: unknownF('minimumTermPeriods', g.termOpen) };
     if (g.feeVsAbsence && (option.exitFee.kind === 'not_applicable' || option.exitFee.kind === 'observed')) {
       option = { ...option, exitFee: unknownF('exitFee', 'the page says there is no cancellation fee and also describes a cancellation cost') };
       unsupported.add(`exit_fee_trigger_not_modelled:${o.optionKey}`);
