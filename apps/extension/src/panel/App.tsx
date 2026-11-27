@@ -17,7 +17,7 @@ import type { CaptureResult, EvidenceRef, Instant, Intent, LocalCapability } fro
 import { scanPatterns } from '@sd/extract';
 import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
 import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
-import type { PanelController, PanelState } from './controller.js';
+import type { LocalModelPort, PanelController, PanelState } from './controller.js';
 import { observeRecords } from './observed-records.js';
 import { localLane } from './lane.js';
 import { packInput, packTestsInput } from './pack-view.js';
@@ -119,6 +119,8 @@ export type AppProps = {
   disarm?: DisarmApi | null;
   /** F25 "Show on page"; omitted → no "Show on page" buttons render. */
   showOnPage?: ShowOnPageApi | null;
+  /** F36 × N7: the guarded on-device port for the cancel-step prompt; omitted → the Escape Hatch is rules only. */
+  cancelStepLocal?: LocalModelPort | null;
 };
 
 const CAP_TEXT: Record<LocalCapability['state'], string> = {
@@ -199,7 +201,7 @@ export { packInput, packTestsInput } from './pack-view.js';
 
 type SaveState = { kind: 'idle' } | { kind: 'saved'; count: number } | { kind: 'failed'; reason: string };
 
-export function App({ controller, local, privacy, target, records: inner, clock, disarm = null, showOnPage = null }: AppProps): ReactNode {
+export function App({ controller, local, privacy, target, records: inner, clock, disarm = null, showOnPage = null, cancelStepLocal = null }: AppProps): ReactNode {
   const s = useController(controller);
   const events = useSyncExternalStore(privacy.subscribe, privacy.snapshot);
   const [intent, setIntent] = useState<Intent | null>(null);
@@ -344,7 +346,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
       </section>
       {receiptId ? <ReceiptPanel key={receiptId} records={records} receiptId={receiptId} clock={clock} recheck={() => controller.recheck()} /> : null}
       <SubscriptionsLedger records={records} clock={clock} zone="UTC" version={recordsVersion} />
-      <details className="sd-card sd-details sd-panel__escape"><summary>Cancelling? See what this screen appears to be</summary><EscapeHatch key={receiptId ?? 'none'} reader={escapeHatchReader(target)} records={records} receiptId={receiptId} clock={clock} /></details>
+      <details className="sd-card sd-details sd-panel__escape"><summary>Cancelling? See what this screen appears to be</summary><EscapeHatch key={receiptId ?? 'none'} reader={escapeHatchReader(target)} records={records} receiptId={receiptId} clock={clock} localClassify={cancelStepLocal ? (p) => cancelStepLocal.generate(p) : null} /></details>
     </div>
   );
 }

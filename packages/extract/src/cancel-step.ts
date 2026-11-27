@@ -1,7 +1,7 @@
 /**
  * F36 Escape Hatch, rules-only slice: classify ONE captured screen of a cancellation flow.
  * Pure and deterministic: no IO, network, DOM, clock or model. "Now" is the capture's own
- * `capturedAt`. (N7, the on-device classifier, is not part of this slice.)
+ * `capturedAt`. (N7, the on-device assist, lives in cancel-step-n7.ts and never changes this result.)
  *
  * The classifier answers only "what this screen appears to be", from exact visible wording, and
  * cites every sentence it relied on (evidence id + verbatim normalized sentence + offsets). It
