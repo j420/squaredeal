@@ -17,7 +17,7 @@ import {
   EngineInputError, MAX_COMPARE_OFFERS, compareOffers,
   type CompareCriterion, type ComparisonResult, type NotComparableCode, type RankedOffer,
 } from '@sd/engine';
-import type { LoadedReceipt, RecordStore } from '@sd/records';
+import { savedOfferStatus, type LoadedReceipt, type RecordStore, type SavedOfferStatus } from '@sd/records';
 import { TimeText } from '@sd/ui';
 
 // ── Pure helpers (exported for tests) ─────────────────────────────────────────────────────────
@@ -31,17 +31,23 @@ export type SavedOffer = {
   optionId: string;
   intent: Intent;
 };
-export type SavedOffers = { usable: SavedOffer[]; unusable: { receiptId: string; label: string }[] };
+export type UnusableReason = Extract<SavedOfferStatus, { ok: false }>['reason'];
+export type SavedOffers = { usable: SavedOffer[]; unusable: { receiptId: string; label: string; reason: UnusableReason }[] };
 
-/** Records with a saved offer snapshot can be compared; older records without one cannot. */
+/**
+ * Records whose saved offer snapshot agrees with their own locked terms can be compared. Records with
+ * no snapshot (older, or too large to keep) or a snapshot that disagrees with the record are listed
+ * as not comparable, with the reason.
+ */
 export function savedOffers(loaded: readonly LoadedReceipt[]): SavedOffers {
   const usable: SavedOffer[] = [];
   const unusable: SavedOffers['unusable'] = [];
   for (const l of loaded) {
     const r = l.receipt;
     const label = `${r.merchantLabel} (${r.planLabel})`;
-    if (!r.offer) { unusable.push({ receiptId: r.receiptId, label }); continue; }
-    usable.push({ receiptId: r.receiptId, label, savedAt: r.createdAt, offer: r.offer, optionId: r.terms.optionId, intent: r.intent });
+    const st = savedOfferStatus(r);
+    if (!st.ok) { unusable.push({ receiptId: r.receiptId, label, reason: st.reason }); continue; }
+    usable.push({ receiptId: r.receiptId, label, savedAt: r.createdAt, offer: st.offer, optionId: r.terms.optionId, intent: r.intent });
   }
   const by = (a: { receiptId: string }, b: { receiptId: string }): number => (a.receiptId < b.receiptId ? -1 : a.receiptId > b.receiptId ? 1 : 0);
   return { usable: usable.sort(by), unusable: unusable.sort(by) };
@@ -130,6 +136,12 @@ const FAIL_TEXT: Readonly<Record<Extract<SavedComparison, { ok: false }>['reason
   too_many: `Select at most ${MAX_COMPARE_OFFERS} saved offers.`,
   period_ended: 'The period in the chosen requirements has already ended. Choose requirements from another record, or check the page again.',
   invalid: 'These saved offers could not be compared.',
+};
+
+export const UNUSABLE_TEXT: Readonly<Record<UnusableReason, string>> = {
+  not_saved: 'it was saved without the page details needed to compare',
+  too_large: 'the page details were too large to keep with the record, so they were not saved',
+  mismatch: 'the saved page details do not match the record’s own saved terms, so they are not used',
 };
 
 // ── View ──────────────────────────────────────────────────────────────────────────────────────
@@ -252,6 +264,10 @@ export function ComparePanel({ records, clock, reloadKey }: ComparePanelProps): 
   const billings = useMemo(() => (intentRecord && Date.parse(intentRecord.intent.horizonEnd) > Date.parse(listedAt)
     ? [...billingCounts(chosen, intentRecord.intent, listedAt).keys()].sort() : []), [chosen, intentRecord, listedAt]);
 
+  // The billing choice actually used: a pin whose structure is no longer among the selected offers
+  // falls back to 'auto', and the selector shows exactly this value (never a hidden pin).
+  const effectiveBillingKey = billingKey === 'auto' || billingKey === 'all' || billings.includes(billingKey.slice(4)) ? billingKey : 'auto';
+
   const toggle = (rid: string): void => {
     setOutcome(null);
     setSelected((cur) => { const n = new Set(cur); if (n.has(rid)) n.delete(rid); else n.add(rid); return n; });
@@ -259,7 +275,7 @@ export function ComparePanel({ records, clock, reloadKey }: ComparePanelProps): 
   const run = (): void => {
     if (!intentRecord) { setOutcome({ ok: false, reason: 'too_few' }); return; }
     const order = ORDERS.find((o) => o.id === orderId)?.order ?? ['worst_total', 'changes'];
-    const billing: BillingChoice = billingKey === 'auto' || billingKey === 'all' ? billingKey : { pin: billingKey.slice(4) };
+    const billing: BillingChoice = effectiveBillingKey === 'auto' || effectiveBillingKey === 'all' ? effectiveBillingKey : { pin: effectiveBillingKey.slice(4) };
     setOutcome(compareSaved(chosen, intentRecord.intent, clock(), order, billing));
   };
 
@@ -299,7 +315,7 @@ export function ComparePanel({ records, clock, reloadKey }: ComparePanelProps): 
           </div>
           <div className="sd-field">
             <label htmlFor={`${id}-billing`}>Billing structure to compare</label>
-            <select id={`${id}-billing`} value={billingKey === 'auto' || billingKey === 'all' || billings.includes(billingKey.slice(4)) ? billingKey : 'auto'}
+            <select id={`${id}-billing`} value={effectiveBillingKey}
               onChange={(e) => { setOutcome(null); setBillingKey(e.currentTarget.value); }}>
               <option value="auto">The one most selected offers share</option>
               <option value="all">Only if all selected offers agree</option>
@@ -310,7 +326,12 @@ export function ComparePanel({ records, clock, reloadKey }: ComparePanelProps): 
         </>
       )}
       {saved.unusable.length > 0 ? (
-        <p className="sd-muted">{saved.unusable.length === 1 ? 'One record was' : `${saved.unusable.length} records were`} saved without the page details needed to compare: {saved.unusable.map((u) => u.label).join(', ')}.</p>
+        <>
+          <p className="sd-muted">Not comparable:</p>
+          <ul className="sd-list" aria-label="Saved records that cannot be compared">
+            {saved.unusable.map((u) => <li key={u.receiptId} data-unusable={u.reason}>{u.label}: {UNUSABLE_TEXT[u.reason]}</li>)}
+          </ul>
+        </>
       ) : null}
       <div role="status" aria-live="polite">
         {outcome === null ? null : outcome.ok ? <ComparisonResultView c={outcome} /> : <p>{FAIL_TEXT[outcome.reason]}</p>}
