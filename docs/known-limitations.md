@@ -136,8 +136,10 @@ It does not mean it failed.
 - **Evidenced absence of a minimum term / exit fee (round 5):** "There is no minimum term." / "There is
   no cancellation fee." count as not applicable only when no other visible text in the option's scope
   carries an exit or commitment signal: any money amount or percent, any period word or number +
-  duration, or a cost / commitment word (fee, charge, cost, pay, owe, balance, penalty, admin, commit,
-  contract, must, stay, remain, minimum, …). Text the rules read for an accepted price, trial, renewal
+  duration, any commitment or penalty word (owe, balance, penalty, admin, commit, contract, must, stay,
+  remain, minimum, forfeit, deposit, …), or a generic money word (fee, charge, cost, pay, bill) with a
+  number or an exit / timing / extra-charge word in the same sentence (so the store's "no real
+  payments" banner or a "Charges and fees" heading alone does not count). Text the rules read for an accepted price, trial, renewal
   or cancellation fact, and exact restatements of an accepted price, trial length or option label, are
   set aside, but the rest of such a sentence is still checked. Otherwise the panel says the page claims
   there is none but other text was not checked against it, and no total relies on it. This is broad on
