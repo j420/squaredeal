@@ -32,6 +32,7 @@ import { extractPromises } from '@sd/extract';
 import { packToEngineHints, type EngineHints } from '../../../../packages/extract/src/pack/index.js';
 import type { LoadedPack } from './bundled-pack.js';
 import { combineCapture, findingText, huntTarget, judgeSelection, relabelEvidence, type AppliedSelection } from './evidence-hunter.js';
+import { exitPlanFor } from './exit-plan.js';
 
 /** Mirrors @sd/extract (rulesExtract, validateProposal, mergeRulesAndModel, compileOffer, buildN1Payload). */
 export type ExtractPort = {
@@ -481,21 +482,6 @@ export class PanelController {
     } catch { return null; }
   }
 }
-
-/**
- * F13: the exit plan also compares the other options inspected on the page (planExits with
- * searchOptions). Comparing options multiplies the candidate plans; when that comparison hits the
- * engine's candidate-plan cap but the selected option alone does not, the complete selected-option
- * search is shown instead (a truncated search would hide a plan the complete one finds). The panel
- * then names no other option: the view's option note appears only when options were compared.
- */
-function exitPlanFor(input: { offer: Offer; intent: Intent; now: Instant }): EngineDecision {
-  const searched = planExits({ ...input, searchOptions: true });
-  if (input.offer.options.length < 2 || !candidateCapped(searched)) return searched;
-  const selectedOnly = planExits(input);
-  return candidateCapped(selectedOnly) ? searched : selectedOnly;
-}
-const candidateCapped = (d: EngineDecision): boolean => d.coverage.gaps.some((g) => g.kind === 'cap' && g.factor === 'candidate_plans');
 
 /**
  * F03: exact "cancel anytime" sentences from the capture's evidence (rules, no model), at most

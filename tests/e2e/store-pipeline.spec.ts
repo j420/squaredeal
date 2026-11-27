@@ -360,14 +360,14 @@ test.describe('F13 option search on the real store (WP-C)', () => {
   }
 
   /** The engine's own option-search decision for the same capture and intent (diagnostic replay of the controller steps). */
-  async function engineFor(tabId: number, budgetMinor: string) {
+  async function engineFor(tabId: number, budgetMinor: string, meal = true) {
     const { compileOffer, mergeRulesAndModel, rulesExtract, validateProposal } = await import('@sd/extract');
     const { planExits } = await import('@sd/engine');
     const cap = (await capture(e, tabId)) as never as import('@sd/domain').CaptureResult;
     const now = instant(Date.now() - (Date.now() % 1000));
     const intent: Intent = {
       id: 'intent_f13', revision: 'r1', currency: 'USD', horizonEnd: `${utcMinute(HORIZON)}:00Z`, recurrencePolicy: 'no_renewal_charge',
-      explicitlyConfirmed: true, confirmedAt: now, maxTotal: { currency: 'USD', minor: budgetMinor }, quantity: { op: 'eq', n: 1 },
+      explicitlyConfirmed: true, confirmedAt: now, maxTotal: { currency: 'USD', minor: budgetMinor }, ...(meal ? { quantity: { op: 'eq' as const, n: 1 } } : {}),
     };
     const rules = validateProposal(rulesExtract(cap), cap).proposal;
     const offer = (await compileOffer(mergeRulesAndModel(rules, null), cap, { now, merchantKey: 'shop.sd-fixture.test', zone: 'UTC' })).offer;
@@ -404,10 +404,14 @@ test.describe('F13 option search on the real store (WP-C)', () => {
       } else {
         expect(plan).toBe('');
       }
-      // Incomplete option list: never a switch to another option, and the list is labelled.
+      // Incomplete option list: never a switch to another option, and the list is labelled whenever
+      // a switch could matter (the option shown has no working plan, or another option fits).
       expect(changesOption(ps)).toBe(false);
       expect(plan).not.toMatch(/^Switch to /);
-      expect(text).toMatch(/the page may have options we didn’t see/i);
+      const shownWorks = ps?.recommended ? ps.recommended.optionId === ps.baseline.optionId : false;
+      const otherFits = (ps?.candidates ?? []).some((k) => k.plan.optionId !== ps?.baseline.optionId && k.violated.length === 0);
+      if (!shownWorks || otherFits) expect(text).toMatch(/the page may have options we didn’t see/i);
+      else expect(text).not.toMatch(/the page may have options we didn’t see/i);
       // A switch that meets every requirement but rests on the incomplete list is shown as not suggested.
       for (const k of ps?.candidates ?? []) {
         if (k.plan.optionId === ps?.baseline.optionId || k.violated.length > 0 || k.unresolved.length > 0 || !k.coverageComplete) continue;
@@ -425,5 +429,46 @@ test.describe('F13 option search on the real store (WP-C)', () => {
       expect(consoleErrors).toEqual([]);
       await panel.close();
     });
+  }
+
+  // Trial A has two options and an optional add-on: comparing options hits the candidate-plan cap,
+  // so the panel shows the complete search for the option shown, scoped and with the note.
+  test('F13 trial-annual-a: options not compared (cap) → scoped "for the option shown" wording and the note', async () => {
+    const { panel, tabId, consoleErrors } = await openTrial();
+    const exit = panel.locator('.sd-exit').first();
+    const text = ((await exit.textContent()) ?? '').replace(/\s+/g, ' ');
+    const { offer, d } = await engineFor(tabId, '0', false);
+    const searchedCapped = d.coverage.gaps.some((g) => g.kind === 'cap' && g.factor === 'candidate_plans');
+    console.log(`[observation] F13 trial-annual-a: options=${offer.options.length} option search capped=${searchedCapped} text="${text.slice(0, 400)}"`);
+    expect(offer.options.length).toBeGreaterThan(1);
+    expect(searchedCapped).toBe(true);
+    expect(text).toContain('We didn’t compare the other options on this page (too many combinations)');
+    expect(text).toContain('for the option shown');
+    expect(text).not.toContain('No plan works');
+    const plan = (await exit.locator('.sd-plan').count()) > 0 ? ((await exit.locator('.sd-plan').textContent()) ?? '') : '';
+    expect(plan).not.toMatch(/^Switch to /);
+    expect(await exit.locator('button, a[href], input, select').count()).toBe(0);
+    expect(consoleErrors).toEqual([]);
+    await panel.close();
+  });
+
+  async function openTrial(): Promise<{ panel: Page; tabId: number; consoleErrors: string[] }> {
+    const { page: store } = await openStore({ scenario: 'trial-annual-a', mutation: 'none' });
+    const panel = await e.ctx.newPage();
+    const consoleErrors: string[] = [];
+    panel.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+    panel.on('pageerror', (err) => consoleErrors.push(err.message));
+    await panel.goto(`chrome-extension://${e.id}/panel.html`);
+    await panel.getByRole('button', { name: 'Refresh tab list' }).click();
+    await panel.getByRole('combobox', { name: 'Tab to check' }).selectOption({ label: `${TITLE} — ${SHOP}` });
+    await panel.getByRole('button', { name: 'Check this page' }).click();
+    await expect(panel.getByText(/^Read: |Couldn.t read the page/).first()).toBeVisible({ timeout: 15_000 });
+    await panel.getByLabel('Most you want to pay in total (US dollars, optional)').fill('0.00');
+    await panel.getByLabel('Check charges up to (UTC)').fill(utcMinute(HORIZON));
+    await panel.getByRole('button', { name: 'Review requirements' }).click();
+    await panel.getByRole('button', { name: 'Confirm requirements' }).click();
+    await panel.locator('.sd-exit').first().waitFor({ timeout: 5_000 });
+    const tabId = await e.harness.evaluate((u) => globalThis.__sdCaptureHarness.tabIdFor(u), store.url());
+    return { panel, tabId, consoleErrors };
   }
 });
