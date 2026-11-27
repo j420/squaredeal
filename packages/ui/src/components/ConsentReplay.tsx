@@ -1,0 +1,135 @@
+/**
+ * F14 Consent Replay: a neutral, read-only re-selection in the panel. Every radio and checkbox
+ * starts unchecked; the page's own words come first for each choice. On confirm, the pure
+ * compareReplay() describes how the consumer's choice relates to the page's selection at capture.
+ * No score, no judgement, no change to the offer, the price, the terms or the merchant page. The
+ * only outputs are local React state and the optional onConfirm callback.
+ */
+import { useId, useState, type ReactNode } from 'react';
+import type { Evidence, EvidenceRef, Offer } from '@sd/domain';
+import type { TrueTotal as TrueTotalData } from '@sd/engine';
+import { REPLAY_COPY, compareReplay, consentReplayView, toggleAddOn, EMPTY_SELECTION, type ReplayComparison, type ReplaySelection } from '../consent-replay.js';
+import { trueTotalView } from '../view-model.js';
+import { QuoteList } from './EvidenceQuote.js';
+import { Notice } from './primitives.js';
+
+export type ConsentReplayProps = {
+  offer: Offer;
+  /** The original offer's true total (F31). Shown unchanged; the replay never recomputes it. */
+  total?: TrueTotalData | null | undefined;
+  /** The page changed since it was read: the comparison is marked as not to be relied on. */
+  stale?: boolean | undefined;
+  registry?: ReadonlyMap<string, Evidence> | undefined;
+  currentRevision?: string | null | undefined;
+  onShowOnPage?: ((ref: EvidenceRef) => void) | undefined;
+  /** Called with the comparison when the consumer confirms. Nothing is stored by this component. */
+  onConfirm?: ((c: ReplayComparison) => void) | undefined;
+  /** Called when the consumer skips the replay. */
+  onSkip?: (() => void) | undefined;
+};
+
+type Phase = 'choosing' | 'confirmed' | 'skipped';
+
+function UnchangedTotals({ total, offer, stale }: { total: TrueTotalData; offer: Offer; stale: boolean }): ReactNode {
+  if (stale) return null;
+  const v = trueTotalView(total, offer);
+  const label = offer.options.find((o) => o.id === total.optionId)?.label ?? 'the option shown';
+  return (
+    <div className="sd-replay__totals" data-testid="replay-unchanged-totals">
+      <p><strong>Price and terms are unchanged.</strong> The true total for {label} is still:</p>
+      <dl className="sd-figures">
+        <div className="sd-figure"><dt>Due now</dt><dd>{v.dueNow}</dd></div>
+        <div className="sd-figure"><dt>Minimum you commit to</dt><dd>{v.minimum}</dd></div>
+        <div className="sd-figure"><dt>{v.projectedLabel}</dt><dd>{v.projected}</dd></div>
+      </dl>
+    </div>
+  );
+}
+
+export function ConsentReplay(p: ConsentReplayProps): ReactNode {
+  const id = useId();
+  const v = consentReplayView(p.offer);
+  const [sel, setSel] = useState<ReplaySelection>(EMPTY_SELECTION);
+  const [phase, setPhase] = useState<Phase>('choosing');
+  const [result, setResult] = useState<ReplayComparison | null>(null);
+  const [needOption, setNeedOption] = useState(false);
+  const quoteProps = { registry: p.registry, currentRevision: p.currentRevision, onShowOnPage: p.onShowOnPage };
+
+  const confirm = (): void => {
+    if (v.options.length > 0 && sel.optionId === null) { setNeedOption(true); return; }
+    const c = compareReplay(p.offer, sel);
+    setNeedOption(false);
+    setResult(c);
+    setPhase('confirmed');
+    p.onConfirm?.(c);
+  };
+  const skip = (): void => {
+    setSel(EMPTY_SELECTION); setResult(null); setNeedOption(false); setPhase('skipped');
+    p.onSkip?.();
+  };
+  const restart = (): void => { setSel(EMPTY_SELECTION); setResult(null); setNeedOption(false); setPhase('choosing'); };
+
+  return (
+    <section className="sd-card sd-replay" aria-labelledby={`${id}-t`}>
+      <h3 className="sd-card__title" id={`${id}-t`}>{REPLAY_COPY.title}</h3>
+      {phase === 'skipped' ? (
+        <>
+          <p role="status">{REPLAY_COPY.skipped}</p>
+          <button type="button" className="sd-button sd-button--secondary" onClick={restart}>{REPLAY_COPY.reopen}</button>
+        </>
+      ) : (
+        <>
+          <p className="sd-muted" id={`${id}-intro`}>{REPLAY_COPY.intro}</p>
+          <p className="sd-muted">{REPLAY_COPY.readOnly}</p>
+          {p.stale ? <div role="status"><Notice tone="stale">{REPLAY_COPY.stale}</Notice></div> : null}
+          <form onSubmit={(e) => { e.preventDefault(); confirm(); }} aria-describedby={`${id}-intro`}>
+            <fieldset className="sd-fieldset" disabled={phase === 'confirmed'}
+              aria-invalid={needOption || undefined} aria-describedby={needOption ? `${id}-need` : undefined}>
+              <legend>{REPLAY_COPY.legendOption}</legend>
+              {v.options.map((o) => (
+                <div key={o.id} className="sd-replay__choice">
+                  <QuoteList quotes={o.quotes} {...quoteProps} />
+                  <div className="sd-field sd-field--inline">
+                    <input id={`${id}-o-${o.id}`} type="radio" name={`${id}-option`} value={o.id}
+                      checked={sel.optionId === o.id} onChange={() => { setSel({ ...sel, optionId: o.id }); setNeedOption(false); }} />
+                    <label htmlFor={`${id}-o-${o.id}`}>{o.label}</label>
+                  </div>
+                </div>
+              ))}
+              {!v.optionsComplete ? <p className="sd-muted">{REPLAY_COPY.incomplete}</p> : null}
+              {needOption ? <p className="sd-error" id={`${id}-need`} role="alert">{REPLAY_COPY.needOption}</p> : null}
+            </fieldset>
+            <fieldset className="sd-fieldset" disabled={phase === 'confirmed'}>
+              <legend>{REPLAY_COPY.legendAddOns}</legend>
+              {v.addOns.length === 0 ? <p className="sd-muted">{REPLAY_COPY.noAddOns}</p> : v.addOns.map((a) => (
+                <div key={a.id} className="sd-replay__choice">
+                  <QuoteList quotes={a.quotes} {...quoteProps} />
+                  <div className="sd-field sd-field--inline">
+                    <input id={`${id}-a-${a.id}`} type="checkbox" value={a.id}
+                      checked={sel.addOnIds.includes(a.id)} onChange={() => setSel(toggleAddOn(p.offer, sel, a.id))} />
+                    <label htmlFor={`${id}-a-${a.id}`}>{a.label}</label>
+                  </div>
+                </div>
+              ))}
+            </fieldset>
+            <div className="sd-row">
+              {phase === 'choosing' ? <button type="submit" className="sd-button sd-button--primary">{REPLAY_COPY.confirm}</button> : null}
+              <button type="button" className="sd-button sd-button--secondary" onClick={skip}>{REPLAY_COPY.skip}</button>
+            </div>
+          </form>
+          <div role="status" aria-live="polite" aria-atomic="true" data-testid="replay-result">
+            {phase === 'confirmed' && result ? (
+              <div className="sd-replay__result">
+                <h4 className="sd-subhead">{REPLAY_COPY.recordedHead}</h4>
+                <ul className="sd-list">{result.lines.map((l) => <li key={l}>{l}</li>)}</ul>
+                <p className="sd-muted">{REPLAY_COPY.recordedNote}</p>
+              </div>
+            ) : null}
+          </div>
+          {phase === 'confirmed' ? <button type="button" className="sd-button sd-button--secondary" onClick={restart}>{REPLAY_COPY.again}</button> : null}
+          {p.total ? <UnchangedTotals total={p.total} offer={p.offer} stale={p.stale === true} /> : null}
+        </>
+      )}
+    </section>
+  );
+}
