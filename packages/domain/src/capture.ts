@@ -146,3 +146,32 @@ export const SelectionResultSchema = z.strictObject({
   selection: SelectedTextSchema.nullable(),
 }).refine((r) => (r.status === 'ok') === (r.selection !== null), { message: 'selection text is present iff status is ok', path: ['selection'] });
 export type SelectionResult = z.infer<typeof SelectionResultSchema>;
+
+// ── F25 "Show on page" (additive; ADR-005 panel→content command, read-only) ───────────────────
+
+/**
+ * Panel → content: select (with the document Selection, nothing else) the UNIQUE exact occurrence
+ * of a saved quote in the visible text of the captured page, if the page is still at `revision`.
+ * Carries no intent, money, decision, URL or selector: only the revision the quote was saved at,
+ * the evidence id it was saved under and the quote itself (at most one snippet long). The content
+ * script recomputes the revision and refuses on any difference; the reply carries no page text.
+ */
+export const ShowOnPageRequestSchema = z.strictObject({
+  type: z.literal('sd.showOnPage'),
+  revision: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+  evidenceId: EvidenceIdSchema,
+  quote: z.string().min(1).max(MAX_SNIPPET_CHARS).refine((q) => q.trim().length > 0, { message: 'blank quote' }),
+});
+export type ShowOnPageRequest = z.infer<typeof ShowOnPageRequestSchema>;
+
+/**
+ *  shown         exactly one occurrence was found, selected and scrolled to
+ *  page_changed  the page's semantic revision is no longer the saved one (nothing done)
+ *  not_found     the quote is not (any more) in the visible page text, or not in that evidence's text
+ *  ambiguous     the quote occurs more than once in the visible page text (nothing selected)
+ */
+export const ShowOnPageStatusSchema = z.enum(['shown', 'page_changed', 'not_found', 'ambiguous']);
+export type ShowOnPageStatus = z.infer<typeof ShowOnPageStatusSchema>;
+/** Content → panel reply. Status only: never page text, never browser error text. */
+export const ShowOnPageResultSchema = z.strictObject({ status: ShowOnPageStatusSchema });
+export type ShowOnPageResult = z.infer<typeof ShowOnPageResultSchema>;

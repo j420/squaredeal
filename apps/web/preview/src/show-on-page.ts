@@ -17,6 +17,8 @@
  * format characters and colons removed; every other character must match exactly, in order.
  */
 
+import { matchQuote, type TextRun } from '../../../extension/src/content/quote-match.js';
+
 export const HIGHLIGHT_NAME = 'sd-show-on-page';
 
 export type ShowOnPageOutcome =
@@ -34,7 +36,6 @@ export const SHOW_ON_PAGE_COPY: Record<ShowOnPageOutcome['kind'], string> = {
 };
 
 const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'SELECT', 'OPTION', 'HEAD', 'TITLE']);
-const DROPPED = /[\s:\p{Cf}]/u;
 const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]';
 
 /** Visually clipped to nothing (the usual "screen-reader only" patterns). */
@@ -63,7 +64,6 @@ function rendered(el: Element, memo: Map<Element, boolean>): boolean {
   memo.set(el, ok);
   return ok;
 }
-const WORD = /[\p{L}\p{N}]/u;
 
 /** Nearest ancestor (within root) that is not laid out inline. */
 function blockOf(el: Element, root: Element): Element {
@@ -74,7 +74,6 @@ function blockOf(el: Element, root: Element): Element {
   return root;
 }
 
-type Pos = { node: Text; offset: number };
 export type Located = { kind: 'unique'; range: Range } | { kind: 'not_found' } | { kind: 'ambiguous' };
 
 /**
@@ -83,53 +82,19 @@ export type Located = { kind: 'unique'; range: Range } | { kind: 'not_found' } |
  */
 export function locateQuote(root: Element, quote: string, excluded = '[data-sd-demo-controls]'): Located {
   const doc = root.ownerDocument;
-  const needle = [...quote.normalize('NFC')].filter((c) => !DROPPED.test(c)).join('');
-  if (needle.length === 0) return { kind: 'not_found' };
-  let hay = '';
-  const map: Pos[] = [];
-  /**
-   * gap[i]: whitespace, or a change of block-level ancestor, comes right before hay[i]. Inline
-   * element boundaries ("<b>1</b>1 years") and invisible format characters are not gaps.
-   */
-  const gap: boolean[] = [];
   const memo = new Map<Element, boolean>();
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let pendingGap = true;
-  let lastBlock: Element | null = null;
+  const runs: TextRun<Text>[] = [];
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     const t = n as Text;
     const el = t.parentElement;
     if (!el || SKIP.has(el.tagName) || el.closest(excluded) !== null || !rendered(el, memo)) continue;
-    const block = blockOf(el, root);
-    if (block !== lastBlock) { pendingGap = true; lastBlock = block; }
-    const data = t.data;
-    for (let i = 0; i < data.length; i++) {
-      const c = data[i] ?? '';
-      if (/\s/.test(c)) { pendingGap = true; continue; }
-      if (DROPPED.test(c)) continue;
-      hay += c;
-      map.push({ node: t, offset: i });
-      gap.push(pendingGap);
-      pendingGap = false;
-    }
+    runs.push({ node: t, text: t.data, block: blockOf(el, root) });
   }
-  gap.push(true); // end of text
-  // Token boundaries: "1 year" never matches inside "11 years".
-  const startsWord = WORD.test(needle[0] ?? ''), endsWord = WORD.test(needle[needle.length - 1] ?? '');
-  const bounded = (i: number): boolean => {
-    const j = i + needle.length;
-    const okStart = !startsWord || i === 0 || gap[i] === true || !WORD.test(hay[i - 1] ?? '');
-    const okEnd = !endsWord || j >= hay.length || gap[j] === true || !WORD.test(hay[j] ?? '');
-    return okStart && okEnd;
-  };
-  const hits: number[] = [];
-  for (let i = hay.indexOf(needle); i >= 0 && hits.length < 2; i = hay.indexOf(needle, i + 1)) if (bounded(i)) hits.push(i);
-  const first = hits[0];
-  if (first === undefined) return { kind: 'not_found' };
-  if (hits.length > 1) return { kind: 'ambiguous' };
-  const a = map[first];
-  const b = map[first + needle.length - 1];
-  if (!a || !b) return { kind: 'not_found' };
+  // Shared with the extension content script (apps/extension/src/content/quote-match.ts).
+  const found = matchQuote(runs, quote);
+  if (found.kind !== 'unique') return found;
+  const { start: a, end: b } = found;
   const range = doc.createRange();
   range.setStart(a.node, a.offset);
   range.setEnd(b.node, b.offset + 1);

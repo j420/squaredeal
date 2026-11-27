@@ -186,7 +186,16 @@ export function isExcludedDemoNode(doc: Document, node: Node, opts: SnapshotOpti
   return el !== null && closest(el, `[${DEMO_CONTROLS_ATTR}]`) !== null;
 }
 
-export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigins: [] }): Snapshot {
+/**
+ * F25 "Show on page" (content/show-on-page.ts): told, in document order and during the SAME walk,
+ * about every text node the snapshot reads as 'visible' (never suspicious or unread text), with the
+ * block it belongs to (a line item for SP-1 lines), and about every whitespace-only text node the
+ * walk passes over (block `undefined`: it can only separate words, it is never matched).
+ * Read-only; it does not change the snapshot.
+ */
+export type VisibleTextSink = (node: Text, block: Element | null | undefined) => void;
+
+export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigins: [] }, onVisibleText?: VisibleTextSink): Snapshot {
   let pageOrigin = '';
   try { pageOrigin = new URL(docURL(doc)).origin; } catch { /* opaque */ }
   const excludeDemo = pageOrigin !== '' && pageOrigin !== 'null' && opts.demoStoreOrigins.includes(pageOrigin);
@@ -278,7 +287,11 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
 
   if (body) {
     const walker = treeWalker(doc, body, (n: Node) => {
-      if (nodeType(n) === Node.TEXT_NODE) return normalize(textData(n as Text)) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+      if (nodeType(n) === Node.TEXT_NODE) {
+        if (normalize(textData(n as Text))) return NodeFilter.FILTER_ACCEPT;
+        onVisibleText?.(n as Text, undefined);
+        return NodeFilter.FILTER_SKIP;
+      }
       const el = n as Element;
       const tag = tagName(el).toUpperCase();
       if (SKIP_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
@@ -309,6 +322,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       const b = nearestBlock(parent);
       const items = b ? lineItems(b) : null;
       if (items) for (let x: Element | null = parent; x && x !== b; x = parentElement(x)) if (parentElement(x) === b) { run.item = x; break; }
+      if (onVisibleText && vis === 'visible') onVisibleText(t, run.item ?? b);
       if (b) {
         let entry = blocks.get(b);
         if (!entry) { entry = { key: counter, runs: [] }; blocks.set(b, entry); }

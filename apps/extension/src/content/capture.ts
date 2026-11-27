@@ -9,6 +9,9 @@
  *                     (the user's own current selection only; see selection.ts)
  *   content → panel : `sd.revisionChanged` (RevisionChangedSchema) after a debounced mutation
  *                     changes the semantic revision.
+ *   panel → content : `sd.showOnPage` (ShowOnPageRequestSchema, strict; F25) → reply { status }
+ *                     (read-only: sets the document Selection to the unique exact quote and scrolls
+ *                     to it, only at the same revision; see show-on-page.ts)
  *   panel → content : `sd.disarm` (DisarmRequestSchema, strict; packages/domain/src/action.ts)
  *                     → reply `sd.actionObserved` (F32; handled entirely by ./action.ts).
  * Nothing else is accepted or sent. Messages are accepted only from this extension's own pages
@@ -24,10 +27,11 @@
  * checkbox on a demo-store origin, in ./action.ts (tests/security/disarm-*.spec.ts).
  */
 import './jitless.js'; // first: before @sd/domain constructs any schema
-import { CaptureRequestSchema, CaptureResultSchema, RevisionChangedSchema, SelectionRequestSchema, type CaptureResult } from '@sd/domain';
+import { CaptureRequestSchema, CaptureResultSchema, RevisionChangedSchema, SelectionRequestSchema, ShowOnPageRequestSchema, type CaptureResult } from '@sd/domain';
 import { isExcludedDemoNode, snapshot } from './collect.js';
 import { createActionModule } from './action.js';
 import { readSelection } from './selection.js';
+import { showOnPage } from './show-on-page.js';
 import { docElement } from './dom.js';
 
 /** Build-time constant (content.build.mjs `demoStoreOrigins`); [] unless the build names the store origin. */
@@ -116,6 +120,14 @@ function install(): void {
 
   chrome.runtime.onMessage.addListener((message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (r: unknown) => void) => {
     if (sender.id !== chrome.runtime.id || typeof sender.url !== 'string' || !sender.url.startsWith(ownOrigin)) return false;
+    // F25: read-only; selects the unique exact quote for the same revision, or says why not.
+    const showReq = ShowOnPageRequestSchema.safeParse(message);
+    if (showReq.success) {
+      let r: unknown;
+      try { r = showOnPage(document, showReq.data, SNAPSHOT_OPTS); } catch { r = null; } // fail closed: no reply text
+      sendResponse(r);
+      return false;
+    }
     const selReq = SelectionRequestSchema.safeParse(message);
     if (selReq.success) {
       const r = readSelection(document, selReq.data, SNAPSHOT_OPTS);

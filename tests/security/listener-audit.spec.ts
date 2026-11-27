@@ -17,7 +17,10 @@
  * must appear in the ISOLATED log, and a deliberate ISOLATED-world click listener that calls
  * preventDefault must be both logged and visible as defaultPrevented=true at the page.
  *
- * SCOPE: this audits the CAPTURE path only (content.js capture + live revision observer). It does not
+ * F25: a further test sends sd.showOnPage (shown / ambiguous / page_changed) after a capture and
+ * requires ZERO new registrations of any event type in either world.
+ *
+ * SCOPE: this audits the CAPTURE and F25 SHOW-ON-PAGE paths (content.js capture + live revision observer + sd.showOnPage). It does not
  * cover F32 Disarm, which, when the user explicitly invokes it, does change one checkbox on the
  * fictional store (see disarm-content.spec.ts). Synthetic fictional content only.
  */
@@ -189,5 +192,33 @@ test('CONTROL: deliberate ISOLATED-world registrations (listener with preventDef
     { type: 'pointerdown', target: 'svg', capture: false, via: 'onpointerdown' },
     { type: 'keydown', target: 'window', capture: false, via: 'onkeydown' },
   ]);
+  await page.close();
+});
+
+test('F25 Show on page registers NO listener of any type in either world (shown, ambiguous and page_changed paths)', async () => {
+  const { page, tabId } = await openStore();
+  expectInstalled(await isolated(e, tabId, installAudit), 'ISOLATED');
+  const mainInstall = await page.evaluate(() => globalThis.__sdAuditInstall);
+  expectInstalled(mainInstall!, 'MAIN');
+  const r = await capture(e, tabId);
+  const ev = r.snippets.find((s) => s.visibility === 'visible' && s.text.includes('then $119.88/year'));
+  expect(ev).toBeDefined();
+  const isoBefore = (await isolated(e, tabId, () => globalThis.__sdAudit ?? null))!;
+  const mainBefore = await page.evaluate(() => globalThis.__sdAudit ?? []);
+  // Sensitivity: the capture's own staleness listener is in the ISOLATED log already.
+  expect(isoBefore.some((x) => x.type === 'change' && x.target === 'document' && x.capture)).toBe(true);
+  const send = (msg: unknown) => e.harness.evaluate(async ([t, m]) => {
+    try { const res = await chrome.tabs.sendMessage(t, m, { frameId: 0 }); return res === undefined ? 'no-reply' : res; } catch (err) { return `rejected:${String(err).slice(0, 60)}`; }
+  }, [tabId, msg] as const);
+  const base = { type: 'sd.showOnPage', revision: r.revision, evidenceId: ev!.evidenceId };
+  expect(await send({ ...base, quote: 'then $119.88/year' })).toEqual({ status: 'shown' });
+  expect(await send({ ...base, quote: '7-day free trial' })).toEqual({ status: 'ambiguous' });
+  expect(await send({ ...base, revision: `sha256:${'0'.repeat(64)}`, quote: 'then $119.88/year' })).toEqual({ status: 'page_changed' });
+  expect(await page.evaluate(() => document.getSelection()?.toString())).toBe('then $119.88/year');
+  const isoAfter = (await isolated(e, tabId, () => globalThis.__sdAudit ?? null))!;
+  const mainAfter = await page.evaluate(() => globalThis.__sdAudit ?? []);
+  console.log(`[observation] F25 registrations: ISOLATED +${isoAfter.length - isoBefore.length}, MAIN +${mainAfter.length - mainBefore.length}`);
+  expect(isoAfter.slice(isoBefore.length)).toEqual([]);
+  expect(mainAfter.slice(mainBefore.length)).toEqual([]);
   await page.close();
 });

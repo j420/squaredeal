@@ -44,7 +44,9 @@ const PAGE_ACTING_PROPS = [
   { object: 'Reflect', property: 'apply', message: 'Only content/action.ts may apply extracted methods (F32 single write path).' },
   { object: 'Reflect', property: 'construct', message: 'Only content/action.ts may construct via Reflect (F32).' },
   ...['dispatchEvent', 'click', 'submit', 'requestSubmit', 'focus', 'blur', 'reset', 'showPicker', 'setRangeText', 'execCommand',
-    'appendChild', 'insertBefore', 'removeChild', 'replaceChild', 'replaceWith', 'prepend', 'append', 'setAttribute', 'removeAttribute', 'toggleAttribute']
+    'appendChild', 'insertBefore', 'removeChild', 'replaceChild', 'replaceWith', 'prepend', 'append', 'setAttribute', 'removeAttribute', 'toggleAttribute',
+    // F25: selection/scroll page effects; only content/show-on-page.ts, via inline, justified eslint-disable lines.
+    'scrollIntoView', 'scrollIntoViewIfNeeded', 'scrollTo', 'scrollBy', 'addRange', 'removeAllRanges', 'removeRange', 'selectAllChildren', 'setBaseAndExtent', 'collapseToStart', 'collapseToEnd', 'deleteFromDocument', 'insertCSS', 'adoptedStyleSheets']
     .map((property) => ({ property, message: `Page-acting DOM method "${property}" (or its prototype extraction) is banned in content scripts except content/action.ts (F32).` })),
 ];
 const PAGE_ACTING_SYNTAX = [

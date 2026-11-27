@@ -29,12 +29,25 @@ export const CONTENT_FORBIDDEN = [
   /\bconnectNative\b/,
   // Review L4: dynamic code loading, workers, and anything that could act on the page.
   /\bimport\s*\(/, /\bnew\s+(Shared)?Worker\b/, /\.submit\s*\(/, /\brequestSubmit\b/, /\.click\s*\(/,
-  /\.dispatchEvent\s*\(/, /\.focus\s*\(/, /\bscrollTo\b/, /\bscrollIntoView\b/,
+  /\.dispatchEvent\s*\(/, /\.focus\s*\(/, /\bscrollTo\b/, /\bscrollBy\b/, /\.scrollIntoView\s*\(/, /\bscrollIntoViewIfNeeded\b/,
+  // F25: the only selection change is removeAllRanges + addRange (CONTENT_SINGLE_SITE); no other selection writes.
+  /\bselectAllChildren\b/, /\bsetBaseAndExtent\b/, /\bdeleteFromDocument\b/, /\.collapseToStart\b/, /\.collapseToEnd\b/,
   // F32 (action.ts may dispatch only plain `input`/`change` Events on one checkbox): no synthetic
   // pointer/keyboard/submit events, no form/selection APIs, no unload hooks.
   /\b(Mouse|Pointer|Keyboard|Submit|Touch|Wheel|Drag|Focus|Composition)Event\b/, /\.reset\s*\(/, /\.showPicker\s*\(/,
   /\.setRangeText\s*\(/, /\.execCommand\s*\(/, /\bbeforeunload\b/, /\.forms\b/,
 ];
+
+/**
+ * F25 "Show on page": page effects that may appear at most ONCE in the shipped content script — the
+ * single audited site in src/content/show-on-page.ts, which calls them through prototype references
+ * (never `.scrollIntoView(`, which CONTENT_FORBIDDEN bans). Selection and scrolling do not write the DOM.
+ */
+export const CONTENT_SINGLE_SITE = [/\bscrollIntoView\b/g, /\baddRange\b/g, /\bremoveAllRanges\b/g];
+/** Patterns of CONTENT_SINGLE_SITE that appear more than once in `js` (as strings, for messages). */
+export function singleSiteViolations(js) {
+  return CONTENT_SINGLE_SITE.filter((re) => (js.match(re) ?? []).length > 1).map((re) => `${String(re)} x${(js.match(re) ?? []).length}`);
+}
 
 function checkOrigins(list) {
   for (const o of list) {
@@ -61,6 +74,8 @@ export async function buildContent(outDir, { harness = false, demoStoreOrigins =
   const js = readFileSync(join(out, 'content.js'), 'utf8');
   const hits = CONTENT_FORBIDDEN.filter((re) => re.test(js)).map(String);
   if (hits.length) throw new Error(`[content] forbidden constructs in content.js: ${hits.join(', ')}`);
+  const many = singleSiteViolations(js);
+  if (many.length) throw new Error(`[content] F25 single-site constructs used more than once in content.js: ${many.join(', ')}`);
   console.log(`[content] ${join(out, 'content.js')} (${js.length} bytes; demo-store origins: ${origins.length ? origins.join(', ') : 'none'})`);
   if (harness) {
     const root = join(repo, 'tests/fixtures/pages/extension-harness');
