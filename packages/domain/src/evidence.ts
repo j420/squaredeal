@@ -112,16 +112,22 @@ export function beforeValidFrom(validFrom: Instant, at: Instant): boolean {
 
 /** Scope applicability: a policy fact applies to an offer only if every *stated* scope key agrees. */
 export type Applicability = 'applies' | 'does_not_apply' | 'unknown';
-/** Why a scope does not apply. 'expired': merchant, plan and region agree, but validTo has passed. */
-export type ScopeMismatch = 'merchant' | 'plan' | 'region' | 'expired' | 'not_yet_valid';
+/**
+ * Why a scope does not apply. 'expired': merchant, plan, region and version agree, but validTo has passed.
+ * 'version': both sides state a terms/policy version and they differ (F25: a fact about one version of
+ * the terms is never applied to another version; a stated fact version against an unstated target
+ * version is 'unknown', never 'applies').
+ */
+export type ScopeMismatch = 'merchant' | 'plan' | 'region' | 'version' | 'expired' | 'not_yet_valid';
+const SCOPE_KEYS = [['planId', 'plan'], ['region', 'region'], ['version', 'version']] as const;
 export function scopeCheck(fact: SourceScope, target: SourceScope): { applicability: Applicability; mismatch: ScopeMismatch | null } {
   const no = (mismatch: ScopeMismatch) => ({ applicability: 'does_not_apply' as const, mismatch });
   if (fact.merchantKey !== target.merchantKey) return no('merchant');
   let unknown = false;
-  for (const k of ['planId', 'region'] as const) {
+  for (const [k, why] of SCOPE_KEYS) {
     const a = fact[k], b = target[k];
-    if (a !== undefined && b !== undefined && a !== b) return no(k === 'planId' ? 'plan' : 'region');
-    if (a !== undefined && b === undefined) unknown = true; // fact is plan-scoped; target plan unknown
+    if (a !== undefined && b !== undefined && a !== b) return no(why);
+    if (a !== undefined && b === undefined) unknown = true; // fact is plan/region/version-scoped; target's is unknown
   }
   if (fact.validTo !== undefined && validToReached(fact.validTo, target.observedAt)) return no('expired');
   if (fact.validFrom !== undefined && beforeValidFrom(fact.validFrom, target.observedAt)) return no('not_yet_valid');
