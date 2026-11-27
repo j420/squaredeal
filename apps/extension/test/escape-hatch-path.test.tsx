@@ -181,6 +181,25 @@ describe('F36: unknown screen → what the checkout page said about cancelling (
     expect(receiptCancellationQuotes({ receipt: r, evidence: [evidence()] }).stated).toEqual([]);
   });
 
+  it('review (integrator): the saved offer snapshot is used only when its revision is the decision\'s', () => {
+    const r = onlyAccess();
+    const ev = [evidence({ normalizedText: normalizeText(ACCESS_TEXT) })];
+    expect(receiptCancellationQuotes({ receipt: r, evidence: ev }).stated).toEqual([ACCESS]);
+    const other = { ...r, offer: { ...r.offer!, revision: 'rev_other' } };
+    expect(receiptCancellationQuotes({ receipt: other, evidence: ev })).toEqual({ stated: [], disagreeing: [] });
+  });
+
+  it('review (integrator): a quote cited by a stated fact AND a conflict fact is shown only as disagreeing', () => {
+    const A = 'Cancellation takes effect when you request it';
+    const B = 'Cancellation takes effect once processing is complete';
+    const text = normalizeText(`${A}. ${B}.`);
+    const r = receiptFor('intro', { cancel: {
+      effectiveOn: { kind: 'conflict', refs: [{ evidenceId: 'ev_checkout', quote: A }, { evidenceId: 'ev_checkout', quote: B }], reason: 'captured text states different values' },
+      processing: unk(), cutoff: unk(), inclusivity: unk(), accessEnd: obs('on_request' as const, A),
+    } });
+    expect(receiptCancellationQuotes({ receipt: r, evidence: [evidence({ normalizedText: text })] })).toEqual({ stated: [], disagreeing: [A, B] });
+  });
+
   it('a conflicting cancellation fact is shown labelled as disagreeing, never as a statement of the terms', async () => {
     const A = 'Cancellation takes effect when you request it';
     const B = 'Cancellation takes effect once processing is complete';

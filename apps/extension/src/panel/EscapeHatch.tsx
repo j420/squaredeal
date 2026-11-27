@@ -107,7 +107,8 @@ export type CheckoutCancelQuotes = { stated: string[]; disagreeing: string[] };
  * (every key of the domain Cancellation), each re-validated exactly (checkRef) against the evidence
  * saved with the record, visible text only, and only from the page revision the record was saved
  * from. Stated facts (observed/derived/not_applicable) go to `stated`; a 'conflict' fact's refs go to
- * `disagreeing` (shown labelled, never as a statement of the terms). Verbatim (normalized
+ * `disagreeing` (shown labelled, never as a statement of the terms; a quote cited by both goes to
+ * `disagreeing` only). Verbatim (normalized
  * whitespace), de-duplicated, at most 6 each. Pure.
  */
 export function receiptCancellationQuotes(l: Pick<LoadedReceipt, 'receipt' | 'evidence'>): CheckoutCancelQuotes {
@@ -133,7 +134,9 @@ export function receiptCancellationQuotes(l: Pick<LoadedReceipt, 'receipt' | 'ev
       if (!out.includes(q)) out.push(q);
     }
   }
-  return { stated: stated.slice(0, 6), disagreeing: disagreeing.filter((q) => !stated.includes(q)).slice(0, 6) };
+  // Conflict wins: a quote that any conflicting fact cites is shown only under the 'disagreed' line,
+  // never as plain checkout wording (both sides of the disagreement stay together). Cap after filtering.
+  return { stated: stated.filter((q) => !disagreeing.includes(q)).slice(0, 6), disagreeing: disagreeing.slice(0, 6) };
 }
 type ReadState = { kind: 'idle' } | { kind: 'busy' } | { kind: 'failed'; message: string } | { kind: 'changed' } | Done;
 
