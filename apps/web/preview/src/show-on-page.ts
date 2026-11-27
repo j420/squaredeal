@@ -37,16 +37,33 @@ const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'SE
 const DROPPED = /[\s:\p{Cf}]/u;
 const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]';
 
-function rendered(el: Element): boolean {
-  const cv = (el as Element & { checkVisibility?: (o?: object) => boolean }).checkVisibility;
-  if (typeof cv === 'function') return cv.call(el, { visibilityProperty: true });
-  for (let e: Element | null = el; e; e = e.parentElement) {
-    if (e.hasAttribute('hidden')) return false;
-    const st = e.ownerDocument.defaultView?.getComputedStyle(e);
-    if (st && (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse')) return false;
-  }
-  return true;
+/** Visually clipped to nothing (the usual "screen-reader only" patterns). */
+function clipped(st: CSSStyleDeclaration): boolean {
+  if (/^rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)$/.test(st.clip)) return true;
+  if (/inset\(\s*(50%|100%)/.test(st.clipPath)) return true;
+  const w = parseFloat(st.width), h = parseFloat(st.height);
+  return /hidden|clip/.test(st.overflow) && w <= 1 && h <= 1;
 }
+
+/**
+ * Text a sighted reader can see, as the capture reads it: not hidden, not aria-hidden or inert
+ * (collect.ts does not read those either), not display:none / visibility:hidden, not clipped away.
+ */
+function rendered(el: Element, memo: Map<Element, boolean>): boolean {
+  const hit = memo.get(el);
+  if (hit !== undefined) return hit;
+  let ok = el.closest('[aria-hidden="true" i], [inert]') === null;
+  const cv = (el as Element & { checkVisibility?: (o?: object) => boolean }).checkVisibility;
+  if (ok && typeof cv === 'function') ok = cv.call(el, { visibilityProperty: true });
+  for (let e: Element | null = el; ok && e; e = e.parentElement) {
+    if (e.hasAttribute('hidden')) { ok = false; break; }
+    const st = e.ownerDocument.defaultView?.getComputedStyle(e);
+    if (st && (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse' || clipped(st))) ok = false;
+  }
+  memo.set(el, ok);
+  return ok;
+}
+const WORD = /[\p{L}\p{N}]/u;
 
 type Pos = { node: Text; offset: number };
 export type Located = { kind: 'unique'; range: Range } | { kind: 'not_found' } | { kind: 'ambiguous' };
@@ -61,22 +78,39 @@ export function locateQuote(root: Element, quote: string, excluded = '[data-sd-d
   if (needle.length === 0) return { kind: 'not_found' };
   let hay = '';
   const map: Pos[] = [];
+  /** gap[i]: a dropped character or a text-node boundary comes right before hay[i]. */
+  const gap: boolean[] = [];
+  const memo = new Map<Element, boolean>();
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     const t = n as Text;
     const el = t.parentElement;
-    if (!el || SKIP.has(el.tagName) || el.closest(excluded) !== null || !rendered(el)) continue;
+    if (!el || SKIP.has(el.tagName) || el.closest(excluded) !== null || !rendered(el, memo)) continue;
     const data = t.data;
+    let pendingGap = true;
     for (let i = 0; i < data.length; i++) {
       const c = data[i] ?? '';
-      if (DROPPED.test(c)) continue;
+      if (DROPPED.test(c)) { pendingGap = true; continue; }
       hay += c;
       map.push({ node: t, offset: i });
+      gap.push(pendingGap);
+      pendingGap = false;
     }
   }
-  const first = hay.indexOf(needle);
-  if (first < 0) return { kind: 'not_found' };
-  if (hay.indexOf(needle, first + 1) >= 0) return { kind: 'ambiguous' };
+  gap.push(true); // end of text
+  // Token boundaries: "1 year" never matches inside "11 years".
+  const startsWord = WORD.test(needle[0] ?? ''), endsWord = WORD.test(needle[needle.length - 1] ?? '');
+  const bounded = (i: number): boolean => {
+    const j = i + needle.length;
+    const okStart = !startsWord || i === 0 || gap[i] === true || !WORD.test(hay[i - 1] ?? '');
+    const okEnd = !endsWord || j >= hay.length || gap[j] === true || !WORD.test(hay[j] ?? '');
+    return okStart && okEnd;
+  };
+  const hits: number[] = [];
+  for (let i = hay.indexOf(needle); i >= 0 && hits.length < 2; i = hay.indexOf(needle, i + 1)) if (bounded(i)) hits.push(i);
+  const first = hits[0];
+  if (first === undefined) return { kind: 'not_found' };
+  if (hits.length > 1) return { kind: 'ambiguous' };
   const a = map[first];
   const b = map[first + needle.length - 1];
   if (!a || !b) return { kind: 'not_found' };

@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { calendarDays, money, type Fact, type Offer, type OfferOption } from '@sd/domain';
 import { expectedTypedFacts, negationCount, plainLanguageView, typedFactMismatch, typedFactsOf } from '../src/index.js';
-import { obs, offer, option, usd } from '../../engine/test/fixtures.js';
+import { na, obs, offer, option, usd } from '../../engine/test/fixtures.js';
 
 const yearly = (minor = 11988, currency: 'USD' | 'EUR' = 'USD') =>
   ({ amount: money(currency, BigInt(minor)), period: { unit: 'calendar_year' as const, n: 1 }, first: { kind: 'absolute' as const, at: '2026-12-03T12:00:00Z' } });
@@ -45,27 +45,30 @@ describe('typed-fact tokenizer (pure)', () => {
 });
 
 describe('plain-language view: exact typed-fact equality (F30)', () => {
-  it('positive control: matching quote → restatement shown', () => {
-    expect(recurringItem('then $119.88/year')?.paraphrase).toBe('Renews automatically at $119.88 every year.');
+  it('positive control: matching quote → restatement shown; "automatically" only when the quote says so', () => {
+    expect(recurringItem('then $119.88/year')?.paraphrase).toBe('Recurring charge: $119.88 every year.');
+    expect(recurringItem('renews automatically at $119.88/year')?.paraphrase).toBe('Renews automatically at $119.88 every year.');
+    expect(recurringItem('auto-renews at $119.88/year')?.paraphrase).toBe('Renews automatically at $119.88 every year.');
     // store-shaped: the trial length and date in other quotes do not block the price/period restatement
     const twoQuotes = withOption({
-      recurring: { kind: 'observed', value: yearly(), refs: [{ evidenceId: 'ev_checkout', quote: 'then $119.88/year' }, { evidenceId: 'ev_checkout', quote: 'Your free 7-day trial ends on Thu 3 Dec 2026, 12:00 UTC' }] },
+      recurring: { kind: 'observed', value: yearly(), refs: [{ evidenceId: 'ev_checkout', quote: 'then $119.88/year' }, { evidenceId: 'ev_checkout', quote: 'first charge on Thu 3 Dec 2026, 12:00 UTC' }] },
     });
-    expect(item(twoQuotes, 'option:annual.recurring')?.paraphrase).toBe('Renews automatically at $119.88 every year.');
+    // the second quote's instant is the fact's own first charge (context), so it is tolerated
+    expect(item(twoQuotes, 'option:annual.recurring')?.paraphrase).toBe('Recurring charge: $119.88 every year.');
   });
 
   it("quote '/month' with a fact whose period is a year → quote only", () => {
     const i = recurringItem('then $119.88/month');
     expect(i?.paraphrase).toBeNull();
-    expect(i?.doubt).toContain('don’t exactly match');
+    expect(i?.doubt).toContain('only the original text is shown');
     expect(i?.quotes.map((q) => q.quote)).toEqual(['then $119.88/month']);
-    expect(typedFactMismatch('recurring', obs(yearly()), ['then $119.88/month'], 'Renews automatically at $119.88 every year.')).toBe('quote_periods');
+    expect(typedFactMismatch('recurring', obs(yearly()), ['then $119.88/month'], 'Recurring charge: $119.88 every year.')).toBe('quote_extra_periods');
   });
 
   it("quote '$119.88 + tax' → quote only (the restatement would drop the tax)", () => {
     const i = recurringItem('$119.88 + tax per year');
     expect(i?.paraphrase).toBeNull();
-    expect(typedFactMismatch('recurring', obs(yearly()), ['$119.88 + tax per year'], 'Renews automatically at $119.88 every year.')).toBe('quote_qualifiers');
+    expect(typedFactMismatch('recurring', obs(yearly()), ['$119.88 + tax per year'], 'Recurring charge: $119.88 every year.')).toBe('quote_extra_qualifiers');
     const due = item(withOption({ dueNow: obs(usd(11988), 'Due today: $119.88 + tax') }), 'option:annual.dueNow');
     expect(due?.paraphrase).toBeNull();
   });
@@ -108,5 +111,55 @@ describe('plain-language view: exact typed-fact equality (F30)', () => {
     expect(proc('processed within 3 days')?.paraphrase).toBeNull(); // calendar days are not seconds
     expect(proc('processed in less than 72 hours', false)?.paraphrase).toBeNull(); // template says "up to": not the same bound
     expect(proc('processed within 72 hours', false)?.paraphrase).toBeNull();
+  });
+});
+
+// Review repros (independent review of 92c3599): every extra token in a cited quote is checked.
+describe('fail closed on anything a quote says beyond the typed fact (review repros)', () => {
+  const yearlyAbs = () => ({ amount: usd(11988), period: { unit: 'calendar_year' as const, n: 1 }, first: { kind: 'absolute' as const, at: '2026-12-03T12:00:00Z' } });
+  const monthlyAbs = (minor = 999) => ({ amount: usd(minor), period: { unit: 'calendar_month' as const, n: 1 }, first: { kind: 'absolute' as const, at: '2026-12-03T12:00:00Z' } });
+  const show = (over: Partial<OfferOption>, key: string) => item(withOption(over), `option:annual.${key}`)?.paraphrase ?? null;
+  const withheld: [string, Partial<OfferOption>, string][] = [
+    ['for the first 3 months', { recurring: obs(monthlyAbs(), '$9.99/month for the first 3 months') }, 'recurring'],
+    ['for 2 years', { recurring: obs(yearlyAbs(), '$119.88/year for 2 years') }, 'recurring'],
+    ['range $10-20', { recurring: obs(monthlyAbs(1000), '$10-20/month') }, 'recurring'],
+    ['per user', { recurring: obs(monthlyAbs(1000), '$10 per user per month') }, 'recurring'],
+    ['per seat', { recurring: obs(monthlyAbs(1000), '$10/seat/month') }, 'recurring'],
+    ['A$', { recurring: obs(monthlyAbs(1000), 'A$10/month') }, 'recurring'],
+    ['CA$', { recurring: obs(monthlyAbs(1000), 'CA$10.00 per month') }, 'recurring'],
+    ['C$', { recurring: obs(monthlyAbs(1000), 'C$10.00 per month') }, 'recurring'],
+    ['HK$', { recurring: obs(monthlyAbs(1000), 'HK$10.00 per month') }, 'recurring'],
+    ['NZ$', { recurring: obs(monthlyAbs(1000), 'NZ$10.00 per month') }, 'recurring'],
+    ['manual renewal', { recurring: obs(yearlyAbs(), 'You may renew manually at $119.88/year') }, 'recurring'],
+    ['due now billed in 7 days', { dueNow: obs(usd(999), '$9.99 billed in 7 days') }, 'dueNow'],
+    ['due now on day 2', { dueNow: obs(usd(999), '$9.99 charged on day 2') }, 'dueNow'],
+    ['exit fee n/a with a condition', { exitFee: na('No fee for leaving early after 12 months') }, 'exitFee'],
+    ['renewal n/a with another plan', { recurring: na("Doesn't renew unless you pick monthly billing at $9.99/month") }, 'recurring'],
+    ['homoglyph negation', { recurring: obs(yearlyAbs(), 'Does nоt renew at $119.88/year') }, 'recurring'],
+    ['negation in a second sentence', { recurring: obs(yearlyAbs(), '$119.88/year. Renewal is not automatic.') }, 'recurring'],
+    ['billed annually for a monthly price', { recurring: obs(monthlyAbs(), '$9.99/month, billed annually') }, 'recurring'],
+    ['starting at', { recurring: obs(monthlyAbs(), 'starting at $9.99/month') }, 'recurring'],
+    ['from year two', { recurring: obs(monthlyAbs(), '$9.99/month from year two') }, 'recurring'],
+    ['fullwidth', { recurring: obs(monthlyAbs(), '＄9.99/month') }, 'recurring'],
+    ['first year only', { recurring: obs(yearlyAbs(), '$119.88/year, first year only') }, 'recurring'],
+    ['after the trial ends', { recurring: obs(monthlyAbs(), '$9.99/month after the trial ends') }, 'recurring'],
+    ['unless', { recurring: obs(monthlyAbs(), '$9.99/month unless you switch') }, 'recurring'],
+    ['except', { dueNow: obs(usd(999), '$9.99 today except in some regions') }, 'dueNow'],
+    ['only if', { exitFee: na('No fee for leaving early only if you cancel online') }, 'exitFee'],
+    ['trial span not in the fact', { recurring: { kind: 'observed', value: yearlyAbs(), refs: [{ evidenceId: 'ev_checkout', quote: 'then $119.88/year' }, { evidenceId: 'ev_checkout', quote: '7-day free trial' }] } }, 'recurring'],
+  ];
+  for (const [name, over, key] of withheld) it(`${name} → quote only`, () => { expect(show(over, key)).toBeNull(); });
+
+  it('tokens for the review cases', () => {
+    expect(typedFactsOf('$10-20/month').unreadable).toContain('?range');
+    expect(typedFactsOf('A$10/month').amounts[0]).toMatch(/^\?amount:foreign/);
+    expect(typedFactsOf('US$10/month').amounts).toEqual(['USD:1000']);
+    expect(typedFactsOf('$10 per user per month').conditions).toContain('?per:user');
+    expect(typedFactsOf('$9.99/month for the first 3 months').conditions.length).toBeGreaterThan(0);
+  });
+
+  it('still restated: an exactly matching n/a or reading quote', () => {
+    expect(show({ exitFee: na('There is no cancellation fee') }, 'exitFee')).toBe('No fee for leaving early.');
+    expect(show({ recurring: obs(monthlyAbs(), 'then $9.99/month') }, 'recurring')).toBe('Recurring charge: $9.99 every month.');
   });
 });

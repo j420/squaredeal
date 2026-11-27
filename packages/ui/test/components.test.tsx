@@ -344,7 +344,7 @@ describe('BeforeYouPay (F35) / PlainLanguageView (F30)', () => {
     const item = [...container.querySelectorAll('.sd-plain__item')].find((li) => li.textContent?.includes('The renewal price and schedule'));
     const html = item?.textContent ?? '';
     expect(html.indexOf('“then $119.88/year”')).toBeGreaterThan(-1);
-    expect(html.indexOf('“then $119.88/year”')).toBeLessThan(html.indexOf('In plain words: Renews automatically at $119.88 every year.'));
+    expect(html.indexOf('“then $119.88/year”')).toBeLessThan(html.indexOf('In plain words: Recurring charge: $119.88 every year.'));
   });
 });
 

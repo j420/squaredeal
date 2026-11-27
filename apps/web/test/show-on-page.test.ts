@@ -19,6 +19,10 @@ const STORE = `
        within <em>72 hours</em>.</p>
     <p>Twice: same words. Twice: same words.</p>
     <p hidden>Hidden: then $119.88/year</p>
+    <p>Minimum term 11 years.</p>
+    <p aria-hidden="true">Aria hidden: no refunds</p>
+    <div inert><p>Inert: no refunds</p></div>
+    <span style="position:absolute;width:1px;height:1px;overflow:hidden">Clipped: no refunds</span>
     <div data-sd-demo-controls><p>Cancellation requests are processed within 72 hours.</p></div>
   </div>`;
 
@@ -48,6 +52,14 @@ describe('locateQuote: the unique exact occurrence in rendered, non-excluded sto
   });
   it('matches the capture\'s one-line join ("Due today: $0.00")', () => {
     expect(locateQuote(root, 'Due today: $0.00').kind).toBe('unique');
+  });
+  it('token boundaries: "1 year" is not found inside "11 years"; the whole token is', () => {
+    expect(locateQuote(root, '1 year').kind).toBe('not_found');
+    expect(locateQuote(root, '1 years').kind).toBe('not_found');
+    expect(locateQuote(root, '11 years').kind).toBe('unique');
+  });
+  it('aria-hidden, inert and visually clipped text is not matched (as the capture does not read it)', () => {
+    for (const q of ['Aria hidden: no refunds', 'Inert: no refunds', 'Clipped: no refunds']) expect(locateQuote(root, q).kind, q).toBe('not_found');
   });
   it('none, more than once, or only in hidden text → no range', () => {
     expect(locateQuote(root, 'then $119.89/year').kind).toBe('not_found');

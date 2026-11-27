@@ -246,7 +246,7 @@ describe('plain-language view (F30)', () => {
   it('restates typed facts only when every number is in the quote and negation agrees; otherwise quote only', () => {
     const items = plainLanguageView(ambiguousB().offer);
     const by = (topic: string) => items.find((i) => i.topic === topic);
-    expect(by('The renewal price and schedule')?.paraphrase).toBe('Renews automatically at $119.88 every year.');
+    expect(by('The renewal price and schedule')?.paraphrase).toBe('Recurring charge: $119.88 every year.'); // the quote never says the renewal is automatic
     expect(by('How long a cancellation takes to process')?.paraphrase).toBe('A cancellation can take up to 72 h to process.');
     expect(by('When cancelling takes effect')?.paraphrase).toBeNull(); // ambiguous wording
     expect(by('The cancellation deadline')?.paraphrase).toBeNull(); // date not in the quote
