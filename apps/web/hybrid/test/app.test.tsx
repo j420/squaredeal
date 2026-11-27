@@ -62,7 +62,7 @@ describe('D1 hybrid route page', () => {
     const port = fakePort((input, mode): FakeReply => ({ source: mode === 'only_in_cloud' ? 'in_cloud' : 'on_device', value: grounded(input.fixtureId) }));
     await act(async () => root.render(<App status={ready(port)} clock={() => Date.UTC(2026, 10, 27)} />));
     await until(() => !button(/PREFER_ON_DEVICE/).disabled);
-    expect(host.textContent).toContain('Chrome reports the on-device model is available');
+    expect(host.textContent).toContain('This browser reports the on-device model is available');
     await click(/PREFER_ON_DEVICE/);
     await until(() => host.querySelectorAll('.badge-device').length === 1);
     await click(/ONLY_IN_CLOUD/);

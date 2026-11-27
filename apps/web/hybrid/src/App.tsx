@@ -26,11 +26,11 @@ const MODE_LABEL: Record<HybridMode, string> = {
 };
 const DEVICE_COPY: Record<DeviceAvailability, string> = {
   api_missing: 'this browser has no built-in Prompt API, so PREFER_ON_DEVICE will use the cloud',
-  available: 'Chrome reports the on-device model is available',
-  downloadable: 'Chrome reports the on-device model can be downloaded; until it is, PREFER_ON_DEVICE uses the cloud',
-  downloading: 'Chrome is downloading the on-device model; until it is ready, PREFER_ON_DEVICE uses the cloud',
-  unavailable: 'Chrome reports the on-device model is unavailable on this device, so PREFER_ON_DEVICE uses the cloud',
-  error: 'Chrome did not report the on-device model state',
+  available: 'This browser reports the on-device model is available',
+  downloadable: 'This browser reports the on-device model can be downloaded; until it is, PREFER_ON_DEVICE uses the cloud',
+  downloading: 'This browser is downloading the on-device model; until it is ready, PREFER_ON_DEVICE uses the cloud',
+  unavailable: 'This browser reports the on-device model is unavailable on this device, so PREFER_ON_DEVICE uses the cloud',
+  error: 'This browser did not report the on-device model state',
 };
 const AGREEMENT_COPY: Record<Agreement, string> = {
   agree: 'Agree',
@@ -66,7 +66,7 @@ function StateLine({ view }: { view: EngineView | null }): ReactNode {
 
 function SourceBadge({ source }: { source: 'on_device' | 'in_cloud' }): ReactNode {
   return source === 'on_device'
-    ? <span className="badge badge-device">on_device · Gemini Nano in this browser</span>
+    ? <span className="badge badge-device">on_device · built-in browser model; the SDK does not report which model</span>
     : <span className="badge badge-cloud">in_cloud · Gemini via Firebase AI Logic</span>;
 }
 
@@ -177,7 +177,7 @@ export function App({ status, clock }: { status: HybridUiStatus; clock: () => nu
       <header>
         <h1>Hybrid inference <span className="muted">— fixed synthetic fixtures only</span></h1>
         <p>
-          This page runs Firebase AI Logic in <code>PREFER_ON_DEVICE</code> mode: Gemini Nano in Chrome when the on-device model is ready, otherwise cloud Gemini.
+          This page runs Firebase AI Logic in <code>PREFER_ON_DEVICE</code> mode: the browser’s built-in on-device model when it is ready (for example Gemini Nano in Chrome), otherwise cloud Gemini.
           It can only send the fixed, fictional checkout fixtures below. Each one is checked against a build-time SHA-256 allowlist before any model call.
           There is no free-text input, and this page never reads other pages or anything from the Square Deal extension.
         </p>
@@ -226,7 +226,7 @@ export function App({ status, clock }: { status: HybridUiStatus; clock: () => nu
 
         <section aria-labelledby="h-run">
           <h2 id="h-run">3. Hybrid model run</h2>
-          {ready && device ? <p className="meta">On-device: {DEVICE_COPY[device]}. This is what Chrome reports; the source of each response below comes from the SDK.</p> : null}
+          {ready && device ? <p className="meta">On-device: {DEVICE_COPY[device]}. This is what the browser reports; the source of each response below comes from the SDK.</p> : null}
           <button type="button" disabled={!ready || busy !== null || !check?.ok} onClick={() => void run('prefer_on_device')}>{busy === 'prefer_on_device' ? 'Running…' : 'Run: prefer on device (PREFER_ON_DEVICE)'}</button>{' '}
           <button type="button" disabled={!ready || busy !== null || !check?.ok} onClick={() => void run('only_in_cloud')}>{busy === 'only_in_cloud' ? 'Running…' : 'Run in the cloud for comparison (ONLY_IN_CLOUD)'}</button>{' '}
           {ready && device === 'downloadable' ? <button type="button" disabled={busy !== null} onClick={() => void prepare()}>{busy === 'prepare' ? 'Preparing…' : 'Download the on-device model'}</button> : null}

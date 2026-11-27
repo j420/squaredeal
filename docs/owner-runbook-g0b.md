@@ -27,6 +27,6 @@ This proves real on-device inference on your hardware. Claude Code's container h
 7. **Run** → wait for three result lines + the guard line ("Guard with LanguageModel hidden: capability_missing"). **Save JSON.**
 8. **Offline.** Disconnect the network (Wi-Fi off), reload the harness page, click *Run* again (no re-arm needed if the model is retained), **Save JSON** again.
 9. **Return the evidence:** put both JSON files in `evidence/g0b/` (or share them back in this session). Also tell me: Chrome version, OS, GPU/RAM, and the model version line from `chrome://on-device-internals`.
-10. **Optional, after G0c (§5b of `docs/owner-runbook-g0c.md`):** on the same Chrome, open the deployed `/hybrid/` page and run one fixture with **Run: prefer on device**. Expect the badge `on_device · Gemini Nano in this browser`. That page sends only bundled synthetic fixtures. Record that result under G0c §5b, not here.
+10. **Optional, after G0c (§5b of `docs/owner-runbook-g0c.md`):** on the same Chrome, open the deployed `/hybrid/` page and run one fixture with **Run: prefer on device**. Expect the badge `on_device · built-in browser model; the SDK does not report which model`. That page sends only bundled synthetic fixtures. Record that result under G0c §5b, not here.
 
 What I will record: per-case k/5 valid schema, on-device source, exact quotes, correct values, p50 latency — exactly as measured, including failures. Nothing is claimed beyond that.

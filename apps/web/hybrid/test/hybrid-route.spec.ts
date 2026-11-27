@@ -36,7 +36,7 @@ const CSP = hostingCsp('/hybrid/**');
 /** Hosts the configured page may ATTEMPT (all aborted here): Firebase AI Logic, App Check, reCAPTCHA. */
 const ALLOWED_HOSTS = new Set(['firebasevertexai.googleapis.com', 'content-firebaseappcheck.googleapis.com', 'www.google.com', 'www.gstatic.com', 'recaptcha.google.com']);
 /** Strings that exist only in extension / private / test code. */
-const FOREIGN_MARKERS = ['sd-private-local', 'is disabled in Square Deal private pages', 'GuardedLocalModel', 'makeFakeLanguageModel', 'gemini-0.0-fake-test-only', 'SDCANARY-'];
+const FOREIGN_MARKERS = ['sd-private-local', 'is disabled in Square Deal private pages', 'GuardedLocalModel', 'makeFakeLanguageModel', 'gemini-0.0-fake-test-only', 'SDCANARY-', 'pk_sd-fixture-', 'fake-hybrid', 'FIREBASE_APPCHECK_DEBUG_TOKEN='];
 
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 async function serve(root: string): Promise<{ origin: string; close: () => Promise<void> }> {
