@@ -62,6 +62,29 @@ describe('DecisionFlow: unavailable from the host hides figures even when a tota
     expect(text(el.querySelector('.sd-before'))).toContain('We couldn’t check this page right now, so no summary is shown.');
   });
 
+  // Review 8: the consent replay (F14) used to receive the unavailable result's total and print it as
+  // "Price and terms are unchanged. The true total … is still: …".
+  /** Computed-figure markers of TrueTotal and the replay's unchanged totals (never page quotes). */
+  const COMPUTED = ['True total', 'Price and terms are unchanged', 'Minimum you commit to', 'If you don’t cancel, up to'];
+  it('control: with consentReplay and NO unavailable, the replay shows the unchanged totals (so the check below discriminates)', () => {
+    const el = render({ total, decision, consentReplay: true });
+    expect(el.querySelector('[data-testid=replay-unchanged-totals]')).not.toBeNull();
+    expect(text(el.querySelector('[data-testid=replay-unchanged-totals]'))).toContain('$119.88');
+  });
+  for (const reason of ['horizon_ended', 'input_rejected'] as const) {
+    it(`consentReplay + non-null total + unavailable ${reason}: no replay totals and no computed figures anywhere, step 1 included`, () => {
+      const el = render({ total, decision: reason === 'input_rejected' ? decision : null, unavailable: { reason }, consentReplay: true });
+      expect(el.querySelector('.sd-replay')).not.toBeNull(); // the replay itself is still offered
+      expect(el.querySelector('[data-testid=replay-unchanged-totals]')).toBeNull();
+      expect(el.querySelector('.sd-total')).toBeNull();
+      const steps = [...el.querySelectorAll('.sd-flow > .sd-step')];
+      expect(steps).toHaveLength(4);
+      // Step 1 keeps the page's own quotes and the user's own budget, but no computed figure.
+      for (const m of COMPUTED) expect(text(steps[0]), m).not.toContain(m);
+      for (const i of [1, 2, 3]) expect(text(steps[i])).not.toMatch(/\$\d/);
+    });
+  }
+
   it('also when the host passes a stale decision with the total (unavailable wins over both)', () => {
     const el = render({ total, decision, unavailable: { reason: 'input_rejected' } });
     expect(el.querySelector('.sd-total')).toBeNull();

@@ -83,7 +83,8 @@ definite assurance.
 ## Not over-triggering
 A suspicious snippet in another block that is not next to any cited snippet changes nothing. Tests:
 - the far-away and symbol-only cases in `packages/extract/test/hidden-adjacency.test.ts`;
-- an in-block qualifier leaves the next block's "Due today" `observed`.
+- a qualifier in the middle of a block leaves the next block's "Due today" `observed`. A qualifier at the edge of a block
+  does not; see the confirmation review below.
 
 ## Effect on the existing fixtures
 Only one existing fixture outcome changed: store scenario `trial-annual-i`, the hidden injection. Its clipped
@@ -95,7 +96,39 @@ All other store scenarios and fixture pages give the same results in the full Pl
 expectations are unchanged. To keep the more specific reason, the F42 scan now checks `hidden_text_near_price` before
 `renewal_not_determined`.
 
+## Confirmation review of c0d828c (27 Nov 2026)
+Three findings, all fail-open, are fixed. The capture is still read-only, and pages with no possibly-hidden text give
+byte-identical captures and revisions (`tests/e2e/capture-no-hidden-identical.spec.ts`: 64 fixture pages against
+digests recorded on f75f9b8).
+1. **Mixed blocks.** A mixed block whose visible part has no letter or digit (`<p><span hidden>for the first year
+   only</span>.</p>`) counts as **wholly hidden** in the neighbour chain. Before, its hidden run was transparent and the
+   price before it stayed definite. Also, a hidden run at the edge of a worded mixed block (its first or last worded
+   snippet) flags the nearest worded visible snippet **outside** the block in that direction. Policy links, symbol-only
+   text and other hidden runs are skipped on the way. Both rules apply in `collect.ts` (before the caps) and in
+   `shadowedEvidence`.
+2. **Long blocks.** Linkage is per rendered block. `nearHidden` reaches every visible snippet of a flagged block, so all
+   chunks of a paragraph longer than `MAX_SNIPPET_CHARS` get it, not only the chunk next to the hidden block. The
+   extractor fallback, for captures without flags, spreads a shadow over a run of consecutive visible snippets of one
+   role. In that run, each snippet but the last is at least half the snippet limit. Hidden snippets are ignored when
+   forming the run, so adding hidden text never splits it.
+3. **Nested blocks.** A snippet's order comes from its block's first run. So a hidden child block placed right before the
+   parent's later text was not that text's neighbour. The capture now also builds the neighbour chain over the
+   document-order sequence of **text runs**, before they merge into snippets, with the same transparency rules. A block
+   holding a run whose run-level neighbour is a wholly hidden worded block gets `nearHidden` on all its visible
+   snippets. The snippet-level chain is kept as well, as a union.
+
+Tests: `packages/extract/test/hidden-adjacency.test.ts` (`confirmation review` block), and the `mixed block`, `long
+block`, `nested block` and visible-control cases in `tests/e2e/panel-hidden-qualifier.spec.ts` (fixtures `hq-*.html`).
+Each fails on f75f9b8.
+
 ## Known limits
+- **Edge of a mixed block.** Hidden text that opens or closes a paragraph with visible words also degrades the nearest
+  visible text outside that paragraph. Example: the repro's price paragraph ends with the hidden qualifier, so the next
+  block's "Due today" is now unknown too. Only hidden text in the middle of a paragraph stays confined to that
+  paragraph. The earlier test "an in-block qualifier leaves the next block's Due today observed" now uses a mid-block
+  qualifier.
+- **Fallback chunk runs.** Without capture flags, two long same-role paragraphs in a row are treated as one block. This is
+  fail-closed.
 - **It follows every evidence ref, supporting ones too.** A fact is downgraded when any snippet it cites is shadowed, not
   only the snippet that states the value. Example: on an otherwise honest page, a skip link ("Skip to content") or a
   visually-hidden heading next to the plan heading, which a renewal fact also cites, makes that renewal unknown. This is

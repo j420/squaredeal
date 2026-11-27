@@ -11,15 +11,21 @@
  *    bounded selection, so a lone flag counts even when the caps dropped the hidden partner; or
  *  - a wholly possibly-hidden snippet with a letter or digit is its immediate neighbour in document
  *    order among the captured snippets, skipping policy-link duplicates, symbol-only text and
- *    hidden runs linked to a mixed block (defence in depth for captures without the flags).
- * Hidden text inside a mixed block qualifies that block only; a wholly hidden block may qualify the
- * text on either side of it.
+ *    hidden runs of a mixed block whose visible part has a letter or digit (defence in depth for
+ *    captures without the flags). A mixed block whose visible part is only symbols counts as wholly
+ *    hidden; or
+ *  - a hidden run at the edge (first or last worded snippet) of a worded mixed block is next to it
+ *    across the block boundary; or
+ *  - it is a chunk of the same over-long rendered block as a shadowed snippet (consecutive visible
+ *    chunks of one role, fallback for captures without the flags).
+ * Hidden text inside a mixed block qualifies that block, and the text right outside its edge; a
+ * wholly hidden block may qualify the text on either side of it.
  * Every offer fact whose evidence refs touch a shadowed snippet is downgraded: observed / derived /
  * not_applicable / alternatives → unknown; conflict and unknown stay as they are. Nothing is dropped
  * silently: the downgraded fact keeps its field name in `missing` and says why, and the compiler
  * reports `hidden_text_next_to_cited_text` in `unsupported`. Pure; no DOM, IO or model.
  */
-import { HIDDEN_NEXT_TO_CITED_REASON, type CaptureResult, type EvidenceRef, type Fact, type Offer, type OfferAddOn, type OfferOption } from '@sd/domain';
+import { HIDDEN_NEXT_TO_CITED_REASON, MAX_SNIPPET_CHARS, type CaptureResult, type EvidenceRef, type Fact, type Offer, type OfferAddOn, type OfferOption } from '@sd/domain';
 
 export { HIDDEN_NEXT_TO_CITED_REASON };
 export const HIDDEN_NEXT_TO_CITED = 'hidden_text_next_to_cited_text';
@@ -32,11 +38,18 @@ export function shadowedEvidence(capture: Pick<CaptureResult, 'snippets'>): Read
   const seen = new Set<string>();
   const snippets = capture.snippets.filter((s) => (seen.has(s.evidenceId) ? false : (seen.add(s.evidenceId), true)))
     .sort((a, b) => a.order - b.order || (a.evidenceId < b.evidenceId ? -1 : a.evidenceId > b.evidenceId ? 1 : 0));
-  const hidden = (s: (typeof snippets)[number] | undefined): boolean => s !== undefined && s.visibility !== 'visible';
+  type Sn = (typeof snippets)[number];
+  const hidden = (s: Sn | undefined): boolean => s !== undefined && s.visibility !== 'visible';
+  const worded = (s: Sn): boolean => CARRIES_WORDS.test(s.text) && s.role !== 'policy_link';
+  // Mixed blocks (capture `block`) whose VISIBLE part carries a letter or digit. Only their hidden runs
+  // are transparent: a mixed block whose visible part is only '.', '*' … counts as wholly hidden.
+  const wordedMix = new Set<number>();
+  for (const s of snippets) if (s.block !== undefined && !hidden(s) && CARRIES_WORDS.test(s.text)) wordedMix.add(s.block);
+  const inWordedMix = (s: Sn): boolean => hidden(s) && s.block !== undefined && wordedMix.has(s.block);
   // Neighbour chain: worded visible text and wholly hidden blocks. Transparent (left out), so inserting
   // one never removes a neighbour: symbol-only text (hidden or visible), policy-link duplicates, and
-  // hidden runs linked to a mixed block (`block`: they qualify their own block only).
-  const chain = snippets.filter((s) => CARRIES_WORDS.test(s.text) && s.role !== 'policy_link' && !(hidden(s) && s.block !== undefined));
+  // hidden runs of a worded mixed block (they qualify their own block only).
+  const chain = snippets.filter((s) => worded(s) && !inWordedMix(s));
   const out = new Set<string>();
   // The capture's own linkage is authoritative even when the bounded selection dropped the hidden
   // partner: a visible snippet carrying `block` (its block mixes hidden text) or `nearHidden`.
@@ -44,6 +57,37 @@ export function shadowedEvidence(capture: Pick<CaptureResult, 'snippets'>): Read
   chain.forEach((s, i) => {
     if (!hidden(s) && (hidden(chain[i - 1]) || hidden(chain[i + 1]))) out.add(s.evidenceId);
   });
+  // A hidden run at the edge of a worded mixed block (its first or last worded snippet) also shadows the
+  // nearest worded visible snippet OUTSIDE that block, in that direction.
+  const members = new Map<number, number[]>();
+  snippets.forEach((s, i) => { if (s.block !== undefined && worded(s)) members.set(s.block, [...(members.get(s.block) ?? []), i]); });
+  const edgeOut = (from: number, step: 1 | -1, block: number): void => {
+    for (let j = from; j >= 0 && j < snippets.length; j += step) {
+      const o = snippets[j] as Sn;
+      if (o.block === block || hidden(o) || !worded(o)) continue;
+      out.add(o.evidenceId); return;
+    }
+  };
+  for (const [block, idx] of members) {
+    if (!wordedMix.has(block)) continue;
+    const first = idx[0] as number; const last = idx[idx.length - 1] as number;
+    if (hidden(snippets[first])) edgeOut(first - 1, -1, block);
+    if (hidden(snippets[last])) edgeOut(last + 1, 1, block);
+  }
+  // One rendered block longer than MAX_SNIPPET_CHARS is split into consecutive visible snippets of one
+  // role, each but the last at least half the limit long. Without capture flags (fallback), a shadow
+  // on one such chunk reaches every visible snippet of that run, so a price in an earlier chunk is not
+  // left definite. Hidden snippets are left out first, so adding hidden text never splits a run; two
+  // long paragraphs of one role in a row are treated as one block (fail-closed).
+  const vis = snippets.filter((s) => !hidden(s));
+  const continues = (a: Sn, b: Sn | undefined): boolean => b !== undefined && a.role === b.role && a.role !== 'policy_link'
+    && a.text.length >= Math.floor(MAX_SNIPPET_CHARS / 2) - 1;
+  for (let i = 0; i < vis.length;) {
+    let j = i; while (continues(vis[j] as Sn, vis[j + 1])) j += 1;
+    const run = vis.slice(i, j + 1);
+    if (run.length > 1 && run.some((s) => out.has(s.evidenceId))) for (const s of run) out.add(s.evidenceId);
+    i = j + 1;
+  }
   return out;
 }
 

@@ -51,7 +51,9 @@ export function validate(schema, value, path = '$') {
     for (const r of schema.required ?? []) if (!Object.prototype.hasOwnProperty.call(value, r)) errs.push(`${path}.${r}: required`);
     const props = schema.properties ?? {};
     for (const [k, v] of Object.entries(value)) {
-      if (props[k]) errs.push(...validate(props[k], v, `${path}.${k}`));
+      // Own properties only: a name such as toString, constructor, __proto__, hasOwnProperty or valueOf
+      // must not reach Object.prototype and slip past additionalProperties:false (nested objects too).
+      if (Object.hasOwn(props, k)) errs.push(...validate(props[k], v, `${path}.${k}`));
       else if (schema.additionalProperties === false) errs.push(`${path}.${k}: not allowed`);
     }
   }
@@ -61,6 +63,9 @@ export function validate(schema, value, path = '$') {
 const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 const REAL = new Set(['G0b-nano-local', 'G0c-cloud-policy']);
 /** The source a passing real run must report (copied from the SDK outcome). */
+/** A model id naming a fake/mock/stub/dummy anywhere, and notes that describe a fake, never pass as real. */
+const FAKE_MODEL = /(fake|mock|stub|dummy)/i;
+const FAKE_NOTES = /fake adapter|not real inference/i;
 const EXPECTED_SOURCE = { 'G0b-nano-local': 'on_device', 'G0c-cloud-policy': 'in_cloud' };
 
 /**
@@ -76,13 +81,17 @@ export function semanticIssues(r) {
   if (r.inferenceSource === 'fake_adapter' && r.harness !== 'ci-fake-adapter') out.push('a fake adapter result cannot be a G0b/G0c report');
   if (REAL.has(r.harness)) {
     if (sdk.name !== 'firebase' || typeof sdk.version !== 'string' || !SEMVER.test(sdk.version)) out.push('G0b/G0c reports need sdk.name firebase with a real semver version');
-    if (typeof r.modelId === 'string' && /^fake/i.test(r.modelId)) out.push('G0b/G0c reports cannot name a fake model');
+    if (typeof r.modelId === 'string' && FAKE_MODEL.test(r.modelId)) out.push('G0b/G0c reports cannot name a fake model');
+    if (sdk.version === '0.0.0') out.push('G0b/G0c reports cannot name SDK version 0.0.0 (placeholder, not a real SDK release)');
+    if (typeof r.notes === 'string' && FAKE_NOTES.test(r.notes)) out.push('G0b/G0c reports cannot say they are a fake adapter or not real inference');
     const expected = EXPECTED_SOURCE[r.harness];
     if (r.outcome === 'ok' && r.inferenceSource !== expected) out.push(`an ok ${r.harness} run must report inferenceSource ${expected}; otherwise record it as failed or unavailable with a failureReason`);
   }
   if (r.harness === 'G0b-nano-local') {
     if (!browser || (browser.name !== 'chrome' && browser.name !== 'chromium')) out.push('G0b reports need browser.name chrome or chromium');
-    if (r.inferenceSource === 'in_cloud') out.push('G0b must never report in_cloud (private lane); record it as a failure, not a pass');
+    // Only an ok run is a pass. A failed run that records the cloud fallback (with a failureReason) is
+    // exactly the honest record the private lane needs, so it is accepted.
+    if (r.outcome === 'ok' && r.inferenceSource === 'in_cloud') out.push('G0b must never report in_cloud (private lane); record it as a failure, not a pass');
   }
   if (r.outcome === 'ok' && r.failureReason) out.push('ok outcome with a failureReason');
   if (r.outcome !== 'ok' && !r.failureReason) out.push('failed/unavailable outcome needs a failureReason');

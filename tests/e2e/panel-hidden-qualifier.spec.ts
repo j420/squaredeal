@@ -170,3 +170,79 @@ for (const [f, title] of [['plink-v14.html', 'Checkout · plink v14 (fictional)'
     await panel.close();
   });
 }
+
+// ── Confirmation review of c0d828c (non-blocking findings 1–3) ──
+type Snip = { text: string; visibility: string; role: string; order: number; block?: number; nearHidden?: true };
+const PRICE_TEXT = 'Try 7 days free, then $119.88 per year';
+const REVIEW = [
+  // 1a: the qualifier paragraph's only visible text is '.' or '*' → it counts as wholly hidden for the neighbour chain.
+  ['hq-mixed-dot.html', 'HQ mixed dot (fictional)'],
+  ['hq-mixed-star.html', 'HQ mixed star (fictional)'],
+  // 1a under the caps: 210 footer lines, the mixed block's linkage is computed before the selection.
+  ['hq-mixed-dotcaps.html', 'HQ mixed dot caps (fictional)'],
+  // 1b: a hidden run at the edge of a mixed block with a visible phrase marks the price outside it.
+  ['hq-mixed-word.html', 'HQ mixed word (fictional)'],
+] as const;
+for (const [f, title] of REVIEW) {
+  test(`mixed block: ${f} — the hidden qualifier at the edge of the next paragraph makes the price unreliable`, async () => {
+    const { tabId } = await openFixture(e, f);
+    const r = await capture(e, tabId);
+    const snippets = r.snippets as Snip[];
+    const price = snippets.find((s) => s.text === PRICE_TEXT);
+    expect(price?.visibility).toBe('visible');
+    expect(price?.block).toBeUndefined(); // its own block is all visible …
+    expect(price?.nearHidden).toBe(true); // … but the hidden qualifier is its neighbour
+    const { panel, text, errors } = await check(f, title);
+    expect(text).not.toContain('$119.88');
+    expect(text).not.toContain('Conflicts with what you asked for');
+    await expect(panel.getByText(RENEWAL_UNRELIABLE).first()).toBeVisible();
+    expect(errors).toEqual([]);
+    await panel.close();
+  });
+}
+
+test('long block: hq-long-whole.html — a wholly hidden block after a >600-char paragraph flags EVERY chunk of it', async () => {
+  const { tabId } = await openFixture(e, 'hq-long-whole.html');
+  const r = await capture(e, tabId);
+  const snippets = r.snippets as Snip[];
+  const chunks = snippets.filter((s) => s.visibility === 'visible' && (s.text.startsWith(PRICE_TEXT) || s.text.includes('fictional benefit number')));
+  expect(chunks.length).toBeGreaterThanOrEqual(2); // the paragraph is split into snippets
+  expect(chunks[0]?.text.startsWith(PRICE_TEXT)).toBe(true);
+  for (const c of chunks) expect(c.nearHidden, c.text.slice(0, 40)).toBe(true);
+  const { panel, text, errors } = await check('hq-long-whole.html', 'HQ long whole (fictional)');
+  expect(text).not.toContain('$119.88');
+  await expect(panel.getByText(RENEWAL_UNRELIABLE).first()).toBeVisible();
+  expect(errors).toEqual([]);
+  await panel.close();
+});
+
+test('nested block: hq-nest-order.html — a hidden child placed right before the parent\'s price text flags that text', async () => {
+  const { tabId } = await openFixture(e, 'hq-nest-order.html');
+  const r = await capture(e, tabId);
+  const snippets = r.snippets as Snip[];
+  const price = snippets.find((s) => s.visibility === 'visible' && s.text.includes('$119.88'));
+  const qual = snippets.find((s) => s.text === 'For the first year only:');
+  expect(qual?.visibility).toBe('suspicious');
+  // Snippet order puts the parent block first (its first run), so only the run-level sequence sees the adjacency.
+  expect((price?.order ?? 0) < (qual?.order ?? 0)).toBe(true);
+  expect(price?.nearHidden).toBe(true);
+  const { panel, text, errors } = await check('hq-nest-order.html', 'HQ nest order (fictional)');
+  expect(text).not.toContain('$119.88');
+  await expect(panel.getByText(RENEWAL_UNRELIABLE).first()).toBeVisible();
+  expect(errors).toEqual([]);
+  await panel.close();
+});
+
+for (const [f, title] of [['hq-long-vis.html', 'HQ long vis (fictional)'], ['hq-nest-vis.html', 'HQ nest vis (fictional)']] as const) {
+  test(`control: ${f} — the same qualifier visible → no hidden-text linkage at all`, async () => {
+    const { tabId } = await openFixture(e, f);
+    const r = await capture(e, tabId);
+    const snippets = r.snippets as Snip[];
+    expect(snippets.every((s) => s.visibility === 'visible' && s.block === undefined && s.nearHidden === undefined)).toBe(true);
+    const { panel, text, errors } = await check(f, title);
+    expect(text).not.toContain('Can’t rely on');
+    console.log(`[observation] ${f}: shows $119.88: ${text.includes('$119.88')}`);
+    expect(errors).toEqual([]);
+    await panel.close();
+  });
+}

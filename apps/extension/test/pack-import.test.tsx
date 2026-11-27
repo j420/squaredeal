@@ -170,6 +170,39 @@ describe('PackImport (F21/F23)', () => {
     expect(status(el)).toContain('Not used: edited.json failed the checks. Nothing changed.');
   });
 
+  // Review 7: the good pick has already REACHED the controller (importPackFile called, the importer
+  // still running) when the size/empty refusal comes. Only PackImport's own api.cancelPendingImport()
+  // can stop it now: the component's sequence check is already past.
+  for (const [label, bad] of [['oversize', () => json(' '.repeat(MAX_PACK_BYTES + 1), 'big.json')], ['empty', () => json('', 'empty.json')]] as const) {
+    it(`race: good pick already inside importPackFile, then a ${label} pick → the refusal cancels it; nothing is applied`, async () => {
+      const c = controller();
+      const el = mount(c);
+      const input = el.querySelector<HTMLInputElement>('input[type=file]')!;
+      const fire = (f: File) => { Object.defineProperty(input, 'files', { configurable: true, value: [f] }); input.dispatchEvent(new Event('change', { bubbles: true })); };
+      const cancel = vi.spyOn(c, 'cancelPendingImport');
+      const orig = c.importPackFile.bind(c);
+      let pending: Promise<unknown> | null = null;
+      const spy = vi.spyOn(c, 'importPackFile').mockImplementation((b) => {
+        const p = orig(b); // the controller has taken this import (its sequence moved); the importer runs
+        pending = p;
+        act(() => fire(bad())); // the refusal arrives while that import is in flight
+        return p;
+      });
+      await act(async () => { fire(json(PACK_TEXT, 'brightline.json')); });
+      for (let i = 0; i < 40 && (spy.mock.calls.length === 0 || pending === null); i++) await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      await act(async () => { await pending; });
+      for (let i = 0; i < 5; i++) await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      expect(await pending).toEqual({ ok: false, reasons: ['superseded'] });
+      expect(c.importedPack).toBeNull();
+      const s = status(el);
+      expect(s).toContain(`Not used: ${bad().name} failed the checks. Nothing changed.`);
+      expect(s).not.toContain('still using');
+      expect(el.querySelector('[data-testid=pack-import-current]')).toBeNull();
+    });
+  }
+
   it('every importer reason maps to fixed copy (no raw text echo)', () => {
     for (const r of ['oversize', 'json_parse', 'invalid_utf8', 'forbidden_key:__proto__', 'unknown_schema_version', 'schema:version', 'schema:scope.merchantKey', 'digest_mismatch', 'scope:stale', 'scenarioCandidates[0].evidenceRefs[1]:quote_not_found', 'packId:claims_status', 'something_new']) {
       const t = importReasonText(r);
