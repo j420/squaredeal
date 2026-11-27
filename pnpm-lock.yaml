@@ -117,6 +117,9 @@ importers:
       '@sd/extract':
         specifier: workspace:*
         version: link:../../packages/extract
+      '@sd/records':
+        specifier: workspace:*
+        version: link:../../packages/records
       '@sd/ui':
         specifier: workspace:*
         version: link:../../packages/ui

@@ -91,7 +91,12 @@ const ReceiptRecordBase = z.strictObject({
   /** Display label chosen/confirmed by the user (e.g. "Fictional Fitness"); untrusted text. */
   merchantLabel: z.string().min(1).max(120),
   planLabel: z.string().min(1).max(120),
-  scope: z.strictObject({ merchantKey: z.string().min(1).max(120), planId: z.string().min(1).max(120) }),
+  /**
+   * `region` (F16): kept only when the checked offer's scope stated one (a validated pack
+   * scope.region or an explicit page region claim, never a guess from IP or locale). Absent = the
+   * saved terms were not region-scoped / the region was not evidenced.
+   */
+  scope: z.strictObject({ merchantKey: z.string().min(1).max(120), planId: z.string().min(1).max(120), region: z.string().min(1).max(16).optional() }),
   currency: CurrencySchema,
   purchaseAt: InstantSchema,
   terms: z.strictObject({
@@ -193,7 +198,7 @@ export function createReceiptRecord(input: CreateReceiptInput): ReceiptRecord {
     createdAt: input.createdAt,
     merchantLabel: input.merchantLabel,
     planLabel: input.planLabel,
-    scope: { merchantKey: offer.scope.merchantKey, planId: offer.scope.planId ?? opt.id },
+    scope: { merchantKey: offer.scope.merchantKey, planId: offer.scope.planId ?? opt.id, ...(offer.scope.region !== undefined && offer.scope.region !== '' ? { region: offer.scope.region } : {}) },
     currency: intent.currency,
     purchaseAt: first.plan.purchaseAt,
     terms: { optionId: opt.id, dueNow: opt.dueNow, fixedCharges: opt.fixedCharges, recurring: opt.recurring },
@@ -236,6 +241,7 @@ export function savedOfferStatus(r: ReceiptRecord): SavedOfferStatus {
       && same(o.cancellation?.effectiveOn, r.cancellation.effectiveOn) && same(o.cancellation?.processing, r.cancellation.processing)
       && same(o.cancellation?.cutoff, r.cancellation.cutoff) && same(o.cancellation?.inclusivity, r.cancellation.inclusivity)
       && o.scope?.merchantKey === r.scope.merchantKey && (o.scope.planId ?? opt.id) === r.scope.planId
+      && (o.scope.region || undefined) === r.scope.region
       && o.revision === r.decision.offerRevision;
     return ok ? { ok: true, offer: o } : { ok: false, reason: 'mismatch' };
   } catch { return { ok: false, reason: 'mismatch' }; }

@@ -16,7 +16,7 @@
 import { addDuration, calendarDays, calendarMonths, money, normalizeText, type CaptureResult, type Duration, type Fact, type Instant, type Money, type Offer } from '@sd/domain';
 import { foreignCurrencyTokens } from './evidence-hunter.js';
 import type { ClaimSet } from '@sd/extract';
-import { driftCheck, savedPriceInEffect, type DriftCheck, type ReceiptRecord } from '@sd/records';
+import { driftCheck, regionMismatch, savedPriceInEffect, type DriftCheck, type ReceiptRecord } from '@sd/records';
 import { fmtMoney, fmtPeriod } from '@sd/ui';
 
 export type DriftInput = {
@@ -46,6 +46,9 @@ const REASON_COPY: Readonly<Record<string, string>> = {
   different_merchant: 'this page is on a different site from the saved record',
   plan_unknown: 'the saved plan could not be found on this page',
   different_plan: 'the price on this page is for a different plan',
+  region_unknown: 'the saved terms are for one region and this page does not say which region its price is for',
+  saved_region_unknown: 'this page states a region for its price, and the saved record does not say which region it was for',
+  different_region: 'the price on this page is for a different region from the saved record',
   observed_price_not_determinate: 'the page does not state a price for this plan that Square Deal can read',
   currency_mismatch_not_converted: 'the price is in a different currency (Square Deal never converts currencies)',
   observed_period_unknown: 'the page does not say how often this price is charged',
@@ -270,6 +273,9 @@ export function driftView(input: DriftInput): DriftView {
   const byLabel = input.offer.options.filter((o) => normalizeText(o.label) === normalizeText(r.planLabel));
   const option = byId ?? (byLabel.length === 1 ? byLabel[0] : undefined);
   if (!option) return unresolved(['plan_unknown']);
+  // F16: a page for another (or an unstated) region is never compared, not even its loose amount mentions.
+  const region = regionMismatch(r.scope.region ?? null, input.offer.scope.region || null);
+  if (region !== null) return unresolved([region]);
   const { prices, period } = statedPrices(input, option.id);
   if (prices.length === 0) return unresolved(['observed_price_not_determinate']);
   // Every other amount on the page for this plan (or not tied to any plan) must also match the saved
@@ -293,7 +299,7 @@ export function driftView(input: DriftInput): DriftView {
   const checks = prices.map((p) => ({
     p,
     d: driftCheck({
-      merchantKey: input.merchantKey, planId: r.scope.planId, observedAt: comparedAt, period,
+      merchantKey: input.merchantKey, planId: r.scope.planId, region: input.offer.scope.region || null, observedAt: comparedAt, period,
       price: { kind: 'observed', value: p.amount, refs: [{ evidenceId: p.evidenceId, quote: p.quote }] },
     }, r),
   }));

@@ -27,6 +27,10 @@ module.exports = {
     { name: 'hybrid-route-public-only', severity: 'error', comment: 'D1 hybrid route (ADR-0008): no private local adapter, no extension code, no records, no test kit, no other page.',
       from: { path: '^apps/web/(hybrid|shared)' },
       to: { path: '^apps/extension|^packages/(ai-local|records|testkit)|^apps/web/(store|preview|studio)/' } },
+    { name: 'records-via-package-entry', severity: 'error', comment: 'F37 hygiene: code outside @sd/records reaches it only through its declared package entries (package.json exports: "." and "./draft"), never a relative path into its sources.',
+      from: { pathNot: '^packages/records/' }, to: { path: '^packages/records/', dependencyTypes: ['local'], dependencyTypesNot: ['aliased'] } },
+    { name: 'studio-records-draft-only', severity: 'error', comment: 'Hosted web may use only the pure @sd/records/draft entry: never the records index, the encrypted store, its envelope or idb.',
+      from: { path: '^apps/web' }, to: { path: '^packages/records/src/(index|store|envelope)\\.ts$|node_modules/idb/' } },
     { name: 'no-circular', severity: 'error', from: {}, to: { circular: true } },
   ],
   options: {
