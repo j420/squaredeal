@@ -1035,6 +1035,8 @@ export function expectedTypedFacts(kind: string, f: Fact<unknown>): TypedFacts |
       return e;
     }
     case 'effectiveOn': case 'inclusivity': case 'accessEnd': return e;
+    case 'amount': e.amounts.push(moneyToken(v)); return e;
+    case 'optional': return typeof f.value === 'boolean' ? e : null;
     default: return null;
   }
 }
@@ -1073,13 +1075,18 @@ const NEUTRAL: Readonly<Record<string, ReadonlySet<string>>> = {
   'accessEnd:on_completion': W(`${NEUTRAL_COMMON} access ends stops when once cancellation is processed processing complete completed`),
   'inclusivity:before': W(`${NEUTRAL_COMMON} you must cancel before trial ends deadline`),
   'inclusivity:at_or_before': W(`${NEUTRAL_COMMON} you must cancel on or before by deadline`),
+  // WP3 (F30): add-on terms. The add-on's own name is merchant text and is never exempt, so a quote
+  // that names the product ("Dessert pack — $3.49") stays quote-only ("Shown as written.").
+  amount: W(`${NEUTRAL_COMMON} add on addon price costs cost is extra`), // "add-on" tokenises as add + on
+  'optional:true': W(`${NEUTRAL_COMMON} optional this add on addon is you can remove it`),
+  'optional:false': W(`${NEUTRAL_COMMON} required mandatory this add on addon is`),
 };
 
 function neutralFor(kind: string, f: Fact<unknown>): ReadonlySet<string> | null {
   if (f.kind === 'not_applicable') return NEUTRAL[`${kind}:na`] ?? null;
   if (!isDeterminate(f)) return null;
   if (kind === 'exitFee') return NEUTRAL[(f.value as { kind: string }).kind === 'fixed' ? 'exitFee:fixed' : 'exitFee:fraction'] ?? null;
-  if (kind === 'effectiveOn' || kind === 'accessEnd' || kind === 'inclusivity') return NEUTRAL[`${kind}:${String(f.value)}`] ?? null;
+  if (kind === 'effectiveOn' || kind === 'accessEnd' || kind === 'inclusivity' || kind === 'optional') return NEUTRAL[`${kind}:${String(f.value)}`] ?? null;
   return NEUTRAL[kind] ?? null;
 }
 
@@ -1263,6 +1270,8 @@ function paraphraseOf(kind: string, f: Fact<unknown>, quotes: readonly string[])
     case 'processing': { const p = f.value as { maxSec: string; maxClosed: boolean }; return `A cancellation can take up to ${fmtSeconds(p.maxSec)} to process.`; }
     case 'cutoff': return `Deadline to cancel: ${fmtTimeRef(f.value as TimeRef)}.`;
     case 'effectiveOn': case 'inclusivity': case 'accessEnd': { const p = readingPhrase(kind, f.value); return p ? `${capitalise(p)}.` : null; }
+    case 'amount': return `Add-on price: ${fmtMoney(v)}.`;
+    case 'optional': return f.value === true ? 'You can remove this add-on.' : f.value === false ? 'This add-on is required.' : null;
     default: return null;
   }
 }
@@ -1273,7 +1282,8 @@ export function plainLanguageView(offer: Offer, optionId?: string): PlainItem[] 
   const items: PlainItem[] = [];
   for (const d of fieldDescriptors(offer)) {
     if (d.id.startsWith('option:') && !d.id.startsWith(`option:${opt}.`)) continue;
-    if (d.id.startsWith('addon:')) continue;
+    // WP3 (F30): add-on terms are listed too — restated only under the same fail-closed checks,
+    // otherwise shown as written (never silently dropped).
     const kind = fieldKindOf(d.id);
     const quotes = refsOf(d.fact);
     if (quotes.length === 0) {
