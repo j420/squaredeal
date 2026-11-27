@@ -1,0 +1,13 @@
+export const SECURITY_REPORT_DIR: string;
+export const SECURITY_REPORT_FILE: string;
+export const SECURITY_STAMP_FILE: string;
+export const SECURITY_SPEC_DIR: string;
+export const CLOUD_ADAPTER_MARKERS: readonly string[];
+export function sha256(data: string | Uint8Array): string;
+export function securitySourceHash(): string;
+export function securitySpecFiles(): string[];
+export type SecurityGateResult = { ok: boolean; problems: string[]; summary: string };
+export function evaluateSecurityReport(input: { stampText: string | null; reportText: string | null; currentHash: string; specFiles: string[] }): SecurityGateResult;
+export function checkSecurityReport(): SecurityGateResult;
+export function isFirebaseAiSdkChunk(text: string): boolean;
+export function cloudBundleViolations(files: { rel: string; text: string }[]): string[];

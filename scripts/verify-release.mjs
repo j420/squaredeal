@@ -8,6 +8,9 @@
  *  - contains the fictional-shop fixture policy pack (ADR-0007: compiled into the TEST build only).
  *  - has a THIRD_PARTY_NOTICES.txt that is missing or not byte-identical to the text regenerated from
  *    its recorded inputs and the installed packages (A9; scripts/third-party-notices.mjs).
+ *  - (F21, WP2) carries the public cloud adapter or selects a cloud mode/model/endpoint outside the
+ *    pinned SDK chunk — checked on EVERY private variant (release, test, control).
+ *  - (F27, WP2) lacks a fresh, passing `--project security` report bound to the current sources.
  * Also checks the TEST build the same way except for test pages and the fixture pack, so CI
  * exercises the scanner. The CONTROL build (if present) is checked for the fixture pack and the
  * notices only. apps/web/dist (served by Firebase Hosting) is checked for the notices.
@@ -49,6 +52,7 @@ const ALLOWED_MANIFEST_KEYS = new Set(['manifest_version', 'name', 'description'
 
 import { sourceHash } from '../apps/extension/source-hash.mjs';
 import { CONTENT_FORBIDDEN, singleSiteViolations } from '../apps/extension/content.build.mjs';
+import { checkSecurityReport, cloudBundleViolations } from './release-gates.mjs';
 
 function walk(dir) { return readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? walk(p) : [p]; }); }
 
@@ -103,6 +107,7 @@ function audit(variant) {
   }
   if (variant === 'release') problems.push(...fixturePackHits(root));
   problems.push(...checkNotices(root, variant));
+  problems.push(...cloudBundleViolations(files.filter((f) => /\.(js|html|css|json)$/.test(f)).map((f) => ({ rel: f.slice(root.length + 1), text: readFileSync(f, 'utf8') }))));
   // The runtime egress hardening must be present (not compiled out) in shipped builds.
   const all = files.filter((f) => f.endsWith('.js')).map((f) => readFileSync(f, 'utf8')).join('\n');
   if (!all.includes('is disabled in Square Deal private pages')) problems.push('runtime egress hardening missing from bundle');
@@ -119,6 +124,19 @@ else if (existsSync('apps/extension/dist/control')) console.log(`verify:release 
   const webProblems = existsSync('apps/web/dist') ? checkNotices('apps/web/dist', 'web') : ['web: apps/web/dist missing (run pnpm build)'];
   if (webProblems.length) { failed = true; console.log('verify:release — web: FAIL'); for (const p of webProblems) console.log('  - ' + p); }
   else console.log(`verify:release — web: ${NOTICES_FILE} matches its regenerated text (OK)`);
+}
+// F21: the control build is private too (only its hardening is off): no cloud adapter in it either.
+if (existsSync('apps/extension/dist/control')) {
+  const croot = 'apps/extension/dist/control';
+  const cloud = cloudBundleViolations(walk(croot).filter((f) => /\.(js|html|css|json)$/.test(f)).map((f) => ({ rel: f.slice(croot.length + 1), text: readFileSync(f, 'utf8') })));
+  if (cloud.length) { failed = true; console.log('verify:release — control: FAIL (cloud separation)'); for (const p of cloud) console.log('  - ' + p); }
+  else console.log('verify:release — control: no cloud adapter (OK)');
+}
+// F27: a fresh, passing security report bound to the current sources is required.
+{
+  const sec = checkSecurityReport();
+  if (sec.ok) console.log(`verify:release — security report: OK (${sec.summary})`);
+  else { failed = true; console.log('verify:release — security report: FAIL'); for (const p of sec.problems) console.log('  - ' + p); }
 }
 for (const variant of ['test', 'release']) {
   if (variant === 'release' && !existsSync('apps/extension/dist/release/manifest.json')) {
