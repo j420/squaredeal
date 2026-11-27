@@ -279,3 +279,34 @@ describe('round 3: labels, n/a templates, due now, self-contradiction', () => {
     expect(selfContradicts(['This plan does not renew; no renewal charges'])).toBe(false);
   });
 });
+
+// Review round 4 (of 022f46c): items are named only from a sentence that says they are included.
+describe('round 4: include-sentences, delivery fee, audience labels, nearest-stem negation', () => {
+  const yearlyAbs = () => ({ amount: usd(11988), period: { unit: 'calendar_year' as const, n: 1 }, first: { kind: 'absolute' as const, at: '2026-12-03T12:00:00Z' } });
+  const fees = (q: string) => item(offer({ options: [option('annual', { label: 'Annual', extraFees: na(q) })] }), 'option:annual.extraFees')?.paraphrase ?? null;
+  it('no include-sentence, or an item only outside it → quote only', () => {
+    expect(fees('Tax and fee')).toBeNull();
+    expect(fees('Prices include tax. Delivery fees')).toBeNull();
+  });
+  it('"delivery fee" / "shipping fee" is that item, not generic fees', () => {
+    expect(fees('Price includes the delivery fee')).toBe('Delivery is included in the shown price.');
+    expect(fees('Price includes the shipping fee')).toBe('Shipping is included in the shown price.');
+    expect(fees('Prices include tax and fees')).toBe('Tax and fees are included in the shown price.');
+  });
+  it('a negation, "plus" or "extra" in an include-sentence → quote only', () => {
+    for (const q of ['Prices include tax, not delivery', 'Prices include tax excluding delivery', 'Prices include tax except shipping', 'Prices include tax plus delivery', 'Prices include tax, delivery extra', 'Prices don\'t include tax']) {
+      expect(fees(q), q).toBeNull();
+    }
+  });
+  it('audience words in a label are not plan names', () => {
+    for (const label of ['Family', 'Individual', 'Family Annual', 'Individual plan']) {
+      const p = item(offer({ options: [option('annual', { label, recurring: obs(yearlyAbs(), `${label}: then $119.88/year`) })] }), 'option:annual.recurring')?.paraphrase ?? null;
+      expect(p, label).toBeNull();
+    }
+  });
+  it('a negation applies only to the nearest following form', () => {
+    expect(selfContradicts(['There is no renewal, renews the plan'])).toBe(true);
+    expect(item(offer({ options: [option('annual', { label: 'Annual', recurring: na('There is no renewal, renews the plan') })] }), 'option:annual.recurring')?.paraphrase ?? null).toBeNull();
+    expect(selfContradicts(['Does not renew'])).toBe(false);
+  });
+});

@@ -221,8 +221,8 @@ describe('F30 property: open-vocabulary modifiers on every field kind are never 
 
 // ── option labels and n/a extra fees (review round 3) ───────────────────────────────────────
 // ("Monthly" is left out: it reads as a period, so in a yearly quote it is a conflicting figure, correctly withheld.)
-const PLAN_WORDS = ['Annual', 'Basic', 'Standard', 'Premium', 'Pro', 'Family', 'Starter'];
-const LABEL_SCOPES = ['unless upgraded', '(members only)', 'cancel anytime', 'for students', 'billed later', 'first box', 'gift', 'pay once', 'intro offer', 'limited edition', 'trial', 'no commitment'];
+const PLAN_WORDS = ['Annual', 'Basic', 'Standard', 'Premium', 'Pro', 'Starter'];
+const LABEL_SCOPES = ['family', 'individual', 'unless upgraded', '(members only)', 'cancel anytime', 'for students', 'billed later', 'first box', 'gift', 'pay once', 'intro offer', 'limited edition', 'trial', 'no commitment'];
 const labelledOffer = (label: string, over: Parameters<typeof option>[1]) => offer({ options: [option('p', { label, ...over })] });
 const LABEL_BASES: { quote: string; key: string; over: (q: string) => Parameters<typeof option>[1] }[] = [
   { quote: 'then $119.88/year', key: 'option:p.recurring', over: (q) => ({ recurring: obs({ amount: money('USD', 11988n), period: { unit: 'calendar_year', n: 1 }, first: abs }, q) }) },
@@ -258,5 +258,29 @@ describe('F30 property: n/a extra fees names exactly the included items the quot
       for (const it of Object.keys(ITEMS) as Item[]) expect(para.toLowerCase().includes(it), `${quote} → ${para}`).toBe(items.includes(it));
       expect(para).not.toMatch(/other/i);
     }), { numRuns: 1000, seed: 30_33 });
+  });
+});
+
+describe('F30 property: n/a extra fees, include-sentence vs other-sentence placement (round 4)', () => {
+  const NOUNS = ['tax', 'shipping', 'delivery', 'fees', 'delivery fee', 'shipping fee'] as const;
+  const naFees = (quote: string) => plainLanguageView(offer({ options: [option('p', { extraFees: naRef(quote) })] })).find((x) => x.key === 'option:p.extraFees')?.paraphrase ?? null;
+  it('an item named outside an include-sentence, or with a negation/plus/extra inside it, is never restated', () => {
+    fc.assert(fc.property(fc.subarray([...NOUNS], { minLength: 1, maxLength: 2 }), fc.subarray([...NOUNS], { minLength: 1, maxLength: 2 }), fc.nat(4), (inc, other, form) => {
+      const list = (xs: readonly string[]) => xs.join(' and ');
+      const quote = [
+        `Prices include ${list(inc)}. ${list(other)}`,                // second sentence names items without "include"
+        `${list(inc)} and ${list(other)}`,                            // no include-sentence at all
+        `Prices include ${list(inc)}, not ${list(other)}`,            // negation in the include-sentence
+        `Prices include ${list(inc)} plus ${list(other)}`,            // "plus"
+        `Prices include ${list(inc)}; ${list(other)} extra`,          // second sentence, "extra"
+      ][form] ?? '';
+      expect(naFees(quote), quote).toBeNull();
+    }), { numRuns: 1000, seed: 30_34 });
+  });
+  it('"delivery fee" / "shipping fee" in an include-sentence names that item only, never generic fees', () => {
+    for (const n of ['delivery', 'shipping'] as const) {
+      const p = naFees(`Price includes the ${n} fee`);
+      expect(p).toBe(`${n === 'delivery' ? 'Delivery' : 'Shipping'} is included in the shown price.`);
+    }
   });
 });

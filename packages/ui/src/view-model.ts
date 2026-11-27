@@ -1039,7 +1039,7 @@ export function nonNeutralWords(kind: string, f: Fact<unknown>, quote: string, l
  * Plan-name words an option label may contribute. A label is merchant text too: if it has ANY other
  * word ("Annual unless upgraded", "Pay once", "First box") it gets no exemption at all.
  */
-const PLAN_NAME_WORDS = W('annual monthly yearly weekly quarterly basic standard premium plus pro plan individual family starter');
+const PLAN_NAME_WORDS = W('annual monthly yearly weekly quarterly basic standard premium plus pro plan starter'); // no audience words (family, individual)
 function labelWordsOf(offer: Offer | undefined, optionId: string | undefined): string[] {
   const words = offer?.options.find((o) => o.id === optionId)?.label.toLowerCase().match(/\p{L}+/gu) ?? [];
   return words.every((w) => PLAN_NAME_WORDS.has(w)) ? words : [];
@@ -1117,18 +1117,35 @@ const NA_AUTO = /\bautomatic(?:ally)?\b|\bauto-?renew/i;
 /** "Today"/"now" in a due-now quote; otherwise the restatement says "at purchase". */
 const TODAY = /\b(?:today|now)\b/i;
 
+const INCLUDE = /\b(?:includ\w*|inclusive)\b/i;
+const INCLUDE_NEGATION = /\b(?:not|no|excluding|except|plus|extra)\b|n't\b|\+/i;
+/** Items named in one sentence; "delivery fee" / "shipping fee" are that item, not generic fees. */
+function itemsIn(sentence: string): Set<string> {
+  let t = sentence.toLowerCase();
+  const out = new Set<string>();
+  t = t.replace(/\b(delivery|shipping)\s+fees?\b/g, (_m, item: string) => { out.add(item); return ' '; });
+  if (/\b(?:tax|taxes|vat)\b/.test(t)) out.add('tax');
+  if (/\bshipping\b/.test(t)) out.add('shipping');
+  if (/\bdelivery\b/.test(t)) out.add('delivery');
+  if (/\bfees?\b/.test(t)) out.add('fees');
+  return out;
+}
+
 /**
- * "… are included in the shown price", naming only the items the quotes name (tax, shipping,
- * delivery, fees), in a fixed order. null when no quote names any of them.
+ * "… are included in the shown price", naming only items that a sentence states AS INCLUDED (the
+ * sentence says include/included/inclusive), in a fixed order. null (quote only) when no sentence
+ * says so, when an include-sentence also carries a negation or "plus"/"extra", or when any other
+ * sentence names an item (it may be extra: "Prices include tax. Delivery fees").
  */
 function includedSentence(quotes: readonly string[]): string | null {
-  const t = quotes.join(' ').toLowerCase();
-  const names = [
-    /\b(?:tax|taxes|vat)\b/.test(t) ? 'tax' : null,
-    /\bshipping\b/.test(t) ? 'shipping' : null,
-    /\bdelivery\b/.test(t) ? 'delivery' : null,
-    /\bfees?\b/.test(t) ? 'fees' : null,
-  ].filter((x): x is string => x !== null);
+  const included = new Set<string>();
+  for (const sentence of quotes.flatMap((q) => q.replace(/[’]/g, '\'').split(/[.;!?\n]+/))) {
+    const items = itemsIn(sentence);
+    if (!INCLUDE.test(sentence)) { if (items.size > 0) return null; continue; }
+    if (INCLUDE_NEGATION.test(sentence)) return null;
+    for (const i of items) included.add(i);
+  }
+  const names = ['tax', 'shipping', 'delivery', 'fees'].filter((n) => included.has(n));
   if (names.length === 0) return null;
   const list = joinAnd(names);
   const plural = names.length > 1 || names[0] === 'fees';
@@ -1137,8 +1154,8 @@ function includedSentence(quotes: readonly string[]): string | null {
 
 /**
  * Self-contradiction: the same verb both negated and affirmed across the cited quotes ("No renewal:
- * this plan renews"). A form is negated when a negation word is among the 3 words before it in the
- * same sentence.
+ * this plan renews", "There is no renewal, renews the plan"). A negation word negates only the
+ * nearest following form, within 3 words in the same sentence; later forms count as affirmed.
  */
 const CONTRA_STEMS = ['renew', 'charg', 'bill', 'cancel', 'includ', 'refund', 'apply', 'appl'];
 export function selfContradicts(quotes: readonly string[]): boolean {
@@ -1146,11 +1163,14 @@ export function selfContradicts(quotes: readonly string[]): boolean {
   for (const q of quotes) {
     for (const sentence of q.replace(/[’]/g, '\'').toLowerCase().split(/[.;:!?]+/)) {
       const words = sentence.match(/\p{L}+(?:'\p{L}+)?/gu) ?? [];
+      // A negation applies only to the NEAREST following stem, within 3 words; it is then used up.
+      let negAt = -1;
       words.forEach((w, i) => {
+        if (negationCount(w) > 0) { negAt = i; return; }
         const stem = CONTRA_STEMS.find((s) => w.startsWith(s));
         if (!stem) return;
-        const before = words.slice(Math.max(0, i - 3), i).join(' ');
-        const neg = negationCount(before) > 0;
+        const neg = negAt >= 0 && i - negAt <= 3;
+        negAt = -1;
         const set = polarity.get(stem) ?? new Set<boolean>();
         set.add(neg);
         polarity.set(stem, set);
