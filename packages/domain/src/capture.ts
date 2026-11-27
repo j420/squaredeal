@@ -24,20 +24,20 @@ export const MetricColorSchema = z.strictObject({
 export type MetricColor = z.infer<typeof MetricColorSchema>;
 /**
  * F41 measured-only style metrics of one snippet, read during the same read-only capture walk
- * (no extra DOM writes, listeners or layout passes). Every field is OPTIONAL: a metric the
- * capture could not establish is ABSENT, never 0. NOT part of the semantic revision (F19):
+ * (no DOM writes or listeners; a few memoised getComputedStyle reads, no extra geometry reads). Every field is OPTIONAL: a metric the
+ * capture could not establish (or that the text runs disagree on) is ABSENT, never 0. NOT part of the semantic revision (F19):
  * layout and styling may change without the page's meaning changing. Measurements only; no score.
  */
 export const SnippetMetricsSchema = z.strictObject({
-  /** Computed font-size (px) of the snippet's longest text run. */
+  /** Computed font-size (px), present only when EVERY text run of the snippet has it and none is transformed/zoomed. */
   fontPx: z.number().positive().max(MAX_METRIC_FONT_PX).optional(),
-  /** Text colour of that run composited over `background` (opaque sRGB). */
+  /** Text colour composited over `background` (opaque sRGB); present only when every run agrees. */
   color: MetricColorSchema.optional(),
-  /** Opaque composited background behind that run; absent when an image/gradient/unparseable colour intervenes. */
+  /** Opaque composited background; absent when runs differ, an image/gradient/unparseable colour intervenes, or other elements may paint the backdrop. */
   background: MetricColorSchema.optional(),
-  /** Effective opacity (product over the flattened ancestor chain) of that run, 0..1. */
+  /** Effective opacity (product over the flattened ancestor chain), 0..1; present only when every run agrees. */
   opacity: z.number().min(0).max(1).optional(),
-  /** Union of the snippet's text boxes in DOCUMENT coordinates (CSS px, integer, width/height ≥ 1). */
+  /** Union of the snippet's text boxes in DOCUMENT coordinates (CSS px, integer, width/height ≥ 1); absent in a fixed/sticky chain. */
   box: z.strictObject({
     left: z.number().int().min(-MAX_METRIC_COORD_PX).max(MAX_METRIC_COORD_PX),
     top: z.number().int().min(-MAX_METRIC_COORD_PX).max(MAX_METRIC_COORD_PX),

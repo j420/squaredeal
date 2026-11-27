@@ -11,6 +11,14 @@ import { compileOffer, rulesClaims } from '@sd/extract';
 import { PROMINENCE_SUMMARY, Prominence, sizeWords } from '../src/panel/Prominence.js';
 
 const NOW = '2026-11-26T00:00:00Z';
+/** Copy bans (same lists as packages/ui/test/cases.ts / studio compare.test.tsx) plus F41 judgement words. */
+const BANNED_PHRASES = ['safe', 'guaranteed', 'good to go', 'verified by square deal', 'we recommend', 'best deal', 'recommend', 'you should', 'we advise', 'our advice',
+  'score', 'unfair', 'deceptive', 'misleading', 'illegal', 'compliant', 'dark pattern', 'hidden fee', 'buried', 'trick'];
+const RAW = [/SUPPORTED_IN_MODEL|VIOLATION_FOUND|NO_SUPPORTED_PLAN|UNRESOLVED|UNAVAILABLE|\bSTALE\b/, /\bev_[0-9a-z]/, /\b(headline|subordinate)Px\b/, /\bundefined\b|\bnull\b|NaN/, /\bbest\b/i];
+function bannedIn(text: string): string[] {
+  const lower = text.toLowerCase();
+  return [...BANNED_PHRASES.filter((b) => lower.includes(b)), ...RAW.filter((r) => r.test(text)).map(String)];
+}
 const W = { r: 255, g: 255, b: 255 };
 const cap = (priceMetrics: SnippetMetrics | undefined, totalMetrics: SnippetMetrics | undefined): CaptureResult => CaptureResultSchema.parse({
   type: 'sd.captureResult', requestId: 'req_test0001', sanitizedUrl: 'https://store.example.test/checkout', revision: `sha256:${'ab'.repeat(32)}`,
@@ -60,9 +68,10 @@ describe('Prominence card', () => {
     expect(el.querySelector('[data-testid="prominence-size"]')?.textContent).toBe('Size: the renewal terms were shown at 11 px, the headline price at 32 px (about one-third the size).');
     expect(t).toContain('renewal terms 2.85:1, headline price 21:1');
     expect(t).toContain('the renewal terms were 1,400 px below the headline price');
-    expect(t).toContain('Renewal terms: not on the first screen (you had to scroll to see it). Headline price: on the first screen of the page.');
+    expect(t).toContain('Renewal terms: outside the first screen of the page. Headline price: on the first screen of the page.');
     expect(t).toContain('Renewal terms: “Try 7 days free, then $119.88 per year.”'.replace(/[“”]/g, ''));
     expect(t).toContain('This is a measurement, not a judgement.');
+    expect(bannedIn(t)).toEqual([]);
     expect(el.querySelector('[data-testid="prominence-components"]')?.textContent).not.toMatch(/score|unfair|deceptive|illegal|\bfair\b|lawful|compliant/i);
   });
 
@@ -70,10 +79,12 @@ describe('Prominence card', () => {
     const el = await render(cap(undefined, { fontPx: 32 }));
     open(el);
     const t = el.textContent ?? '';
-    expect(t).toContain('Size: not measured for the renewal terms.');
+    expect(t).toContain('Size: not measured for the renewal terms (mixed sizes, scaled or zoomed text, or a size that could not be read).');
     expect(t).toContain('renewal terms not measured, headline price not measured');
     expect(t).toContain('Renewal terms: not measured. Headline price: not measured.');
     expect(t).not.toContain('0 px');
+    expect(t).toContain('background drawn by other elements isn’t seen');
+    expect(bannedIn(t)).toEqual([]);
   });
 
   it('stale capture is labelled', async () => {
@@ -89,5 +100,18 @@ describe('Prominence card', () => {
     expect(sizeWords(0.41)).toBe('about 41% of the size');
     expect(sizeWords(1)).toBe('about the same size');
     expect(sizeWords(2)).toBe('about 2.0 times the size');
+  });
+
+  it('same piece of text: says they were not compared separately', async () => {
+    const c = CaptureResultSchema.parse({ ...cap(undefined, undefined), snippets: [
+      { evidenceId: 'ev_one', role: 'total', text: 'Due today: $0.00. Try 7 days free, then $119.88 per year.', visibility: 'visible', order: 0 },
+      { evidenceId: 'ev_tz', role: 'notice', text: 'Price includes all taxes and fees.', visibility: 'visible', order: 1 },
+    ] });
+    const el = await render(c);
+    open(el);
+    const t = el.textContent ?? '';
+    expect(el.querySelector('[data-testid="prominence-unavailable"]')?.textContent)
+      .toBe('The renewal price and the headline price were in the same piece of text, so they were not compared separately.');
+    expect(bannedIn(t)).toEqual([]);
   });
 });

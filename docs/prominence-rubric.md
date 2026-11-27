@@ -24,19 +24,27 @@ both references are the same snippet. The panel then says so and compares nothin
 ## Where the numbers come from
 
 The content script's existing read-only capture walk (`apps/extension/src/content/collect.ts`)
-records optional `Snippet.metrics` (`packages/domain/src/capture.ts`), reusing the style parents
-and text boxes it already reads for the ADR-006 visibility verdict. No DOM writes, no listeners,
-no extra layout passes, no screenshots.
+records optional `Snippet.metrics` (`packages/domain/src/capture.ts`). It reuses the style parents,
+text boxes and first-line boxes it already reads for the ADR-006 visibility verdict, and adds a few
+`getComputedStyle` reads per text run's style parent (font size, transform/zoom, position, its
+`::before`/`::after`, and its ancestors and their children up to the opaque background), memoised
+per element. No DOM writes, no listeners, no extra geometry reads, no screenshots.
+
+**Fail closed.** A snippet is often made of several text runs (e.g. a 9 px `<span>` inside a 32 px
+paragraph). A metric is reported only when **every** run agrees on it; one run never stands for
+the others.
 
 | Metric | Source | Absent when |
 |---|---|---|
-| `fontPx` | computed `font-size` of the snippet's longest text run | not a finite positive length |
-| `color`, `background` | the run's text colour (or `-webkit-text-fill-color`) composited over the opaque composited background of its flattened ancestor chain, sRGB 8-bit | a background image/gradient or an unparseable colour intervenes |
-| `opacity` | product of `opacity` over the flattened ancestor chain | unreadable |
-| `box` | union of the snippet's text boxes, document coordinates, integer CSS px | no text box with area |
+| `fontPx` | computed `font-size`, identical in every run | runs differ; any element in a run's flattened chain has `transform`, `scale`, `rotate` or `zoom` ≠ 1; or a run's rendered first-line height ÷ font size is outside 0.9–2.0 (catches scaling the style chain does not show) |
+| `color`, `background` | each run's text colour (or `-webkit-text-fill-color`) composited over the opaque composited background of its flattened ancestor chain, sRGB 8-bit, identical in every run | runs differ; a background image/gradient or unparseable colour; or, between the text and the opaque ancestor, a positioned (non-static) child of a chain element, a `::before`/`::after` with content and a background, or `mix-blend-mode` (other elements may paint the real backdrop, which the ancestor composite cannot see) |
+| `opacity` | product of `opacity` over the flattened ancestor chain, identical in every run | runs differ; unreadable |
+| `box` | union of the snippet's text boxes, document coordinates, integer CSS px | no text box with area; any run's chain is `position: fixed` or `sticky` |
 | `inInitialViewport` | the box overlaps the rectangle from the document's top-left corner with the viewport size at capture time ("the first screen") | no box, or no viewport size |
 
-A metric that cannot be established is **absent, never 0**. Metrics are excluded from the
+A metric that cannot be established is **absent, never 0**. The backdrop rule is deliberately broad:
+a positioned element anywhere among the children of the text's ancestors (up to the opaque
+background) makes contrast "not measured" for that text, even when it would not overlap. Metrics are excluded from the
 evidence ids and from the F19 semantic revision, so restyling a page does not mark a saved result
 stale and a capture without metrics has exactly the pre-F41 revision.
 
@@ -52,15 +60,17 @@ stale and a capture without metrics has exactly the pre-F41 revision.
    below 1 it is reported separately. Unknown if either colour is absent.
 3. **Vertical distance**: the gap in CSS px between the two boxes (subordinate below, above, or
    overlapping the headline). Unknown if either box is absent.
-4. **First screen**: for each text, yes / no / unknown.
+4. **First screen**: for each text, on it / outside it / not measured. "Outside" does not claim the
+   user scrolled; it only says the box did not overlap the first screen.
 
 The capture's own visibility verdict is carried through: if either text was `suspicious`, the
 panel says Square Deal could not confirm it was clearly visible.
 
 ## Known limits
 
-- One text run's style stands for a whole snippet; mixed-style snippets are approximated.
-- Font size is CSS px, not rendered glyph size (font family, weight, transforms and zoom differ).
+- Mixed-style snippets report no size/colour at all (fail closed), not an approximation.
+- Font size is CSS px; transformed/zoomed text is not measured. Font family and weight still change
+  apparent size and are not accounted for.
 - Contrast does not account for opacity, text shadows, images behind text, or anti-aliasing.
 - "First screen" uses the viewport size at capture time; other devices and window sizes differ.
 - The capture never scrolls, so lazy-loaded or collapsed text is only measured as it was.
@@ -74,4 +84,6 @@ panel says Square Deal could not confirm it was clearly visible.
 - `apps/extension/test/capture-metrics.test.ts`: revision and evidence ids unchanged by metrics.
 - `apps/extension/test/prominence-panel.test.tsx`: panel copy, unknowns, stale note.
 - `tests/e2e/prominence.spec.ts`: real Chromium, buried fixture vs honest equal control; zero
-  mutations, no new listeners, zero egress (differential), axe clean.
+  mutations, no new listeners, zero egress (differential), axe clean; independent-review probes
+  (`prominence-probe-*.html`: transform, zoom, mixed style, painted backdrop, fixed position, one
+  snippet) must say "not measured" / "not compared separately".

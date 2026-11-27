@@ -26,7 +26,7 @@ export function sizeWords(ratio: number): string {
   return `about ${ratio.toFixed(1)} times the size`;
 }
 
-const vpWords = (t: Tri): string => (t === 'yes' ? 'on the first screen of the page' : t === 'no' ? 'not on the first screen (you had to scroll to see it)' : 'not measured');
+const vpWords = (t: Tri): string => (t === 'yes' ? 'on the first screen of the page' : t === 'no' ? 'outside the first screen of the page' : 'not measured');
 const missingWords = (m: readonly ('headline' | 'subordinate')[]): string => m.map((x) => (x === 'headline' ? 'the headline price' : 'the renewal terms')).join(' and ');
 const contrastWords = (s: ProminenceSide): string => (s.contrast === null ? 'not measured' : `${String(Number(s.contrast.toFixed(2)))}:1`);
 
@@ -37,11 +37,12 @@ function Rows({ c }: { c: ProminenceComparison }): ReactNode {
       <li data-testid="prominence-size">
         {c.size.kind === 'known'
           ? <>Size: the renewal terms were shown at {fmtPx(c.size.subordinatePx)}, the headline price at {fmtPx(c.size.headlinePx)} ({sizeWords(c.size.ratio)}).</>
-          : <>Size: not measured for {missingWords(c.size.missing)}.</>}
+          : <>Size: not measured for {missingWords(c.size.missing)} (mixed sizes, scaled or zoomed text, or a size that could not be read).</>}
       </li>
       <li data-testid="prominence-contrast">
         Text contrast against its background: renewal terms {contrastWords(u)}, headline price {contrastWords(h)}.
         {' '}For reference, WCAG 2 level AA asks for at least 4.5:1 for normal-size text.
+        {u.contrast === null || h.contrast === null ? ' Not measured means the text had mixed colours, an image behind it, or a background that other elements may draw (background drawn by other elements isn’t seen).' : null}
       </li>
       <li data-testid="prominence-distance">
         {c.distance.kind === 'known'
@@ -81,11 +82,11 @@ export function Prominence({ capture, offer, stale }: { capture: CaptureResult; 
             <p data-testid="prominence-unavailable">
               {view.reason === 'no_renewal' ? 'This check did not read a renewal price on this page, so there is nothing to compare.'
                 : view.reason === 'no_headline' ? 'This check did not read an amount due today on this page, so there is nothing to compare.'
-                  : view.reason === 'same_evidence' ? 'The renewal price and the headline price were in the same piece of text, so they were presented the same way.'
+                  : view.reason === 'same_evidence' ? 'The renewal price and the headline price were in the same piece of text, so they were not compared separately.'
                     : 'The text for this comparison is not in this capture.'}
             </p>
           )}
-          <p className="sd-muted"><strong>This is a measurement, not a judgement.</strong> It compares font size, contrast, position and whether the text was on the first screen, as measured on this device from the page&rsquo;s styles. It does not say whether the page is fair or lawful, and it cannot see images, animation or how the page looks on other screens.</p>
+          <p className="sd-muted"><strong>This is a measurement, not a judgement.</strong> It compares font size, contrast, position and whether the text was on the first screen, as measured on this device from the page&rsquo;s styles. It does not say whether the page is fair or lawful, and it cannot see images, animation, background drawn by other elements, or how the page looks on other screens.</p>
         </div>
       ) : null}
     </details>

@@ -30,7 +30,7 @@
  * script never scrolls); an overlay with pointer-events:none is invisible to hit-testing;
  * partial occlusion away from the first line's centre is not detected.
  */
-import { closest, docLevel, elementsAt, flatParent, rectOf, style, viewport, contains } from './dom.js';
+import { childNodesOf, closest, docLevel, elementsAt, flatParent, nodeType, pseudoStyle, rectOf, style, viewport, contains } from './dom.js';
 
 export const MIN_OPACITY = 0.1;
 export const MIN_FONT_PX = 8;
@@ -99,6 +99,9 @@ export class VisibilityOracle {
   private readonly bgMemo = new Map<Element, Rgba | typeof UNKNOWN>();
   private readonly chainMemo = new Map<Element, boolean>();
   private readonly elementMemo = new Map<Element, boolean>();
+  private readonly backdropMemo = new Map<Element, boolean>();
+  private readonly scaledMemo = new Map<Element, boolean>();
+  private readonly pinnedMemo = new Map<Element, boolean>();
   constructor(private readonly doc: Document, private readonly docBox: Box, private readonly roots: ReadonlySet<Element>) {}
 
   private effectiveOpacity(el: Element | null): number {
@@ -145,9 +148,9 @@ export class VisibilityOracle {
   }
 
   /**
-   * F41 measurement (read-only, memoised with the verdict's own reads): the text colour composited
-   * over its opaque background, and that background. null = not establishable (image/gradient
-   * background, unparseable colour). Never throws.
+   * F41 measurement (read-only): the text colour composited over its opaque ancestor background,
+   * and that background. null = not establishable: an image/gradient background, an unparseable
+   * colour, or a backdrop that other elements may draw (see backdropUnknown). Never throws.
    */
   textColours(el: Element): { fg: Rgba; bg: Rgba } | null {
     try {
@@ -155,9 +158,64 @@ export class VisibilityOracle {
       const fill = cs.getPropertyValue('-webkit-text-fill-color');
       const fg = parseColor(fill && fill !== cs.color ? fill : cs.color);
       const bg = this.background(el);
-      if (!fg || bg === UNKNOWN) return null;
+      if (!fg || bg === UNKNOWN || this.backdropUnknown(el)) return null;
       return { fg: over(fg, bg), bg };
     } catch { return null; }
+  }
+
+  /**
+   * F41, fail-closed: true when, between `el` and the element whose own background is opaque
+   * (inclusive), something other than that ancestor chain may paint behind the text: a positioned
+   * (non-static) child of a chain element, a ::before/::after with content and a background, or a
+   * mix-blend-mode. The ancestor-only background composite cannot see those. Memoised.
+   */
+  private backdropUnknown(el: Element | null): boolean {
+    if (!el) return false;
+    const hit = this.backdropMemo.get(el);
+    if (hit !== undefined) return hit;
+    const cs = style(el);
+    let v = cs.mixBlendMode !== '' && cs.mixBlendMode !== 'normal';
+    if (!v) for (const p of ['::before', '::after'] as const) {
+      const ps = pseudoStyle(el, p);
+      if (ps.content === 'none' || ps.content === 'normal' || ps.content === '') continue;
+      const c = parseColor(ps.backgroundColor);
+      if (!c || c.a > 0 || ps.backgroundImage !== 'none') { v = true; break; }
+    }
+    if (!v) for (const n of Array.from(childNodesOf(el))) {
+      if (nodeType(n) !== Node.ELEMENT_NODE) continue;
+      if (style(n as Element).position !== 'static') { v = true; break; }
+    }
+    if (!v) { const own = parseColor(cs.backgroundColor); if (!own || own.a < 1 || cs.backgroundImage !== 'none') v = this.backdropUnknown(flatParent(el)); }
+    this.backdropMemo.set(el, v);
+    return v;
+  }
+
+  /** F41, fail-closed: some element in the flattened chain is transformed, scaled, rotated or zoomed (CSS px ≠ rendered size). Memoised. */
+  scaled(el: Element | null): boolean {
+    if (!el) return false;
+    const hit = this.scaledMemo.get(el);
+    if (hit !== undefined) return hit;
+    let v: boolean;
+    try {
+      const cs = style(el);
+      const zoom = cs.getPropertyValue('zoom');
+      const scale = cs.getPropertyValue('scale'), rotate = cs.getPropertyValue('rotate');
+      v = (cs.transform !== '' && cs.transform !== 'none') || (scale !== '' && scale !== 'none') || (rotate !== '' && rotate !== 'none')
+        || (zoom !== '' && zoom !== '1' && zoom !== 'normal') || this.scaled(flatParent(el));
+    } catch { v = true; }
+    this.scaledMemo.set(el, v);
+    return v;
+  }
+
+  /** F41, fail-closed: some element in the flattened chain is position fixed or sticky (its page position depends on scrolling). Memoised. */
+  pinned(el: Element | null): boolean {
+    if (!el) return false;
+    const hit = this.pinnedMemo.get(el);
+    if (hit !== undefined) return hit;
+    let v: boolean;
+    try { const p = style(el).position; v = p === 'fixed' || p === 'sticky' || this.pinned(flatParent(el)); } catch { v = true; }
+    this.pinnedMemo.set(el, v);
+    return v;
   }
 
   /** F41 measurement: effective opacity over the flattened chain; null when it cannot be read. Never throws. */

@@ -11,29 +11,37 @@ import { SnippetSchema, type Snippet } from '@sd/domain';
 import { canonicalJson, sha256Hex, type Json } from '../src/content/digest.js';
 
 type Rgba = { r: number; g: number; b: number; a: number };
-const fake: { colours: { fg: Rgba; bg: Rgba } | null; opacity: number | null; throws: boolean } = { colours: null, opacity: null, throws: false };
+const fake: { colours: { fg: Rgba; bg: Rgba } | null; opacity: number | null; throws: boolean; scaled: boolean; pinned: boolean } = { colours: null, opacity: null, throws: false, scaled: false, pinned: false };
 vi.mock('../src/content/visibility.js', () => ({
   VisibilityOracle: class {
     verdict(): 'visible' { return 'visible'; }
     textColours(): { fg: Rgba; bg: Rgba } | null { if (fake.throws) throw new Error('boom'); return fake.colours; }
     opacity(): number | null { if (fake.throws) throw new Error('boom'); return fake.opacity; }
+    scaled(): boolean { return fake.scaled; }
+    pinned(): boolean { return fake.pinned; }
   },
 }));
 let rectTop = 0;
+/** Fake first-line height = inline font-size × lineScale (jsdom has no layout). */
+let lineScale = 1.2;
 (() => { // polyfills BEFORE dom.ts captures its getters at load
-  const rect = (): DOMRect => ({ x: 10, y: rectTop, width: 100, height: 16, top: rectTop, left: 10, right: 110, bottom: rectTop + 16, toJSON: () => ({}) }) as DOMRect;
+  const rect = (r: Range): DOMRect => {
+    const el = r.startContainer.parentElement;
+    const h = (Number.parseFloat(el?.style.fontSize ?? '') || 16) * lineScale;
+    return { x: 10, y: rectTop, width: 100, height: h, top: rectTop, left: 10, right: 110, bottom: rectTop + h, toJSON: () => ({}) } as DOMRect;
+  };
   const proto = Element.prototype as unknown as Record<string, unknown>;
   proto.checkVisibility ??= function (this: Element): boolean { return !this.closest('[hidden]'); };
   const rp = Range.prototype as unknown as Record<string, unknown>;
-  rp.getBoundingClientRect = rect;
-  rp.getClientRects = () => ({ length: 1, item: () => rect(), [Symbol.iterator]: function* () { yield rect(); } });
+  rp.getBoundingClientRect = function (this: Range) { return rect(this); };
+  rp.getClientRects = function (this: Range) { const x = rect(this); return { length: 1, item: () => x, [Symbol.iterator]: function* () { yield x; } }; };
   for (const [p, n] of [[Text.prototype, 'assignedSlot'], [Element.prototype, 'assignedSlot']] as const)
     if (!Object.getOwnPropertyDescriptor(p, n)) Object.defineProperty(p, n, { get: () => null, configurable: true });
   if (!Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'isContentEditable'))
     Object.defineProperty(HTMLElement.prototype, 'isContentEditable', { get() { return false; }, configurable: true });
 })();
 const { snapshot, semanticRevision } = await import('../src/content/collect.js');
-beforeEach(() => { fake.colours = null; fake.opacity = null; fake.throws = false; rectTop = 0; });
+beforeEach(() => { fake.colours = null; fake.opacity = null; fake.throws = false; fake.scaled = false; fake.pinned = false; lineScale = 1.2; rectTop = 0; });
 
 const OPTS = { demoStoreOrigins: [] as string[] };
 const page = (headPx: number, finePx: number, fineColour: string): string =>
@@ -51,7 +59,7 @@ describe('F41 capture metrics are measured but never change the revision', () =>
     const fine = s.snippets.find((x) => x.text.startsWith('Then $119.88'));
     expect(fine?.metrics).toEqual({
       fontPx: 11, color: { r: 153, g: 153, b: 153 }, background: { r: 255, g: 255, b: 255 }, opacity: 0.5,
-      box: { left: 10, top: 0, width: 100, height: 16 }, inInitialViewport: true,
+      box: { left: 10, top: 0, width: 100, height: 14 }, inInitialViewport: true, // 11 px × 1.2 line box
     });
     expect(s.snippets.find((x) => x.text === 'Due today: $0.00')?.metrics?.fontPx).toBe(32);
     for (const x of s.snippets) expect(SnippetSchema.safeParse(x).success).toBe(true);
@@ -100,5 +108,39 @@ describe('F41 capture metrics are measured but never change the revision', () =>
     const t = snapshot(document, OPTS).snippets[0]?.metrics;
     expect(t && ('color' in t || 'opacity' in t)).toBe(false);
     expect(t?.fontPx).toBe(32); // independent metrics survive one failing getter
+  });
+
+  it('FAIL CLOSED: a snippet whose runs differ in size/colour reports neither (never the longest run)', () => {
+    let calls = 0;
+    fake.colours = { fg: { r: 0, g: 0, b: 0, a: 1 }, bg: { r: 255, g: 255, b: 255, a: 1 } };
+    document.body.innerHTML = '<main><p style="font-size:32px">Try 7 days free, then <span style="font-size:9px">$119.88 per year</span>.</p></main>';
+    const one = snapshot(document, OPTS).snippets.find((x) => x.text.includes('$119.88'));
+    expect(one?.metrics?.fontPx).toBeUndefined();
+    // Colours: the fake returns a different colour for the second run → both absent.
+    const orig = fake.colours;
+    Object.defineProperty(fake, 'colours', { configurable: true, get: () => (calls++ % 2 === 0 ? orig : { fg: { r: 170, g: 170, b: 170, a: 1 }, bg: orig.bg }) });
+    document.body.innerHTML = '<main><p style="font-size:20px">Try 7 days free, then <span style="font-size:20px">$119.88 per year</span>.</p></main>';
+    const two = snapshot(document, OPTS).snippets.find((x) => x.text.includes('$119.88'));
+    expect(two?.metrics?.fontPx).toBe(20); // same size in every run: reported
+    expect(two?.metrics && ('color' in two.metrics || 'background' in two.metrics)).toBe(false);
+    Object.defineProperty(fake, 'colours', { configurable: true, writable: true, value: null });
+  });
+
+  it('FAIL CLOSED: transformed/zoomed chain, or a line box that does not match the font size → fontPx absent', () => {
+    document.body.innerHTML = page(32, 11, '#999');
+    fake.scaled = true;
+    expect(snapshot(document, OPTS).snippets.every((x) => x.metrics?.fontPx === undefined)).toBe(true);
+    fake.scaled = false; lineScale = 0.35 * 1.2; // rendered at about a third of its CSS size
+    expect(snapshot(document, OPTS).snippets.every((x) => x.metrics?.fontPx === undefined)).toBe(true);
+    lineScale = 2.5;
+    expect(snapshot(document, OPTS).snippets.every((x) => x.metrics?.fontPx === undefined)).toBe(true);
+    lineScale = 1.2;
+    expect(snapshot(document, OPTS).snippets.every((x) => x.metrics?.fontPx !== undefined)).toBe(true); // control
+  });
+
+  it('FAIL CLOSED: fixed/sticky chain → no box and no first-screen flag', () => {
+    document.body.innerHTML = page(32, 11, '#999');
+    fake.pinned = true;
+    for (const x of snapshot(document, OPTS).snippets) { expect(x.metrics?.box).toBeUndefined(); expect(x.metrics?.inInitialViewport).toBeUndefined(); }
   });
 });

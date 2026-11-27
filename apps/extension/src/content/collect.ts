@@ -27,10 +27,12 @@
  * which is the items' position as well.
  *
  * F41 measured metrics (Snippet.metrics, optional): font size, composited text/background colour,
- * effective opacity, document-coordinate box and first-screen overlap of each snippet, taken from
- * the style parents and text boxes this walk already reads for the visibility verdict (no extra
- * DOM writes, listeners or layout passes). Unavailable metrics are absent, never 0. They are NOT
- * in the evidence ids or the semantic revision (semanticRevision strips them).
+ * effective opacity, document-coordinate box and first-screen overlap of each snippet, from the
+ * style parents and text/line boxes this walk already reads for the visibility verdict plus a few
+ * memoised getComputedStyle reads per style parent (see metricsOf). No DOM writes, no listeners,
+ * no extra geometry reads. Fail closed: a metric the runs disagree on, or that transforms/zoom,
+ * other painted backdrops or fixed/sticky positioning make unreliable, is absent, never 0. They
+ * are NOT in the evidence ids or the semantic revision (semanticRevision strips them).
  *
  * Deterministic: same DOM + layout → same snippets, ids, order and revision.
  */
@@ -82,10 +84,10 @@ const ROLE_RANK: Record<Snippet['role'], number> = { total: 0, price: 1, control
 
 /**
  * `item`: for a run inside a line container, the line item (direct child) it belongs to.
- * `sp`/`rect`: the run's style parent and text box, already read for the visibility verdict and
- * kept only so F41 metrics reuse them (no extra layout reads).
+ * `sp`/`rect`/`line`: the run's style parent, text box and first line box, already read for the
+ * visibility verdict and kept only so F41 metrics reuse them (no extra geometry reads).
  */
-type Run = { text: string; vis: Verdict; item?: Element; sp?: Element; rect?: DOMRect };
+type Run = { text: string; vis: Verdict; item?: Element; sp?: Element; rect?: DOMRect; line?: DOMRect | null };
 /** `anchor`: the element whose DOM position attributes the snippet to a control (block, link or control). */
 type Cand = { key: [number, number]; role: Snippet['role']; text: string; vis: Verdict; block: Element | null; anchor: Element | null; forced?: boolean; metrics?: SnippetMetrics | undefined };
 type CtlDraft = { el: Element; kind: ControlObs['kind']; label: Cand; state: string; disabled: boolean; group: string | null };
@@ -145,22 +147,64 @@ const rgb = (c: Rgba): { r: number; g: number; b: number } => ({
 });
 const inCoord = (v: number): boolean => Number.isFinite(v) && Math.abs(v) <= MAX_METRIC_COORD_PX;
 
+/** Rendered first-line height ÷ computed font size outside this range: the CSS px value is not what is drawn (F41, fail closed). */
+export const LINE_TO_FONT_MIN = 0.9;
+export const LINE_TO_FONT_MAX = 2.0;
+const sameRgb = (a: { r: number; g: number; b: number }, b: { r: number; g: number; b: number }): boolean => a.r === b.r && a.g === b.g && a.b === b.b;
+
 /**
- * F41 measured style metrics for the runs of one snippet. Read-only and fail-safe: it reuses the
- * style parent and text boxes the walk already read, plus the oracle's memoised colour/opacity
- * reads; every metric that cannot be established (or any throw) is left ABSENT, never 0.
- * The longest run supplies font size, colours and opacity; the box is the union of all run boxes.
+ * F41 measured style metrics for the runs of one snippet. Read-only and FAIL-CLOSED: a metric is
+ * reported only when EVERY run of the snippet agrees on it and it is what is rendered; otherwise it
+ * is ABSENT, never 0 and never one run standing for the others.
+ *  - fontPx: every run's computed font-size is equal, no element in any run's flattened chain is
+ *    transformed/scaled/rotated/zoomed, and every run's first line box is LINE_TO_FONT_MIN..MAX
+ *    times that size (catches scaling the style chain does not show).
+ *  - color/background: every run has an establishable composite (no image, unparseable colour or
+ *    backdrop other elements may paint) and all runs are equal.
+ *  - opacity: every run equal.
+ *  - box/inInitialViewport: union of the run boxes; absent when any run is in a fixed/sticky chain.
+ * Reads: the style parents, text boxes and first line boxes the walk already read, plus a few
+ * getComputedStyle reads per run's style parent (font size, transform/zoom, position, its
+ * ::before/::after, its ancestors and their children up to the opaque background), memoised per
+ * element. No DOM writes and no extra geometry (layout box) reads.
  */
 function metricsOf(runs: readonly Run[], oracle: VisibilityOracle, scroll: { x: number; y: number }, vp: { w: number; h: number } | null): SnippetMetrics | undefined {
   const out: SnippetMetrics = {};
-  let main: Run | undefined;
-  for (const r of runs) if (r.sp && (!main || normalize(r.text).length > normalize(main.text).length)) main = r;
-  if (main?.sp) {
-    const sp = main.sp;
-    try { const f = Number.parseFloat(style(sp).fontSize); if (Number.isFinite(f) && f > 0 && f <= MAX_METRIC_FONT_PX) out.fontPx = Math.round(f * 100) / 100; } catch { /* absent */ }
-    try { const c = oracle.textColours(sp); if (c) { out.color = rgb(c.fg); out.background = rgb(c.bg); } } catch { /* absent */ }
-    try { const o = oracle.opacity(sp); if (o !== null) out.opacity = Math.round(o * 1000) / 1000; } catch { /* absent */ }
+  const measured = runs.filter((r) => r.sp !== undefined && normalize(r.text) !== '');
+  if (measured.length > 0 && measured.length === runs.filter((r) => normalize(r.text) !== '').length) {
+    const fonts: number[] = [];
+    let fontOk = true;
+    for (const r of measured) {
+      const sp = r.sp as Element;
+      let f = Number.NaN;
+      try { f = Number.parseFloat(style(sp).fontSize); } catch { /* unknown */ }
+      let scaled = true;
+      try { scaled = oracle.scaled(sp); } catch { /* unknown: treat as scaled */ }
+      if (!Number.isFinite(f) || f <= 0 || f > MAX_METRIC_FONT_PX || scaled) { fontOk = false; break; }
+      const lh = r.line?.height;
+      if (lh === undefined || !(lh / f >= LINE_TO_FONT_MIN && lh / f <= LINE_TO_FONT_MAX)) { fontOk = false; break; }
+      fonts.push(f);
+    }
+    if (fontOk && fonts.every((f) => f === fonts[0])) out.fontPx = Math.round((fonts[0] as number) * 100) / 100;
+
+    let colours: { color: { r: number; g: number; b: number }; background: { r: number; g: number; b: number } } | null = null;
+    let colourOk = true;
+    for (const r of measured) {
+      let c: ReturnType<VisibilityOracle['textColours']>;
+      try { c = oracle.textColours(r.sp as Element); } catch { c = null; }
+      if (!c) { colourOk = false; break; }
+      const x = { color: rgb(c.fg), background: rgb(c.bg) };
+      if (colours && (!sameRgb(colours.color, x.color) || !sameRgb(colours.background, x.background))) { colourOk = false; break; }
+      colours = x;
+    }
+    if (colourOk && colours) { out.color = colours.color; out.background = colours.background; }
+
+    const ops = measured.map((r) => { try { return oracle.opacity(r.sp as Element); } catch { return null; } });
+    if (ops.every((o) => o !== null && o === ops[0])) out.opacity = Math.round((ops[0] as number) * 1000) / 1000;
   }
+  let pinned = true;
+  try { pinned = runs.some((r) => !r.sp || oracle.pinned(r.sp)); } catch { /* unknown: no box */ }
+  if (pinned) return Object.keys(out).length > 0 ? out : undefined;
   let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
   for (const run of runs) {
     const x = run.rect;
@@ -383,8 +427,9 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       const styleParent = textAssignedSlot(t) ?? parent; // slotted text takes the slot's style
       if (style(styleParent).visibility !== 'visible') continue; // not rendered: never read
       const rect = textRect(doc, t);
-      const vis = oracle.verdict(styleParent, parent, rect, firstLineRect(doc, t), scroll);
-      const run: Run = { text: pendingBreak ? ` ${textData(t)}` : textData(t), vis, sp: styleParent, rect };
+      const line = firstLineRect(doc, t);
+      const vis = oracle.verdict(styleParent, parent, rect, line, scroll);
+      const run: Run = { text: pendingBreak ? ` ${textData(t)}` : textData(t), vis, sp: styleParent, rect, line };
       pendingBreak = false;
       const b = nearestBlock(parent);
       const items = b ? lineItems(b) : null;

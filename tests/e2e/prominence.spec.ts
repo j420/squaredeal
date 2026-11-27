@@ -139,7 +139,7 @@ test('F41 measured-only: buried renewal text is measured component by component;
   const px = Number(/were ([\d,]+) px below the headline price/.exec(distance)?.[1]?.replace(/,/g, '') ?? 'NaN');
   expect(px).toBeGreaterThan(1300);
   expect(px).toBeLessThan(1600);
-  expect(viewport).toBe('Renewal terms: not on the first screen (you had to scroll to see it). Headline price: on the first screen of the page.');
+  expect(viewport).toBe('Renewal terms: outside the first screen of the page. Headline price: on the first screen of the page.');
   await expect(card.getByText('Try 7 days free, then $119.88 per year.')).toBeVisible();
   await expect(card.getByText('Due today: $0.00')).toBeVisible();
   expect(await card.innerText()).not.toMatch(/\bscore\b|unfair|deceptive|illegal/i);
@@ -183,4 +183,45 @@ test('F41 honest control: equal prominence measures the same size and contrast, 
   expect(leaks.map((h) => `${hostOf(h)} ${h.first}`)).toEqual([]);
   expect(errors).toEqual([]);
   await panel.close(); await page.close();
+});
+
+/**
+ * Independent-review probes (B1, B2 and the backdrop/fixed cases): where the CSS value is not what
+ * is drawn, the panel must say "not measured", never a confident wrong number.
+ */
+const NOT_MEASURED_SIZE = 'Size: not measured for the renewal terms (mixed sizes, scaled or zoomed text, or a size that could not be read).';
+const PROBES: { file: string; check: (card: ReturnType<Page['getByTestId']>) => Promise<void> }[] = [
+  { file: 'scale', check: async (c) => { await expect(c.getByTestId('prominence-size')).toHaveText(NOT_MEASURED_SIZE); } },
+  { file: 'zoom', check: async (c) => { await expect(c.getByTestId('prominence-size')).toHaveText(NOT_MEASURED_SIZE); } },
+  { file: 'mixed', check: async (c) => {
+    await expect(c.getByTestId('prominence-size')).toHaveText(NOT_MEASURED_SIZE);
+    await expect(c.getByTestId('prominence-contrast')).toContainText('renewal terms not measured, headline price 21:1');
+  } },
+  { file: 'overlay', check: async (c) => {
+    await expect(c.getByTestId('prominence-contrast')).toContainText('renewal terms not measured');
+    await expect(c.getByTestId('prominence-contrast')).toContainText('background drawn by other elements isn’t seen');
+  } },
+  { file: 'fixed', check: async (c) => {
+    await expect(c.getByTestId('prominence-distance')).toHaveText('Position: not measured for the headline price.');
+    await expect(c.getByTestId('prominence-viewport')).toContainText('Headline price: not measured.');
+  } },
+  // #bbb 9 px renewal text inside the headline paragraph is below the 2:1 visibility floor: a separate
+  // 'suspicious' snippet that can never ground the renewal price, so there is nothing to compare.
+  { file: 'same', check: async (c) => {
+    await expect(c.getByTestId('prominence-unavailable')).toHaveText('This check did not read a renewal price on this page, so there is nothing to compare.');
+  } },
+  // Same page with #999 (visible): one snippet holds both prices, so they are not compared separately.
+  { file: 'same2', check: async (c) => {
+    await expect(c.getByTestId('prominence-unavailable')).toHaveText('The renewal price and the headline price were in the same piece of text, so they were not compared separately.');
+  } },
+];
+test('F41 review probes: transform, zoom, mixed-style, painted backdrop, fixed position and one-snippet pages fail closed', async () => {
+  for (const p of PROBES) {
+    const { page, panel, errors } = await measure(`prominence-probe-${p.file}.html`, `Checkout · Lumenfold probe ${p.file} (fictional)`);
+    const card = panel.getByTestId('prominence');
+    console.log(`[observation] probe ${p.file}: ${(await card.innerText()).replace(/\s+/g, ' ').slice(0, 600)}`);
+    await p.check(card);
+    expect(errors).toEqual([]);
+    await panel.close(); await page.close();
+  }
 });
