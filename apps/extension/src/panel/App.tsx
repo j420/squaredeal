@@ -15,10 +15,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CaptureResult, EvidenceRef, Instant, Intent, LocalCapability } from '@sd/domain';
 import { scanPatterns } from '@sd/extract';
-import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type LocalLaneInput, type PackInput, type PackTestsInput, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
+import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type PackInput, type PackTestsInput, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
 import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
 import type { PanelController, PanelState, PackNotUsed, PackTests } from './controller.js';
 import { observeRecords } from './observed-records.js';
+import { localLane } from './lane.js';
 import { SubscriptionsLedger } from './SubscriptionsLedger.js';
 import { ReceiptPanel } from './ReceiptPanel.js';
 import { DisarmCard, type DisarmApi } from './DisarmCard.js';
@@ -132,15 +133,8 @@ function captureStatus(s: PanelState): CaptureStatus {
   }
 }
 
-/** Provenance from the ACTUAL extraction: the device label only for an accepted on-device result. */
-export function localLane(s: PanelState): LocalLaneInput {
-  if (s.phase !== 'ready' && s.phase !== 'stale') return s.phase === 'extracting' ? { kind: 'running' } : { kind: 'not_run' };
-  const x = s.extraction;
-  if (x.source === 'on_device' && x.modelOutcome === 'accepted' && x.local?.ok && x.local.source === 'on_device') {
-    return { kind: 'inference', outcome: { ok: true, source: 'on_device', ...(x.local.durationMs !== undefined ? { durationMs: x.local.durationMs } : {}) } };
-  }
-  return { kind: 'rules' };
-}
+// F40: the local-lane mapping lives in ./lane.ts (pure; WP2). Re-exported for existing imports.
+export { localLane };
 
 function useController(c: PanelController): PanelState {
   const [s, setS] = useState<PanelState>(c.state);
