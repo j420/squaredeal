@@ -170,3 +170,51 @@ describe('F30 property: a shown restatement states exactly the fact; otherwise i
     }
   });
 });
+
+// ── open-vocabulary modifiers across field kinds (review round 2) ───────────────────────────
+// Words and phrases deliberately chosen OUTSIDE any vocabulary in view-model.ts: each one narrows,
+// scopes, qualifies or contradicts the base statement. A base quote that is restated with any of
+// them added (before or after) must be withheld.
+const OPEN_VOCAB = [
+  'for a year', 'single payment', 'paid once', 'intro price', 'for members', 'with code SAVE', '(sale)', 'each user', '*',
+  'for new customers', 'for a limited time', 'launch offer', 'twice', 'in arrears', 'if eligible', 'or later', 'except students',
+  'while supplies last', 'subject to approval', 'in selected regions', 'excluding weekends', 'via phone only', 'at our discretion',
+  'for premium members', 'when available', 'sometimes', 'usually', 'typically', 'in most cases', 'then free', 'plus extras',
+  'expires soon', 'renewable', 'one payment only', 'promo', 'gift', 'for students', 'members only',
+];
+type Base = { name: string; quote: string; build: (q: string) => Offer; key: string };
+const abs = { kind: 'absolute' as const, at: '2026-12-03T12:00:00Z' };
+const optWith = (over: Parameters<typeof option>[1]) => offer({ options: [option('p', over)] });
+const cancWith = (c: Partial<Offer['cancellation']>): Offer => { const o = offer({ options: [option('p')] }); return { ...o, cancellation: { ...o.cancellation, ...c } }; };
+const naRef = (quote: string) => ({ kind: 'not_applicable' as const, refs: [{ evidenceId: 'ev_checkout', quote }] });
+const BASES: Base[] = [
+  { name: 'renewal', quote: 'then $119.88/year', key: 'option:p.recurring', build: (q) => optWith({ recurring: obs({ amount: money('USD', 11988n), period: { unit: 'calendar_year', n: 1 }, first: abs }, q) }) },
+  { name: 'renewal auto', quote: 'renews automatically at $9.99/month', key: 'option:p.recurring', build: (q) => optWith({ recurring: obs({ amount: money('USD', 999n), period: { unit: 'calendar_month', n: 1 }, first: abs }, q) }) },
+  { name: 'due now', quote: 'Due today: $9.99', key: 'option:p.dueNow', build: (q) => optWith({ dueNow: obs(money('USD', 999n), q) }) },
+  { name: 'exit fee', quote: 'cancellation fee $25.00', key: 'option:p.exitFee', build: (q) => optWith({ exitFee: obs({ kind: 'fixed' as const, amount: money('USD', 2500n) }, q) }) },
+  { name: 'renewal n/a', quote: 'Does not renew', key: 'option:p.recurring', build: (q) => optWith({ recurring: naRef(q) }) },
+  { name: 'exit fee n/a', quote: 'There is no cancellation fee', key: 'option:p.exitFee', build: (q) => optWith({ exitFee: naRef(q) }) },
+  { name: 'fixed n/a', quote: 'There are no other charges', key: 'option:p.fixedCharges', build: (q) => optWith({ fixedCharges: naRef(q) }) },
+  { name: 'min term n/a', quote: 'There is no minimum term', key: 'option:p.minimumTermPeriods', build: (q) => optWith({ minimumTermPeriods: naRef(q) }) },
+  { name: 'fees n/a', quote: 'Prices include taxes and delivery', key: 'option:p.extraFees', build: (q) => optWith({ extraFees: naRef(q) }) },
+  { name: 'processing', quote: 'Cancellation requests are processed within 72 hours', key: 'cancellation.processing', build: (q) => cancWith({ processing: obs({ maxSec: '259200', maxClosed: true }, q) }) },
+  { name: 'deadline', quote: 'cancel by 3 Dec 2026, 12:00 UTC', key: 'cancellation.cutoff', build: (q) => cancWith({ cutoff: obs(abs, q) }) },
+  { name: 'effective request', quote: 'Cancellation takes effect at the time we receive your request', key: 'cancellation.effectiveOn', build: (q) => cancWith({ effectiveOn: obs<'request' | 'completion'>('request', q) }) },
+  { name: 'effective completion', quote: 'Cancellation takes effect when processing is complete', key: 'cancellation.effectiveOn', build: (q) => cancWith({ effectiveOn: obs<'request' | 'completion'>('completion', q) }) },
+  { name: 'access period end', quote: 'You keep access until the end of your trial or billing period', key: 'cancellation.accessEnd', build: (q) => cancWith({ accessEnd: obs<'on_request' | 'on_completion' | 'at_period_end'>('at_period_end', q) }) },
+  { name: 'inclusivity', quote: 'cancel before your trial ends', key: 'cancellation.inclusivity', build: (q) => cancWith({ inclusivity: obs<'before' | 'at_or_before'>('before', q) }) },
+];
+const restated = (b: Base, q: string): string | null => plainLanguageView(b.build(q)).find((x) => x.key === b.key)?.paraphrase ?? null;
+
+describe('F30 property: open-vocabulary modifiers on every field kind are never restated', () => {
+  it('each base quote is restated as is (control)', () => {
+    for (const b of BASES) expect(restated(b, b.quote), b.name).not.toBeNull();
+  });
+  it('any base quote with an open-vocabulary modifier (prefix, suffix, comma or parentheses) is withheld', () => {
+    fc.assert(fc.property(fc.constantFrom(...BASES), fc.constantFrom(...OPEN_VOCAB), fc.nat(3), fc.subarray(OPEN_VOCAB, { maxLength: 2 }), (b, m, pos, more) => {
+      const mod = [m, ...more].join(' ');
+      const q = [`${b.quote} ${mod}`, `${mod} ${b.quote}`, `${b.quote}, ${mod}`, `${b.quote} (${mod})`][pos] ?? b.quote;
+      expect(restated(b, q), `${b.name}: ${q}`).toBeNull();
+    }), { numRuns: 3000, seed: 30_31 });
+  });
+});

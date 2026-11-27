@@ -822,7 +822,14 @@ const MIXED_SCRIPT = /(?=[\p{L}]*\p{Script=Latin})(?=[\p{L}]*[\p{Script=Cyrillic
  * Pure tokenizer: ordered patterns, each match blanked out before the next pattern runs so a figure
  * is read once (the "$119.88" of "$119.88/year" is an amount, "/year" a period, never a count).
  */
-export function typedFactsOf(text: string): TypedFacts {
+export function typedFactsOf(text: string): TypedFacts { return tokenize(text).facts; }
+
+/**
+ * The tokenizer itself. `words` are what is left once every recognised token is blanked out:
+ * lower-cased words, checked by the caller against a short neutral allowlist per field kind.
+ * Any leftover symbol other than plain punctuation is unreadable.
+ */
+export function tokenize(text: string): { facts: TypedFacts; words: string[] } {
   const out = emptyFacts();
   const raw = text.normalize('NFC');
   if (MIXED_SCRIPT.test(raw)) out.unreadable.push('?script');
@@ -848,10 +855,12 @@ export function typedFactsOf(text: string): TypedFacts {
   take(/\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?\s*(Z|UTC)?)?/gi, (m) => {
     out.instants.push(instant(Number(m[1]), Number(m[2]), Number(m[3]), m[4], m[5], m[6], m[7]));
   });
-  take(new RegExp(`\\b(\\d{1,2})\\s+${MON}\\.?,?\\s+(\\d{4})${TIME}`, 'gi'), (m) => {
+  // An optional weekday ("Thu 3 Dec 2026") belongs to the date.
+  const WDAY = '(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\\.?,?\\s+)?';
+  take(new RegExp(`\\b${WDAY}(\\d{1,2})\\s+${MON}\\.?,?\\s+(\\d{4})${TIME}`, 'gi'), (m) => {
     out.instants.push(instant(Number(m[3]), MONTH_IX[(m[2] ?? '').slice(0, 3).toLowerCase()] ?? 0, Number(m[1]), m[4], m[5], m[6], m[7]));
   });
-  take(new RegExp(`\\b${MON}\\.?\\s+(\\d{1,2}),?\\s+(\\d{4})${TIME}`, 'gi'), (m) => {
+  take(new RegExp(`\\b${WDAY}${MON}\\.?\\s+(\\d{1,2}),?\\s+(\\d{4})${TIME}`, 'gi'), (m) => {
     out.instants.push(instant(Number(m[3]), MONTH_IX[(m[1] ?? '').slice(0, 3).toLowerCase()] ?? 0, Number(m[2]), m[4], m[5], m[6], m[7]));
   });
   take(/\b(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(UTC|GMT)\b)?/gi, (m) => { out.instants.push(`?time:${m[1] ?? ''}:${m[2] ?? ''}`); });
@@ -911,11 +920,6 @@ export function typedFactsOf(text: string): TypedFacts {
     const u = n === null ? null : unitOf(m[2] ?? '', n);
     out.spans.push(u ?? `?span:${m[0] ?? ''}`);
   });
-  // Condition words: the value holds only in some case, or something else may apply.
-  take(/\b(?:may|can|might) take\b/gi, () => undefined); // "may take up to 72 hours": the bound carries the meaning
-  take(/\b(?:unless|except|only if|only|if|until|after|before|provided|subject to|manual(?:ly)?|may|might|optional(?:ly)?|subsequent(?:ly)?|starting|from|following|thereafter|later|instead|or|varies|depending)\b/gi, (m) => {
-    out.conditions.push((m[0] ?? '').toLowerCase());
-  });
   // "one-time" and ordinals are not counts.
   take(/\bone[- ](?:time|off)\b/gi, () => undefined);
   take(new RegExp(`(?<![\\d.,])\\b${NUM}\\b(?![\\d.,]\\d)`, 'gi'), (m) => {
@@ -923,7 +927,10 @@ export function typedFactsOf(text: string): TypedFacts {
     out.counts.push(n === null ? '?count' : String(n));
   });
   take(/\d/g, () => { out.unreadable.push('?digit'); }); // any digit left over was not read exactly
-  return out;
+  // Everything else is a plain word or plain punctuation; any other symbol ("*", "(", "—") is unreadable.
+  take(/[^\p{L}\s.,:;!?'"“”-]/gu, (m) => { out.unreadable.push(`?symbol:${m[0] ?? ''}`); });
+  const words = s.toLowerCase().match(/\p{L}+(?:'\p{L}+)?/gu) ?? [];
+  return { facts: out, words };
 }
 
 function gcd(a: number, b: number): number { return b === 0 ? a : gcd(b, a % b); }
@@ -977,8 +984,59 @@ export function expectedTypedFacts(kind: string, f: Fact<unknown>): TypedFacts |
   }
 }
 
-/** Kinds whose restatement is a reading of condition wording: condition words are its subject. */
-const READING_KINDS = new Set(['effectiveOn', 'inclusivity', 'accessEnd']);
+/**
+ * F30 neutral-word allowlists (fail closed). Once every recognised figure is blanked out, a cited
+ * quote may contain ONLY these words (plus the option's own label words); any other word, such as a
+ * scope ("for members"), a condition ("unless", "except", "or"), a qualifier ("intro", "sale") or a
+ * second claim, means quote only. Keyed by field kind and, for not-applicable facts and readings, by
+ * the variant. Deliberately short: they cover plain statements of the one value restated.
+ */
+const W = (s: string): ReadonlySet<string> => new Set(s.split(' '));
+const NEUTRAL_COMMON = 'the a an your of';
+const NEUTRAL: Readonly<Record<string, ReadonlySet<string>>> = {
+  recurring: W(`${NEUTRAL_COMMON} then renews renew renewal billed charged charge first on plan at is per every each recurring automatically auto subscription`),
+  'recurring:na': W(`${NEUTRAL_COMMON} no not does doesn't automatic renewal renew renews this plan there is subscription`),
+  fixedCharges: W(`${NEUTRAL_COMMON} further more mandatory required charges charge payments payment boxes box deliveries delivery at each then are is`),
+  'fixedCharges:na': W(`${NEUTRAL_COMMON} there are is no other further additional mandatory charges`),
+  dueNow: W(`${NEUTRAL_COMMON} due today now charged pay you total`),
+  'dueNow:na': W(`${NEUTRAL_COMMON} nothing is charged due today no charge`),
+  extraFees: W(`${NEUTRAL_COMMON} extra mandatory fees fee shipping delivery tax taxes and service`),
+  'extraFees:na': W(`${NEUTRAL_COMMON} prices price include includes included all taxes tax and delivery shipping fees`),
+  minimumTermPeriods: W(`${NEUTRAL_COMMON} minimum term billing periods commitment`),
+  'minimumTermPeriods:na': W(`${NEUTRAL_COMMON} there is no minimum term commitment`),
+  'exitFee:fixed': W(`${NEUTRAL_COMMON} early exit cancellation termination fee is`),
+  'exitFee:fraction': W(`${NEUTRAL_COMMON} early exit cancellation termination fee is remaining charges payments term`),
+  'exitFee:na': W(`${NEUTRAL_COMMON} there is no cancellation termination exit early fee`),
+  quantity: W(`${NEUTRAL_COMMON} includes include boxes box items item units unit deliveries delivery`),
+  processing: W(`${NEUTRAL_COMMON} cancellation cancellations requests request are is processed process processing we handle each in may can take takes`),
+  cutoff: W(`${NEUTRAL_COMMON} cancel cancellation deadline by before on`),
+  'effectiveOn:request': W(`${NEUTRAL_COMMON} cancellation cancelling takes take effect effective becomes is at time moment when we receive you request requested it counts`),
+  'effectiveOn:completion': W(`${NEUTRAL_COMMON} cancellation cancelling takes take effect effective becomes is when once processing processed complete completed we finish it counts has been`),
+  // The store says "until the end of your trial or billing period": "until" and "or" only here.
+  'accessEnd:at_period_end': W(`${NEUTRAL_COMMON} you keep access until end trial or billing period continues current ends lasts`),
+  'accessEnd:on_request': W(`${NEUTRAL_COMMON} access ends stops as soon you submit request cancellation at moment when`),
+  'accessEnd:on_completion': W(`${NEUTRAL_COMMON} access ends stops when once cancellation is processed processing complete completed`),
+  'inclusivity:before': W(`${NEUTRAL_COMMON} you must cancel before trial ends deadline`),
+  'inclusivity:at_or_before': W(`${NEUTRAL_COMMON} you must cancel on or before by deadline`),
+};
+
+function neutralFor(kind: string, f: Fact<unknown>): ReadonlySet<string> | null {
+  if (f.kind === 'not_applicable') return NEUTRAL[`${kind}:na`] ?? null;
+  if (!isDeterminate(f)) return null;
+  if (kind === 'exitFee') return NEUTRAL[(f.value as { kind: string }).kind === 'fixed' ? 'exitFee:fixed' : 'exitFee:fraction'] ?? null;
+  if (kind === 'effectiveOn' || kind === 'accessEnd' || kind === 'inclusivity') return NEUTRAL[`${kind}:${String(f.value)}`] ?? null;
+  return NEUTRAL[kind] ?? null;
+}
+
+/** Words of a quote outside the field's neutral allowlist (and the option's own label words). */
+export function nonNeutralWords(kind: string, f: Fact<unknown>, quote: string, labelWords: readonly string[] = []): string[] | null {
+  const allowed = neutralFor(kind, f);
+  if (!allowed) return null;
+  const label = new Set(labelWords.map((w) => w.toLowerCase()));
+  return tokenize(quote).words.filter((w) => !allowed.has(w) && !label.has(w));
+}
+const labelWordsOf = (offer: Offer | undefined, optionId: string | undefined): string[] =>
+  (offer?.options.find((o) => o.id === optionId)?.label.toLowerCase().match(/\p{L}+/gu) ?? []);
 
 /**
  * Tokens a quote may also carry because they state ANOTHER typed field of the same fact (or, for a
@@ -1003,20 +1061,28 @@ const NUMERIC_KEYS = ['amounts', 'periods', 'spans', 'counts', 'fractions', 'ins
  * in every category (its fixed template words aside). (2) EVERY token of EVERY cited quote is in the
  * fact's expected set or in its context set (another typed field of the same fact); any other
  * figure, period, per-unit price, qualifier, condition ("unless", "for 2 years", "in 7 days") or
- * unreadable text means quote only. Reading kinds may carry condition words (they are what is
- * read) but no other figure. (3) Each expected figure is stated by some quote.
+ * unreadable text means quote only. (3) Every leftover WORD of every quote is in the field's short
+ * neutral allowlist (or the option's own label): anything else, including "unless", "except" and,
+ * outside the end-of-period access reading, "or", means quote only. (4) Each expected figure is
+ * stated by some quote.
  * Returns null when equal, else a reason code.
  */
-export function typedFactMismatch(kind: string, f: Fact<unknown>, quotes: readonly string[], paraphrase: string, offer?: Offer): string | null {
+export function typedFactMismatch(kind: string, f: Fact<unknown>, quotes: readonly string[], paraphrase: string, offer?: Offer, optionId?: string): string | null {
   const e = expectedTypedFacts(kind, f);
   if (!e) return 'no_extractor';
   const ctx = contextTypedFacts(kind, f, offer);
   const p = typedFactsOf(paraphrase);
+  // The template's own fixed words are not data; its figures must equal the fact exactly.
   for (const k of TF_KEYS) if (k !== 'conditions' && !sameSet(p[k], e[k])) return `paraphrase_${k}`;
+  const labels = labelWordsOf(offer, optionId);
+  for (const t of quotes) {
+    const extraWords = nonNeutralWords(kind, f, t, labels);
+    if (extraWords === null) return 'no_allowlist';
+    if (extraWords.length > 0) return `quote_word:${extraWords[0] ?? ''}`;
+  }
   const q = emptyFacts();
   for (const t of quotes) { const x = typedFactsOf(t); for (const k of TF_KEYS) q[k].push(...x[k]); }
   for (const k of TF_KEYS) {
-    if (k === 'conditions' && READING_KINDS.has(kind)) continue;
     const allowed = new Set<string>([...e[k], ...ctx[k]]);
     const extra = q[k].find((t: string) => !allowed.has(t));
     if (extra !== undefined) return `quote_extra_${k}`;
@@ -1032,8 +1098,12 @@ const BOUND_PHRASE = /\b(?:no|not) (?:more|longer|later) than\b/gi;
 export const negationCount = (s: string): number =>
   (s.replace(/[’]/g, '\'').replace(BOUND_PHRASE, ' ').match(NEGATION_G) ?? []).length;
 
-/** "Renews automatically" only when a cited quote itself says the renewal is automatic. */
-const AUTO = /auto(?:matic(?:ally)?|-?renew)/i;
+/**
+ * "Renews automatically" only when a cited quote itself says so in these words ("Turn on
+ * auto-renew" or "auto-renew available" do not); every cited quote has also passed the neutral-word
+ * check before any restatement is shown.
+ */
+const AUTO = /\brenews? automatically\b|\bauto-?renews\b/i;
 
 function paraphraseOf(kind: string, f: Fact<unknown>, quotes: readonly string[]): string | null {
   if (f.kind === 'not_applicable') {
@@ -1083,7 +1153,7 @@ export function plainLanguageView(offer: Offer, optionId?: string): PlainItem[] 
       const pNeg = negationCount(para);
       if (qNeg.some((n) => n > 1) || pNeg > 1) doubt = 'The wording uses more than one negative, so only the original text is shown.';
       else if (qNeg.some((n) => n === 1) !== (pNeg === 1)) doubt = 'Our restatement could flip the meaning, so only the original text is shown.';
-      else if (typedFactMismatch(kind, d.fact, texts, para, offer) !== null) doubt = 'The quoted text says more than, or something different from, what we can restate exactly, so only the original text is shown.';
+      else if (typedFactMismatch(kind, d.fact, texts, para, offer, d.id.startsWith('option:') ? opt : undefined) !== null) doubt = 'The quoted text says more than, or something different from, what we can restate exactly, so only the original text is shown.';
     }
     if (doubt) para = null;
     items.push({ key: d.id, topic: capitalise(fieldLabel(d.id, offer)), quotes, paraphrase: para, doubt });

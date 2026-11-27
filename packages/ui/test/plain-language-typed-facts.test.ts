@@ -163,3 +163,69 @@ describe('fail closed on anything a quote says beyond the typed fact (review rep
     expect(show({ recurring: obs(monthlyAbs(), 'then $9.99/month') }, 'recurring')).toBe('Recurring charge: $9.99 every month.');
   });
 });
+
+// Review round 2 (re-review of 92a2426): open-vocabulary words outside the field's neutral
+// allowlist always mean quote only; reading kinds get per-value word sets.
+describe('neutral-word allowlist (review round 2 repros)', () => {
+  const yearlyAbs = () => ({ amount: usd(11988), period: { unit: 'calendar_year' as const, n: 1 }, first: { kind: 'absolute' as const, at: '2026-12-03T12:00:00Z' } });
+  const monthlyAbs = () => ({ amount: usd(999), period: { unit: 'calendar_month' as const, n: 1 }, first: { kind: 'absolute' as const, at: '2026-12-03T12:00:00Z' } });
+  const opt = (over: Partial<OfferOption>, key: string) => item(withOption(over), `option:annual.${key}`)?.paraphrase ?? null;
+  const canc = (c: Partial<Offer['cancellation']>, key: string) => {
+    const o = offer({ options: [option('annual')] });
+    return item({ ...o, cancellation: { ...o.cancellation, ...c } }, `cancellation.${key}`)?.paraphrase ?? null;
+  };
+  const R = (q: string) => opt({ recurring: obs(/month/.test(q) ? monthlyAbs() : yearlyAbs(), q) }, 'recurring');
+
+  for (const q of ['$119.88/year for a year', '$119.88/year, single payment', '$119.88/year, paid once', '$9.99/month intro price', '$9.99/month for new customers',
+    '$9.99/month for a limited time', '$9.99/month for each user', '$9.99/month each seat', '$9.99/month launch offer', 'Turn on auto-renew to keep $119.88/year',
+    'Auto-renew available: $119.88/year', '$119.88/year automatically, for one year', '$119.88/year — renews automatically twice', '$119.88/year, then free',
+    '$119.88/year, then $5/year', 'then $119.88/year until cancelled', '$119.88/year billed in arrears', '$119.88/year, expires after the first term', '$119.88/year*',
+    '$119.88/year (sale ends Friday)', '$119.88/year with code SAVE']) {
+    it(`renewal "${q}" → quote only`, () => { expect(R(q)).toBeNull(); });
+  }
+  it('renewal: plain wording is still restated; "automatically" only from "renews automatically" / "auto-renews"', () => {
+    expect(R('$119.88 yearly')).toBe('Recurring charge: $119.88 every year.');
+    expect(R('then $119.88/year')).toBe('Recurring charge: $119.88 every year.');
+    expect(R('Your plan renews automatically at $119.88/year')).toBe('Renews automatically at $119.88 every year.');
+    expect(R('auto-renews at $119.88/year')).toBe('Renews automatically at $119.88 every year.');
+  });
+
+  it('readings: "or", "unless", "except" and other conditions → quote only', () => {
+    for (const [q, v] of [['Cancellation is effective when you request it, except during the first month', 'request'], ['Cancelling takes effect when requested, except for annual plans', 'request'],
+      ['Cancellation is effective when requested; annual plans need 30 days notice', 'request'], ['Cancellation counts when you request it, unless you are on the Annual plan', 'request'],
+      ['Cancellation counts once processed, or when you request it', 'completion']] as const) {
+      expect(canc({ effectiveOn: obs<'request' | 'completion'>(v, q) }, 'effectiveOn'), q).toBeNull();
+    }
+    expect(canc({ accessEnd: obs<'on_request' | 'on_completion' | 'at_period_end'>('at_period_end', 'Access continues until the end of the billing period, except annual plans') }, 'accessEnd')).toBeNull();
+    expect(canc({ accessEnd: obs<'on_request' | 'on_completion' | 'at_period_end'>('on_request', 'Access ends immediately unless you are a premium member') }, 'accessEnd')).toBeNull();
+  });
+  it('readings: the store wording (CANCEL/ACCESS w1, w2 and their paraphrases) is still restated', () => {
+    const eff = (v: 'request' | 'completion', q: string) => canc({ effectiveOn: obs(v, q) }, 'effectiveOn');
+    const acc = (q: string) => canc({ accessEnd: obs<'on_request' | 'on_completion' | 'at_period_end'>('at_period_end', q) }, 'accessEnd');
+    expect(eff('completion', 'Cancellation takes effect when processing is complete')).toBe('Cancelling only counts once the merchant has processed it.');
+    expect(eff('completion', 'Your cancellation becomes effective once we finish processing it')).toBe('Cancelling only counts once the merchant has processed it.');
+    expect(eff('request', 'Cancellation takes effect at the time we receive your request')).toBe('Cancelling counts when you request it.');
+    expect(eff('request', 'Your cancellation becomes effective at the moment we receive your request')).toBe('Cancelling counts when you request it.');
+    expect(acc('You keep access until the end of your trial or billing period')).not.toBeNull();
+    expect(acc('Your access continues until your trial or current billing period ends')).not.toBeNull();
+    // "or" is allowed only in the end-of-period access reading
+    expect(eff('request', 'Cancellation takes effect at the time we receive your request or later')).toBeNull();
+  });
+
+  it('not-applicable with a scope and due-now with extra wording → quote only', () => {
+    expect(opt({ recurring: na('Does not renew for members') }, 'recurring')).toBeNull();
+    expect(opt({ exitFee: na('No fee for leaving early, for members') }, 'exitFee')).toBeNull();
+    expect(opt({ extraFees: na('Shipping and tax included in mainland US') }, 'extraFees')).toBeNull();
+    expect(opt({ extraFees: na('Free shipping over $50') }, 'extraFees')).toBeNull();
+    for (const q of ['$9.99 today, then $9.99 next week', '$9.99 due today for a week', 'Pay $9.99 today per household', '$9.99 today for each box']) {
+      expect(opt({ dueNow: obs(usd(999), q) }, 'dueNow'), q).toBeNull();
+    }
+    expect(opt({ dueNow: obs(usd(999), 'Due today: $9.99') }, 'dueNow')).toBe('Charged today: $9.99.');
+    expect(opt({ extraFees: na('Prices include taxes and delivery.') }, 'extraFees')).toBe('Shipping, tax and other fees are included in the shown price.');
+  });
+
+  it("the option's own label words are neutral; other words are not", () => {
+    expect(opt({ recurring: obs(yearlyAbs(), 'annual plan: $119.88/year') }, 'recurring')).toBe('Recurring charge: $119.88 every year.'); // option label "annual"
+    expect(opt({ recurring: obs(yearlyAbs(), 'premium plan: $119.88/year') }, 'recurring')).toBeNull();
+  });
+});

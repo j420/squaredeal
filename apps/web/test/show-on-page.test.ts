@@ -20,6 +20,7 @@ const STORE = `
     <p>Twice: same words. Twice: same words.</p>
     <p hidden>Hidden: then $119.88/year</p>
     <p>Minimum term 11 years.</p>
+    <p>Notice period <b>2</b>2 weeks.</p>
     <p aria-hidden="true">Aria hidden: no refunds</p>
     <div inert><p>Inert: no refunds</p></div>
     <span style="position:absolute;width:1px;height:1px;overflow:hidden">Clipped: no refunds</span>
@@ -56,6 +57,8 @@ describe('locateQuote: the unique exact occurrence in rendered, non-excluded sto
   it('token boundaries: "1 year" is not found inside "11 years"; the whole token is', () => {
     expect(locateQuote(root, '1 year').kind).toBe('not_found');
     expect(locateQuote(root, '1 years').kind).toBe('not_found');
+    expect(locateQuote(root, '2 weeks').kind).toBe('not_found'); // an inline element boundary is not a word boundary
+    expect(locateQuote(root, '22 weeks').kind).toBe('unique');
     expect(locateQuote(root, '11 years').kind).toBe('unique');
   });
   it('aria-hidden, inert and visually clipped text is not matched (as the capture does not read it)', () => {
