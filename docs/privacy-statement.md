@@ -15,8 +15,9 @@ Square Deal has two separate parts with different privacy rules:
 ## Extension: what is read, and when
 
 - **Only when you click.** Nothing is read until you click **Check this page** in the panel (or, for a
-  text selection, **Use selected text**). The manifest declares no content scripts, so nothing runs
-  automatically. On your click, it injects its script into the one tab you chose. It uses the permissions `activeTab`, `scripting` and `sidePanel`, and has
+  text selection, **Use selected text**, or, in the Escape Hatch, **Read this screen**). The manifest
+  declares no content scripts, so nothing runs automatically. On your click, it injects its script into
+  the one tab you chose. It uses the permissions `activeTab`, `scripting` and `sidePanel`, and has
   no host permissions (checked by test and by `verify:release`).
 - **What is read.** Visible text blocks on the page, labels and checked state of controls (for example
   plan radios and add-on checkboxes), the page title, and the site origin.
@@ -26,23 +27,52 @@ Square Deal has two separate parts with different privacy rules:
   addresses, phone numbers, card-like numbers and some address patterns. It over-redacts on purpose.
 - **A selection (Evidence Hunter, F08).** When you press **Use selected text**, the extension reads the
   text you selected and a limited window of text around it, on the same site only, and shows it to you
-  before anything is used. You confirm or cancel.
+  before anything is used. You confirm or cancel. A selection that Square Deal itself made with
+  **Show on page** is never read back as your answer.
 - **After a check.** The capture script watches for changes to the page so it can tell the panel
   "page changed — check again". The notice carries only a revision hash, not page text. The script stops
   when the page is closed or navigated away.
 
-## Extension: the one change it can make to a page
+## Extension: what it does to a page
 
-Square Deal is read-only with one exception, **Disarm (F32)**: on the fictional demo store only (an
-origin fixed at build time plus the `/store/` path), it can untick one optional add-on checkbox after you
-preview and confirm it. It uses a single-use token and a current-revision check, and then verifies the
-page. It never clicks Buy, never submits a form and never navigates. On any other site it shows guidance
-text only. See [`tests/e2e/disarm-store.spec.ts`](../tests/e2e/disarm-store.spec.ts) and
+Square Deal never writes to a page's content, with one exception, **Disarm (F32)**: on the fictional
+demo store only (an origin fixed at build time plus the `/store/` path), it can untick one optional
+add-on checkbox after you preview and confirm it. It uses a single-use token and a current-revision
+check, and then verifies the page. It never clicks Buy, never submits a form and never navigates. On
+any other site it shows guidance text only. See [`tests/e2e/disarm-store.spec.ts`](../tests/e2e/disarm-store.spec.ts) and
 [`tests/security/disarm-content.spec.ts`](../tests/security/disarm-content.spec.ts).
+
+**Show on page (F25)** changes the page's *selection and scroll position*, not its content:
+
+- It runs only when you click **Show on page** in the panel, for a quote in the current result.
+- The content script takes a fresh snapshot; the page revision must match the result's, the quote must
+  occur exactly once in the visible text, and nothing happens while your cursor is in a form field on
+  the page (so your caret is not taken away).
+- It then sets the page's text selection to that sentence and scrolls it into view. That is its only
+  effect: no DOM write, no CSS, no focus change, no event listener. A test watches the page with a
+  `MutationObserver` and sees no mutations
+  ([`tests/e2e/panel-show-on-page.spec.ts`](../tests/e2e/panel-show-on-page.spec.ts)).
+- The reply to the panel carries a status only, never page text.
+- **The merchant page can observe the selection and the scroll** (for example through
+  `selectionchange`), so it can learn which clause you looked at, and any text you had selected there
+  is replaced. This is an accepted residual risk, threat-model entry T16 in
+  [`privacy-threat-model.md`](privacy-threat-model.md).
+
+In the web preview, Show on page uses the CSS Custom Highlight API on the store in the same page, with
+no DOM writes and the CSP unchanged.
+
+**Escape Hatch (F36)** reads a cancellation screen only when you click **Read this screen**, using the
+same capture as **Check this page**. It never presses anything on the page and never cancels for you.
+It adds an event to your record **only when you click** an *Add to my record* button, and records it
+as **your own report**, bound to the page revision and the record's site. Nothing is added
+automatically, and an event recorded this way is not a confirmation from the merchant.
 
 Tests: [`tests/e2e/capture-content.spec.ts`](../tests/e2e/capture-content.spec.ts),
 [`tests/e2e/capture-review.spec.ts`](../tests/e2e/capture-review.spec.ts),
-[`tests/e2e/capture-pure.spec.ts`](../tests/e2e/capture-pure.spec.ts).
+[`tests/e2e/capture-pure.spec.ts`](../tests/e2e/capture-pure.spec.ts),
+[`tests/e2e/escape-hatch.spec.ts`](../tests/e2e/escape-hatch.spec.ts) and the listener audit
+[`tests/security/listener-audit.spec.ts`](../tests/security/listener-audit.spec.ts) (the capture
+registers no click, submit, key or pointer listeners on the page).
 
 ## Extension: where it is processed
 
@@ -60,6 +90,11 @@ Tests: [`tests/e2e/capture-content.spec.ts`](../tests/e2e/capture-content.spec.t
   script contains no network code. This is enforced by lint bans and a scan of the built file.
 - **What Chrome does is separate.** Setting up the on-device model asks Chrome to download it. Chrome,
   not Square Deal, contacts Google for that. Chrome also has its own sign-in and update traffic.
+- **The bundled test pack.** The test build bundles one policy pack, compiled into the build (no
+  network). It is a developer-authored synthetic test fixture written with an AI coding assistant, not
+  cloud output and not owner-reviewed. Its candidate tests run on the device against your confirmed
+  intent; nothing from your page goes into the pack. Release builds ship no pack (`verify:release`
+  checks).
 
 **Real on-device inference has not been run yet** (G0b, NOT RUN: it needs the owner's hardware). All
 results so far come from the rules-only path.
@@ -95,18 +130,33 @@ outgoing traffic; [ADR-0004](ADR/0004-csp-and-egress-harness.md)):
   decision → page change → record → reminder download) with no page text and no AI/Firebase host at the sink.
 - [`packages/ai-local/test/`](../packages/ai-local/test/): the guard against the real SDK browser build,
   with a control test that shows the SDK's cloud fallthrough when the guard is bypassed.
-- The privacy log behind the panel's meter holds only ids, counts and durations. A unit test checks that
-  it contains no canary text. The meter does not yet record CSP-blocked attempts (F39 PARTIAL).
+
+**The privacy meter** in the panel reads a log that holds only ids, counts, durations and fixed channel
+names; a unit test checks that it contains no canary text. It now counts two kinds of blocked attempt
+(F39):
+
+- **network-directive CSP blocks**: a `securitypolicyviolation` listener counts only violations of
+  network directives on an allowlist taken from `apps/extension/csp.mjs`, and records the directive name only, never
+  the URL or sample;
+- **hardening refusals**: attempts the panel's runtime hardening refused (window opening, external
+  links, `chrome.tabs`/`chrome.windows`, WebRTC), recorded under fixed channel names.
+
+It shows these as *blocked network attempts*, separately from *discarded non-local results*. **The
+counts cover this panel only, for this session.** The service worker and the content script are
+protected by their own policy but are not counted. A real-Chromium security test sees the meter go
+to at least 1 after real fetch and image probes, with zero sink hits. Real on-device figures are
+NOT RUN (G0b).
 
 We do not claim "zero network bytes". The claim is narrower: Square Deal's extension pages and service
 worker are blocked from making network requests, and in these tests no canary content reached the sink.
 
 ## Storage
 
-- **Memory only, for now.** The panel keeps records in memory (`EphemeralRecordStore`), and they are
-  gone when the panel closes. Nothing is written to disk. The extension has no `storage` permission, and
-  a real-Chromium test spies on `chrome.storage`, `localStorage`, `sessionStorage` and IndexedDB and
-  sees zero writes while you enter and change requirements.
+- **Memory only, for now.** The panel keeps records, including the My Subscriptions list, in memory
+  (`EphemeralRecordStore`), and they are gone when the panel closes. Nothing is written to disk. The
+  extension has no `storage` permission, and a real-Chromium test spies on `chrome.storage`,
+  `localStorage`, `sessionStorage` and IndexedDB and sees zero writes while you enter and change
+  requirements.
 - An encrypted IndexedDB store (AES-GCM, a non-extractable key, AAD binding and a per-receipt hash
   chain) is implemented. It passed restart and tamper tests in Playwright's Chromium. It stays off until
   a restart test on the owner's desktop Chrome passes (NOT RUN).
@@ -124,6 +174,13 @@ worker are blocked from making network requests, and in these tests no canary co
   receives anything from the extension, and the studio has no free-text input for the cloud.
 - The studio's **Compare offers** view (F45) runs the deterministic engine in the page on fixed
   fictional offers. It makes no cloud call.
+- The studio's **Case File (synthetic)** view (F37) shows the exact payload a C3 review would send,
+  built from two fictional cases, and requires approval of that exact payload. Its fact fields are
+  editable. **The real cloud adapter refuses C3 payloads** before any request, because they are not in
+  the public allowlist (committed test: `input_not_in_public_allowlist`, 0 fetches). This is a lead
+  decision, kept because edited fields could carry personal data; it will not be widened without owner
+  approval. Without the owner's config the send button is disabled. Drafts are fixed templates filled
+  with approved facts; no model-written text is displayed.
 - Hosting gives the studio a CSP whose `connect-src` allows only `'self'` and the Firebase AI Logic,
   App Check, Remote Config and Installations hosts, plus reCAPTCHA for scripts and frames
   (`firebase.json`, [ADR-0006](ADR/0006-hosting-headers.md)).
@@ -133,10 +190,12 @@ worker are blocked from making network requests, and in these tests no canary co
 
 The store is a static page with fictional merchants. Its hosting CSP has `connect-src 'none'`, so text
 you edit there cannot be sent anywhere by the page. The web preview (`/preview/`) has the same
-`connect-src 'none'` CSP (`firebase.json`); it runs rules only, with no AI and no records. These
-headers apply when the pages are served by Firebase Hosting (not deployed yet) or by our test server,
-not by the Vite dev server. It has no forms, and its card and email fields are
-disabled demo fields. See [`tests/e2e/store-privacy.spec.ts`](../tests/e2e/store-privacy.spec.ts).
+`connect-src 'none'` CSP (`firebase.json`); it runs rules only, with no AI, no pack and no records.
+Its Consent Replay choice (F14) is kept in the panel only, and the store page is unchanged (checked
+byte for byte in a test). These headers apply when the pages are served by Firebase Hosting (not
+deployed yet) or by our test server, not by the Vite dev server. The store has no forms, and its card
+and email fields are disabled demo fields. Its fictional account page and cancellation flow submit
+nothing. See [`tests/e2e/store-privacy.spec.ts`](../tests/e2e/store-privacy.spec.ts).
 
 ## Telemetry
 
@@ -153,6 +212,7 @@ From [`privacy-threat-model.md`](privacy-threat-model.md):
   (`accounts.google.com`, covered instead by a CSP-violation check). It may miss plain-HTTP bodies sent
   in a separate segment after the headers.
 - `location.*` assignments cannot be blocked at runtime. They are controlled by lint and review only.
+- Show on page lets the merchant page observe which quote you inspected (T16, above).
 - Prompt injection through merchant text is mitigated, not eliminated. Mitigations: treating page text
   as untrusted, a strict schema, exact-quote validation, dropping hidden text, and the engine deciding
   outcomes.
