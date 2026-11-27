@@ -2,7 +2,7 @@
  * Fictional account page with a cancellation flow (F36 Escape Hatch, F43 test store).
  *
  * Page CONTENT only, like scenarios.ts: what a fictional merchant shows on each screen. It holds no
- * classification, expected answer or grading label. Screen ids and switcher labels are neutral
+ * classification, answer or grading label. Screen ids and switcher labels are neutral
  * ("c1", "screen 1"); the in-page buttons move between screens the way a real flow would, and
  * nothing is submitted, cancelled or sent anywhere.
  *
