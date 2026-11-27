@@ -32,6 +32,7 @@ import { extractPromises } from '@sd/extract';
 import { packToEngineHints, type EngineHints } from '../../../../packages/extract/src/pack/index.js';
 import type { LoadedPack } from './bundled-pack.js';
 import { combineCapture, findingText, huntTarget, judgeSelection, relabelEvidence, type AppliedSelection } from './evidence-hunter.js';
+import { exitPlanFor } from './exit-plan.js';
 
 /** Mirrors @sd/extract (rulesExtract, validateProposal, mergeRulesAndModel, compileOffer, buildN1Payload). */
 export type ExtractPort = {
@@ -457,7 +458,7 @@ export class PanelController {
     const plan = { optionId: offer.selectedOptionId, addOnIds: offer.addOns.filter((a) => a.initiallySelected).map((a) => a.id), purchaseAt: now, cancelRequestAt: cancelAt };
     let base: Omit<Computed, 'packTests' | 'promiseTests'>;
     try {
-      base = { verify: evaluate({ ...input, plans: [plan] }), plan: planExits(input), total: trueTotal(input), cancelAt };
+      base = { verify: evaluate({ ...input, plans: [plan] }), plan: exitPlanFor(input), total: trueTotal(input), cancelAt };
     } catch {
       // EngineInputError: the compiled offer/intent is outside what the engine accepts. Fail closed (no pack tests either).
       try { return { verify: evaluate({ ...input, unavailable: true }), plan: null, total: null, packTests: null, cancelAt, promiseTests: null }; } catch { return { verify: null, plan: null, total: null, packTests: null, cancelAt, promiseTests: null }; }

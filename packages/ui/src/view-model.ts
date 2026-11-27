@@ -655,6 +655,12 @@ export type ExitPlanView = {
   reasons: string[];
   candidates: { key: string; text: string; result: string; worst: string }[];
   note: string;
+  /**
+   * F13: set when the search compared other options inspected on the page. States the limits of the
+   * option comparison (each option's price as stated; discounts that depend on other choices are not
+   * modeled). Null when only the selected option was checked.
+   */
+  optionsNote: string | null;
   /** Some cited evidence is the user's own note: the chip text, else null (wording only; state unchanged). */
   userReportChip: string | null;
 };
@@ -670,41 +676,74 @@ function planLine(p: Plan, offer?: Offer): PlanLine {
 
 export function exitPlanView(d: EngineDecision, offer?: Offer, registry?: ReadonlyMap<string, Evidence>): ExitPlanView {
   const userReport = d.state !== 'STALE' && d.state !== 'UNAVAILABLE' && restsOnUserReport(d, registry);
+  const ps = d.planSearch;
+  // F13: other options exist but were not compared (the panel's option search hit its size cap, so
+  // the result covers the option shown only; apps/extension/src/panel/exit-plan.ts). Recognised by
+  // an options_incomplete gap on a search whose candidates are all the option shown.
+  const optionSearch = ps ? ps.candidates.some((c) => c.plan.optionId !== ps.baseline.optionId) : false;
+  const uncompared = ps !== null && !optionSearch && d.coverage.gaps.some((g) => g.kind === 'options_incomplete')
+    && (offer === undefined || offer.options.length > 1);
+  const noPlanForShown = uncompared && ps?.message === NO_PLAN_FOR_SHOWN_OPTION;
   const basePill = pillFor(d.state);
   const pill: Pill = userReport && d.state === 'SUPPORTED_IN_MODEL' ? { ...basePill, word: USER_REPORT_MATCH_WORD } : basePill;
-  const ps = d.planSearch;
+  const scopedPill: Pill = uncompared && d.state === 'SUPPORTED_IN_MODEL' ? { ...pill, word: `${pill.word} for the option shown` } : pill;
   const reasons: string[] = [];
+  if (uncompared && ps) {
+    const others = (offer?.options ?? []).filter((o) => o.id !== ps.baseline.optionId).map((o) => o.label);
+    reasons.push(`We didn’t compare the other options on this page (too many combinations)${others.length > 0 ? `: ${joinAnd(others)}` : ''}. ${ps.recommended ? 'This plan is for the option shown.' : 'This result is for the option shown.'}`);
+  }
   // Never a union across plans: each plan fails for its own reasons (see the table).
   if (ps && d.state === 'NO_SUPPORTED_PLAN') reasons.push('Each plan we checked conflicts with at least one of your requirements in some modeled case. The table shows which.');
-  const limited = ps?.latestRobustRequestAt.some((x) => !x.searchComplete) ?? false;
-  if (limited) {
+  if (noPlanForShown) reasons.push('Each plan we checked for the option shown conflicts with at least one of your requirements in some modeled case. The table shows which. Another option might work.');
+  const capLimited = ps?.latestRobustRequestAt.some((x) => !x.searchComplete) ?? false;
+  if (capLimited || uncompared) {
     const factor = d.coverage.gaps.find((g) => g.kind === 'cap');
     reasons.push(capText(factor?.kind === 'cap' ? factor.factor : 'candidate_plans'));
   }
-  if (ps?.message === 'no matching option among inspected choices') reasons.push('No option we could see on the page fits, and the page may have options we didn’t see.');
-  if (d.state === 'UNRESOLVED' && reasons.length === 0) reasons.push('Some plans may work, but it depends on terms the page doesn’t state clearly.');
+  // F13: another option was compared. With an incomplete option list the engine never treats an
+  // option change as working in every modeled case, so no switch is suggested; the label says why
+  // whenever a switch could matter (not when the option shown already works and no other fits).
+  const optionsIncomplete = optionSearch && (offer ? !offer.optionsComplete : d.coverage.gaps.some((g) => g.kind === 'options_incomplete'));
+  const notSuggested = (c: PlanCandidate): boolean => optionsIncomplete && ps !== null && c.plan.optionId !== ps.baseline.optionId
+    && !c.robust && c.violated.length === 0 && c.unresolved.length === 0 && c.coverageComplete;
+  const anyNotSuggested = ps?.candidates.some(notSuggested) ?? false;
+  const noOptionFits = ps?.message === 'no matching option among inspected choices' && ps.candidates.every((c) => c.violated.length > 0);
+  const shownWorks = ps?.recommended ? ps.recommended.optionId === ps.baseline.optionId : false;
+  const optionReason = anyNotSuggested || (optionsIncomplete && !noOptionFits && !shownWorks) ? OPTIONS_INCOMPLETE_TEXT
+    : noOptionFits ? 'No option we could see on the page fits, and the page may have options we didn’t see.' : null;
+  // Unclear terms are named unless a cap, a fitting-but-unsuggested switch or "no option fits" already explains the result.
+  if (d.state === 'UNRESOLVED' && !capLimited && !noPlanForShown && !anyNotSuggested && !noOptionFits) reasons.push('Some plans may work, but it depends on terms the page doesn’t state clearly.');
+  if (optionReason) reasons.push(optionReason);
   const definite = definiteWorlds(d);
   const resultWord = (c: PlanCandidate): string => {
     if (c.robust) return 'Works in every modeled case';
+    if (notSuggested(c)) return 'Not suggested: the page may have options we didn’t see';
     const labels = joinAnd(c.violated.map((x) => CONSTRAINT_LABELS[x]));
     if (c.violated.length > 0) return c.worldIds.some((w) => definite.has(w)) ? `Conflicts with ${labels}` : `May conflict with ${labels}`;
     return 'Depends on unclear terms';
   };
   return {
     state: d.state,
-    pill,
+    pill: scopedPill,
     headline: d.state === 'SUPPORTED_IN_MODEL'
-      ? (userReport ? `${USER_REPORT_MATCH_WORD} — a plan that works in every modeled case` : 'A plan that works in every modeled case')
-      : capOnly(d) ? CAP_HEADLINE : pill.headline,
+      ? `${userReport ? `${USER_REPORT_MATCH_WORD} — a plan that works in every modeled case` : 'A plan that works in every modeled case'}${uncompared ? ' for the option shown' : ''}`
+      : noPlanForShown ? 'Depends: no plan works for the option shown, and other options weren’t compared'
+        : capOnly(d) ? CAP_HEADLINE : pill.headline,
     plan: ps?.recommended ? planLine(ps.recommended, offer) : null,
     ties: (ps?.ties ?? []).map((p) => planLine(p, offer)),
     latest: latestRequestOf(d, ps?.recommended ?? undefined),
     reasons,
     candidates: (ps?.candidates ?? []).map((c) => ({ key: c.planId, text: planLine(c.plan, offer).text, result: resultWord(c), worst: fmtMoney(c.worstTotal) })),
     note: 'Square Deal never cancels, buys or changes anything for you. Your requirements, including your budget, are kept exactly as you set them.',
+    optionsNote: optionSearch ? OPTIONS_NOTE : null,
     userReportChip: userReport ? USER_REPORT_CHIP : null,
   };
 }
+
+/** planSearch.message set by the panel (apps/extension/src/panel/exit-plan.ts) when the option shown has no plan and other options were not compared. */
+export const NO_PLAN_FOR_SHOWN_OPTION = 'no candidate plan for the selected option; other options not compared (candidate cap)';
+const OPTIONS_INCOMPLETE_TEXT = 'The page may have options we didn’t see, so we don’t suggest switching to a different option.';
+const OPTIONS_NOTE = 'Other options are compared only as the page states each one. Discounts that depend on other choices aren’t modeled. Any switch is yours to make on the page.';
 
 // ── Clarification (F06) ───────────────────────────────────────────────────────────────────────
 

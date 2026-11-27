@@ -1,4 +1,4 @@
-/** F07/F09: robust exit plan or the reason none exists; tied alternatives; never relaxes the budget. */
+/** F07/F09/F13: robust exit plan (including a switch to another inspected option) or the reason none exists; tied alternatives; never relaxes the budget. */
 import { useId, type ReactNode } from 'react';
 import type { Evidence, Offer } from '@sd/domain';
 import type { EngineDecision } from '@sd/engine';
@@ -43,6 +43,7 @@ export function ExitPlan({ decision, offer, registry }: { decision: EngineDecisi
           </table>
         </details>
       ) : null}
+      {v.optionsNote ? <p className="sd-muted sd-exit__options">{v.optionsNote}</p> : null}
       <p className="sd-muted">{v.note}</p>
     </section>
   );
