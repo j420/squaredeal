@@ -28,3 +28,18 @@ Mutation checks of the new e2e specs (reverted afterwards):
 - lane.ts reverted to the pre-WP2 mapping → provenance-labels.spec.ts: the 3 fake-adapter cases fail ("Rules only" shown).
 - capture.ts pagehide notice removed → nav-stale.spec.ts: the in-flight navigation case fails.
 - page-left filter absent (notice always forwarded) → evidence-hunter/evidence-attacks: 40 failures (F08 cross-page flow).
+
+Review round 1 (27 Nov 2026, after merging main dc4568f) — each reproduced, fixed, then re-planted:
+R1 (blocking) filtered security run: `node scripts/run-security.mjs --grep-invert CSP` → refused, exit 2, no stamp.
+   Bypass attempt: ran Playwright directly with --grep-invert "all nine CSP-governed" (20/21 tests), then
+   hand-forged a stamp with argv ["--workers=2"] and the matching report sha256 →
+   verify:release — security report: FAIL — security report is partial: 1 listed test(s) did not run.
+R2 stale/changed dist: unit-planted (missing build, stale build-info sourceHash, changed tree hash,
+   old stamp without dist) → each FAIL; run-security refuses to stamp a stale build.
+R3 minified conditional hybrid mode: guarded-adapter.ts line set to
+   `mode: (globalThis as { sdHybrid?: boolean }).sdHybrid ? InferenceMode.PREFER_ON_DEVICE : InferenceMode.ONLY_ON_DEVICE`
+   (never committed), control rebuilt → bundle had `mode:globalThis.sdHybrid?L.PREFER_ON_DEVICE:L.ONLY_ON_DEVICE` →
+   verify:release — control: FAIL — cloud/hybrid token "PREFER_ON_DEVICE" occurs 4× in this private bundle;
+   the pinned SDK accounts for 3. Reverted and rebuilt: OK.
+R4 F19 change inside the debounce then navigation: new nav-stale case passes; with capture.ts reverted to
+   the pre-fix version it fails (STALE never shown).

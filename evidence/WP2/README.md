@@ -13,9 +13,9 @@ fake local adapter (`apps/extension/test-pages/fake-local-port.ts`, TEST build o
 | `wp2-e2e-run.txt` | the WP2 e2e specs from the full e2e/records-browser/studio run (405/405), plus observations (meter run line, IndexedDB dump size) |
 | `adversarial.txt` | planted leaks and report tampering, each caught by `verify:release` |
 
-Commands and counts (27 Nov 2026, this container, after rebasing onto origin 4c875f7 with the A9 THIRD_PARTY_NOTICES check):
-- `pnpm typecheck`, `pnpm lint`, `pnpm check:boundaries` (214 modules, 732 dependencies, 0 violations), `pnpm check:secrets`, `pnpm build` (release BLOCKED as expected): all exit 0.
-- `vitest --project unit --project unit-browser-sdk --project studio --maxWorkers=2`: 90 files, 1668 passed, 1 skipped (the built-release-bundle scan: no release build exists).
-- `vitest --project property --maxWorkers=2`: 9 files, 41 passed.
+Commands and counts (27 Nov 2026, this container, review round 1, merged with origin dc4568f):
+- `pnpm typecheck`, `pnpm lint`, `pnpm check:boundaries` (0 violations), `pnpm check:secrets`, `pnpm build` (release BLOCKED as expected): all exit 0.
+- `vitest --project unit --project unit-browser-sdk --project studio --project hybrid --maxWorkers=2`: 112 files, 1898 passed, 2 skipped.
+- `vitest --project property --maxWorkers=2`: 11 files, 46 passed.
 - `node scripts/run-security.mjs --workers=2`: 21 passed.
-- `playwright test --project e2e --project records-browser --project studio --workers=2`: 405 passed, 0 failed, 0 flaky.
+- `playwright test --project e2e --project records-browser --project studio --project hybrid --workers=2`: 517 passed, 0 failed, 0 flaky (2 are main's `test.fail` KNOWN GAP F28 cases, which pass by failing as expected).
