@@ -43,11 +43,13 @@ import {
   hasChildren, iframeContentDocument, inputChecked, inputDisabled, inputLabels, inputType, isContentEditable, isDisplayed,
   isRendered, labelControl, nodeType, optionText, parentElement, qsaDoc, rectOf, scrollHeight, scrollOffsets, scrollWidth,
   qsaEl, selectDisabled, selectLabels, selectSelectedOptions, style, tagName, textAssignedSlot, textContentOf, textData, textRect, treeWalker, viewport,
+  imgComplete, imgNaturalWidth, inputReadOnly, inputValue, pseudoStyle, textareaDisabled, textareaReadOnly, textareaValue,
 } from './dom.js';
 import { VisibilityOracle, type Rgba, type Verdict } from './visibility.js';
 import { addCounts, redact, zeroCounts, type RedactionCounts } from './redact.js';
 import { canonicalJson, sha256Hex, type Json } from './digest.js';
 import { lazyGetter } from './lazy.js';
+import { pseudoContentText } from './coverage-pure.js';
 
 export const MAX_TEXT_NODES = 20_000;
 export const MAX_SUSPICIOUS = 40;
@@ -99,7 +101,7 @@ const CONTROL_SELECTOR = 'input[type="checkbox" i], input[type="radio" i], selec
 
 export type Snapshot = {
   snippets: Snippet[]; controls: ControlObs[]; revision: string; title: string; language: string; sanitizedUrl: string;
-  coverage: { crossOriginFrames: number; truncated: boolean; excludedSensitiveFields: number; redactions: number; shadowRootsSkipped: number; hiddenWordedRuns?: number };
+  coverage: { crossOriginFrames: number; truncated: boolean; excludedSensitiveFields: number; redactions: number; shadowRootsSkipped: number; hiddenWordedRuns?: number; unreadWordedContent?: number };
   /** Per-type breakdown (diagnostics; the contract carries the total in coverage.redactions). */
   redactionsByType: RedactionCounts;
   /**
@@ -342,6 +344,57 @@ export function isExcludedDemoNode(doc: Document, node: Node, opts: SnapshotOpti
  */
 export type VisibleTextSink = (node: Text, block: Element | null | undefined) => void;
 
+const HAS_WORD = /[\p{L}\p{N}]/u;
+const TEXT_INPUT_TYPES = new Set(['', 'text', 'search', 'url', 'tel', 'email', 'number']);
+/**
+ * ADR-0010 v3.1: unread worded content of one element (0 or more), counted only. Never read into a
+ * snippet. Contenteditable roots and readonly/disabled field values are only TESTED for a letter or
+ * digit; their text is never kept. Legitimately readable unread text (SVG <text>/<title>, MathML,
+ * broken-image alt) goes through the same benign allowlist as hidden runs. Structural exclusions only:
+ * an SVG title inside an aria-hidden SVG is not exposed; empty alt is decorative.
+ */
+function unreadContentOf(el: Element, tag: string): number {
+  if (el instanceof HTMLElement && isContentEditable(el)) {
+    const p = parentElement(el);
+    if (p instanceof HTMLElement && isContentEditable(p)) return 0; // only the editable root counts
+    return isDisplayed(el) && HAS_WORD.test(textContentOf(el) ?? '') ? 1 : 0;
+  }
+  if (tag === 'SVG') {
+    if (!isDisplayed(el)) return 0;
+    let n = 0;
+    for (const t of qsaEl(el, 'text')) if (!closest(parentElement(t) ?? el, 'text') && countsAsHiddenText(textContentOf(t) ?? '')) n += 1;
+    if (attr(el, 'aria-hidden') !== 'true') for (const t of qsaEl(el, 'title')) if (countsAsHiddenText(textContentOf(t) ?? '')) n += 1;
+    return n;
+  }
+  if (tag === 'MATH') return isDisplayed(el) && countsAsHiddenText(textContentOf(el) ?? '') ? 1 : 0;
+  if (tag === 'INPUT') {
+    const i = el as HTMLInputElement;
+    if (!TEXT_INPUT_TYPES.has(inputType(i).toLowerCase()) || !(inputReadOnly(i) || inputDisabled(i)) || !isRendered(i)) return 0;
+    return HAS_WORD.test(inputValue(i)) ? 1 : 0;
+  }
+  if (tag === 'TEXTAREA') {
+    const t = el as HTMLTextAreaElement;
+    if (!(textareaReadOnly(t) || textareaDisabled(t)) || !isRendered(t)) return 0;
+    return HAS_WORD.test(textareaValue(t)) ? 1 : 0;
+  }
+  if (tag === 'IMG') {
+    const img = el as HTMLImageElement;
+    if (!imgComplete(img) || imgNaturalWidth(img) > 0 || !isDisplayed(img)) return 0;
+    return countsAsHiddenText(attr(img, 'alt') ?? '') ? 1 : 0;
+  }
+  return 0;
+}
+
+function pseudoContentCount(el: Element): number {
+  let n = 0;
+  for (const which of ['::before', '::after'] as const) {
+    let c: string;
+    try { c = pseudoStyle(el, which).content; } catch { c = ''; }
+    if (c && c !== 'none' && c !== 'normal' && countsAsHiddenText(pseudoContentText(c, (name) => attr(el, name)))) n += 1;
+  }
+  return n;
+}
+
 export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigins: [] }, onVisibleText?: VisibleTextSink): Snapshot {
   let pageOrigin = '';
   try { pageOrigin = new URL(docURL(doc)).origin; } catch { /* opaque */ }
@@ -449,6 +502,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   // ADR-0010 v3 (page-level rule): possibly-hidden rendered runs that count (a letter or digit, not an
   // allowlisted benign phrase), over the WHOLE page before the bounded selection.
   let hiddenWordedRuns = 0;
+  let unreadWordedContent = 0;
 
   if (body) {
     const walker = treeWalker(doc, body, (n: Node) => {
@@ -459,13 +513,17 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
       }
       const el = n as Element;
       const tag = tagName(el).toUpperCase();
-      if (SKIP_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
       if (excludeDemo && hasAttr(el, DEMO_CONTROLS_ATTR)) return NodeFilter.FILTER_REJECT;
+      // ADR-0010 v3.1: content this walk does not read into snippets is a coverage gap when it holds
+      // a letter or digit (counted, never emitted; user-typed text is only tested, never kept).
+      unreadWordedContent += unreadContentOf(el, tag);
+      if (SKIP_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
       if (el instanceof HTMLElement && isContentEditable(el)) return NodeFilter.FILTER_REJECT;
       // No box (display:none / content-visibility:hidden): never read. visibility:hidden is NOT a
       // reason to reject the subtree — a descendant may be visibility:visible (review M3); it is
       // decided per text node from the text's own computed style.
       if (!isDisplayed(el)) return style(el).display === 'contents' ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_REJECT;
+      unreadWordedContent += pseudoContentCount(el);
       const sr = anyShadowRoot(el);
       if (sr && hasChildren(sr) && shadowHasText(sr)) shadowRootsSkipped += 1;
       if (tag === 'BR') pendingBreak = true;
@@ -700,7 +758,8 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   const total = redactions.email + redactions.card + redactions.phone + redactions.address + redactions.iban;
   return {
     snippets, controls, revision, title, language, sanitizedUrl: sanitizedUrl.slice(0, 300),
-    coverage: { crossOriginFrames, truncated, excludedSensitiveFields, redactions: total, shadowRootsSkipped, ...(hiddenWordedRuns > 0 ? { hiddenWordedRuns: Math.min(hiddenWordedRuns, 100000) } : {}) }, redactionsByType: redactions,
+    coverage: { crossOriginFrames, truncated, excludedSensitiveFields, redactions: total, shadowRootsSkipped, ...(hiddenWordedRuns > 0 ? { hiddenWordedRuns: Math.min(hiddenWordedRuns, 100000) } : {}),
+      ...(unreadWordedContent + shadowRootsSkipped > 0 ? { unreadWordedContent: Math.min(unreadWordedContent + shadowRootsSkipped, 100000) } : {}) }, redactionsByType: redactions,
     controlElements,
   };
 }

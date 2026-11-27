@@ -231,9 +231,19 @@ This is deliberately fail-closed:
 - An Evidence Hunter selection from a page that holds counted hidden text is not used ("Text that may be hidden is on that
   page …").
 - Hidden text without a letter or a digit (`★`, `—`, `·`) does not count.
-- Text the capture never reads at all can still hide a qualifier. This includes shadow-root internals, iframes, `::before`
-  and `::after` content, `visibility:hidden` text and `title` tooltips. ADR-0010 cannot see such text. Wider capture
-  coverage is a separate follow-up.
+- **Coverage gaps fail closed too (v3.1).** Page text the capture does not read makes the page unreliable in the same way,
+  with "Can't rely on …: some text on this page couldn't be read":
+  - text in a contenteditable element (only checked for presence, never read);
+  - SVG `<text>`/`<title>` and MathML;
+  - text in a shadow root (web component);
+  - `::before`/`::after` generated text, including CSS counters;
+  - the value of a read-only or disabled field (only checked for presence, never read);
+  - the alt text of a broken image.
+
+  Many real pages use some of these, so they show "Depends". Decorative SVG icons, icon-font glyphs and empty alt text do
+  not count.
+- Still unseen: iframes (reported separately), `visibility:hidden` text, `title` tooltips, `::marker` content and images of
+  text. Wider capture coverage is a separate follow-up.
 
 ## Records and reminders
 
