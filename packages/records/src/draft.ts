@@ -5,9 +5,13 @@
  *  - discrepancy candidate: "doesn't match what I saved"; asks for clarification; never accuses.
  *  - unresolved: asks which plan/purchase the charge relates to.
  *  - never legal assertions, never assurance words.
- * `checkDraftGrounded` is enforced on every draft: no digit may appear outside a grounded fact
- * string (formatted amounts, dates, original quotes, user labels), and banned words may not appear
- * in the template text.
+ * `checkDraftGrounded` is enforced on every draft (ADR-0008). Allowlist, fail closed: every
+ * non-empty line must be EXACTLY one of the code-owned template lines, with each slot filled by a
+ * whole grounding fact string or a usable label — or a quoted verbatim fact (`"<fact>"`). Anything
+ * else (an added sentence, a paraphrase, a reordered clause, an edited amount) is rejected. The
+ * older lexical checks (no digit outside a fact, banned words, links) remain as a second layer.
+ * Matching whole lines avoids a sentence splitter, which would have to guess around "$9.99" or
+ * "e.g.".
  */
 import { Temporal, formatMoney, type Instant, type TimePoint } from '@sd/domain';
 import { sha256Hex } from './util.js';
@@ -43,8 +47,70 @@ export function labelUsable(label: string): boolean {
   return label.length > 0 && !/\d/.test(label) && !/https?:|www\.|@/.test(label) && !BANNED_DRAFT_WORDS.test(label);
 }
 
-export function checkDraftGrounded(text: string, facts: DraftFacts): { ok: true } | { ok: false; reason: string } {
+/** A template line: fixed text with slots. A `fact` slot takes one whole `facts.strings` entry; `label` one whole label. */
+export type DraftLinePart = string | { slot: 'fact' | 'label' };
+export type DraftLineTemplate = readonly DraftLinePart[];
+
+const F = { slot: 'fact' } as const;
+const L = { slot: 'label' } as const;
+const CHARGE_PHRASES: readonly DraftLineTemplate[] = [
+  ['a charge of ', F, ' on ', F], ['a charge of ', F, ' (date not recorded)'], ['a charge on ', F, ' (amount not recorded)'], ['a charge (amount and date not recorded)'],
+];
+/** Every line `buildRequestDraft` can produce. Edit together with buildRequestDraft (tests pin both). */
+export const LOCAL_DRAFT_LINES: readonly DraftLineTemplate[] = [
+  ['Hello,'],
+  ['I am writing about my ', L, ' with ', L, ', purchased on ', F, '.'],
+  ...CHARGE_PHRASES.flatMap((c) => [
+    ['I noticed ', ...c, '. It appears to match the terms I saved at purchase.'],
+    ['I noticed ', ...c, ". It doesn't match what I saved when I made this purchase."],
+    ['I noticed ', ...c, ', and I could not match it to the purchase I saved.'],
+  ]),
+  ['The terms I saved say:'],
+  ['"', F, '"'],
+  ['I do not have the original wording of the terms saved.'],
+  ['Could you please confirm that this charge relates to my ', L, ', and tell me when the next charge is scheduled?'],
+  ['Could you please explain what this charge is for and which plan it relates to?'],
+  ['Could you please tell me which plan or purchase this charge relates to?'],
+  ['Thank you.'],
+];
+
+/** Exact match of one line against one template (backtracking over slot fillers; inputs are small). */
+function matchLine(line: string, tpl: DraftLineTemplate, facts: DraftFacts, i = 0, k = 0): boolean {
+  if (k === tpl.length) return i === line.length;
+  const part = tpl[k] as DraftLinePart;
+  if (typeof part === 'string') return line.startsWith(part, i) && matchLine(line, tpl, facts, i + part.length, k + 1);
+  const pool = part.slot === 'fact' ? facts.strings : facts.labels;
+  for (const c of pool) if (c.length > 0 && line.startsWith(c, i) && matchLine(line, tpl, facts, i + c.length, k + 1)) return true;
+  return false;
+}
+
+const MAX_DRAFT_CHARS = 8000;
+const MAX_DRAFT_LINES = 64;
+
+export function checkDraftGrounded(text: string, facts: DraftFacts, lines: readonly DraftLineTemplate[] = LOCAL_DRAFT_LINES): { ok: true } | { ok: false; reason: string } {
   for (const l of facts.labels) if (!labelUsable(l)) return { ok: false, reason: 'unusable label' };
+  for (const f of [...facts.strings, ...facts.labels]) if (/[\r\n]/.test(f) || f.length === 0) return { ok: false, reason: 'fact is empty or spans lines' };
+  if (text.length > MAX_DRAFT_CHARS) return { ok: false, reason: 'draft too long' };
+  if (text.includes('\r')) return { ok: false, reason: 'carriage return in draft' };
+  const all = text.split('\n');
+  if (all.length > MAX_DRAFT_LINES) return { ok: false, reason: 'too many lines' };
+  // Layer 1 (lexical, kept from the first filter): no digit outside a fact, no banned wording, no links.
+  const lx = checkDraftLexical(text, facts);
+  if (!lx.ok) return lx;
+  // Layer 2 (allowlist): every non-empty line is exactly a template line or a quoted saved fact.
+  for (const [n, line] of all.entries()) {
+    if (line === '') continue;
+    if (!lines.some((t) => matchLine(line, t, facts))) return { ok: false, reason: `line ${n + 1} is not a template line or a quoted saved fact` };
+  }
+  return { ok: true };
+}
+
+/**
+ * The lexical layer alone: the text left after removing labels and facts of ≥3 characters may
+ * contain no digit, no banned wording and no link/address. Necessary, not sufficient (a sentence
+ * like "You never disclosed the renewal." passes it); checkDraftGrounded adds the line allowlist.
+ */
+export function checkDraftLexical(text: string, facts: DraftFacts): { ok: true } | { ok: false; reason: string } {
   let rest = text;
   // Labels are blanked (they ground nothing); then grounding facts of ≥3 characters are removed.
   for (const l of [...facts.labels].sort((a, b) => b.length - a.length)) if (l.length > 0) rest = rest.split(l).join(' ');

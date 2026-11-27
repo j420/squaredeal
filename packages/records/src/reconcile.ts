@@ -35,7 +35,18 @@ export type ReconReason =
   | 'amount_unknown' | 'date_unknown' | 'date_zone_unknown' | 'merchant_unknown' | 'different_merchant' | 'plan_unknown' | 'different_plan'
   | 'currency_mismatch_not_converted' | 'possible_late_posting_delay_not_evidenced' | 'possible_charge_amount_unknown'
   | 'no_saved_worlds' | 'model_coverage_incomplete' | 'model_has_unknowns' | 'outside_saved_horizon'
-  | 'no_modeled_charge_matches';
+  | 'no_modeled_charge_matches'
+  | 'zone_not_evidenced_day_differs' | 'after_reported_cancellation' | 'cancel_effective_time_unknown';
+
+/**
+ * The effective cancellation in effect for the receipt (from deriveStatus): none, a single known
+ * instant (with the provenance of the report), or present but with an unknown/conflicting time.
+ */
+export type CancelContext =
+  | { kind: 'none' }
+  | { kind: 'known'; at: Instant; provenance: 'observed' | 'user_report' | 'simulated' }
+  | { kind: 'unknown' };
+const NO_CANCEL: CancelContext = { kind: 'none' };
 
 export type Reconciliation = {
   modelConsistency: 'consistent' | 'discrepancy' | 'unresolved';
@@ -58,13 +69,43 @@ function dayInterval(at: Instant, zone: string): Interval {
 
 /** Modeled window: [start of modeled day, end of the day of (modeled + evidenced max delay)). */
 function modeledWindow(at: Instant, r: ReceiptRecord): Interval {
-  const zone = r.decision.zone || DAY_ZONE_FALLBACK;
+  return windowIn(at, r, r.decision.zone || DAY_ZONE_FALLBACK);
+}
+const overlaps = (a: Interval, b: Interval): boolean => a.lo < b.hi && b.lo < a.hi;
+
+/** Fixed offsets −12:00 … +14:00 in 15-minute steps (same set as zone.ts boundsOver). */
+const CANDIDATE_OFFSETS: string[] = (() => {
+  const out: string[] = [];
+  for (let m = -12 * 60; m <= 14 * 60; m += 15) {
+    const a = Math.abs(m);
+    out.push(`${m < 0 ? '-' : '+'}${String(Math.floor(a / 60)).padStart(2, '0')}:${String(a % 60).padStart(2, '0')}`);
+  }
+  return out;
+})();
+
+/**
+ * Does the observed interval fall in the modeled window? 'all' when it does in every candidate zone
+ * (only the computing zone when the merchant zone is evidenced), 'none' when in no candidate zone,
+ * 'some' otherwise: the calendar day of the modeled charge depends on a zone that is not evidenced,
+ * so neither "same day" nor "different day" can be stated (fail closed both ways).
+ */
+function windowHolds(at: Instant, r: ReceiptRecord, iv: Interval): 'all' | 'none' | 'some' {
+  const base = overlaps(modeledWindow(at, r), iv);
+  if (r.decision.zoneEvidenced) return base ? 'all' : 'none';
+  let any = base, every = base;
+  for (const z of CANDIDATE_OFFSETS) {
+    const ok = overlaps(windowIn(at, r, z), iv);
+    any ||= ok; every &&= ok;
+    if (any && !every) return 'some';
+  }
+  return every ? 'all' : any ? 'some' : 'none';
+}
+function windowIn(at: Instant, r: ReceiptRecord, zone: string): Interval {
   const day = dayInterval(at, zone);
   if (r.postingDelay.kind !== 'evidenced') return day;
   const late = addDuration(at, { unit: 'seconds', n: r.postingDelay.maxSec }, zone);
   return { lo: day.lo, hi: dayInterval(late, zone).hi };
 }
-const overlaps = (a: Interval, b: Interval): boolean => a.lo < b.hi && b.lo < a.hi;
 
 function kindOf(localId: string): ChargeKind {
   if (localId === 'due_now') return 'due_now';
@@ -106,7 +147,7 @@ const unresolved = (reasons: ReconReason[], intent: Verdict = 'UNK'): Reconcilia
  * Reconcile one observed charge against a saved receipt. `consumed` holds modeled charges already
  * used to explain earlier observations (see reconcileAll) so one modeled charge cannot explain two.
  */
-export function reconcile(obs: ObservedCharge, receipt: ReceiptRecord, consumed: ReadonlySet<string> = new Set()): Reconciliation {
+export function reconcile(obs: ObservedCharge, receipt: ReceiptRecord, consumed: ReadonlySet<string> = new Set(), cancel: CancelContext = NO_CANCEL): Reconciliation {
   if (obs.amount === null) return unresolved(['amount_unknown']);
   if (obs.merchantKey === null) return unresolved(['merchant_unknown']);
   if (obs.merchantKey !== receipt.scope.merchantKey) return unresolved(['different_merchant']);
@@ -123,7 +164,20 @@ export function reconcile(obs: ObservedCharge, receipt: ReceiptRecord, consumed:
   const sameMoney = (m: Money | null): boolean => m !== null && m.currency === amount.currency && m.minor === amount.minor;
   const matched: Match[] = [];
   const reasons = new Set<ReconReason>();
-  let lateCandidate = false, unknownAmountCandidate = false;
+  let lateCandidate = false, unknownAmountCandidate = false, zoneAmbiguous = false, afterCancel = false, cancelUnknown = false;
+  /**
+   * A modeled charge the reported effective cancellation rules out: modeled at/after the cancellation
+   * instant (exit fees excepted: they are charged because of it) while the observed charge may itself
+   * be after it. With an effective cancellation of unknown time, every modeled charge after purchase
+   * is ruled out as an explanation (it may have been after the cancellation).
+   */
+  const ruledOut = (at: Instant, kind: ChargeKind): boolean => {
+    if (kind === 'exit_fee' || cancel.kind === 'none') return false;
+    if (cancel.kind === 'unknown') { if (kind === 'due_now' || epochSec(at) <= epochSec(receipt.purchaseAt)) return false; cancelUnknown = true; return true; }
+    const tc = epochSec(cancel.at);
+    if (epochSec(at) >= tc && iv.hi > tc) { afterCancel = true; return true; }
+    return false;
+  };
   for (const w of worlds) {
     let best: Match | null = null;
     for (const cf of w.cashflows) {
@@ -131,16 +185,22 @@ export function reconcile(obs: ObservedCharge, receipt: ReceiptRecord, consumed:
       const lid = localIdOf(w, cf.id);
       if (consumed.has(consumeKey(w.worldId, lid))) continue;
       const win = modeledWindow(cf.at, receipt);
-      if (overlaps(win, iv)) { if (!best || cf.at < best.at) best = { worldId: w.worldId, cashflowId: lid, kind: kindOf(lid), at: cf.at, certain: true, refs: cf.refs }; }
+      const holds = windowHolds(cf.at, receipt, iv);
+      if (holds !== 'none' && ruledOut(cf.at, kindOf(lid))) continue;
+      if (holds === 'all') { if (!best || cf.at < best.at) best = { worldId: w.worldId, cashflowId: lid, kind: kindOf(lid), at: cf.at, certain: true, refs: cf.refs }; }
+      else if (holds === 'some') zoneAmbiguous = true;
       else if (receipt.postingDelay.kind === 'unknown' && iv.lo >= win.hi) lateCandidate = true;
     }
     if (!best) {
       for (const u of w.uncertainCharges) {
         if (consumed.has(consumeKey(w.worldId, u.id))) continue;
         const win = modeledWindow(u.at, receipt);
-        if (u.amount === null) { if (overlaps(win, iv) || (receipt.postingDelay.kind === 'unknown' && iv.lo >= win.hi)) unknownAmountCandidate = true; continue; }
+        const holds = windowHolds(u.at, receipt, iv);
+        if (u.amount === null) { if (holds !== 'none' || (receipt.postingDelay.kind === 'unknown' && iv.lo >= win.hi)) unknownAmountCandidate = true; continue; }
         if (!sameMoney(u.amount)) continue;
-        if (overlaps(win, iv)) { if (!best || u.at < best.at) best = { worldId: w.worldId, cashflowId: u.id, kind: kindOf(u.id), at: u.at, certain: false, refs: [] }; }
+        if (holds !== 'none' && ruledOut(u.at, kindOf(u.id))) continue;
+        if (holds === 'all') { if (!best || u.at < best.at) best = { worldId: w.worldId, cashflowId: u.id, kind: kindOf(u.id), at: u.at, certain: false, refs: [] }; }
+        else if (holds === 'some') zoneAmbiguous = true;
         else if (receipt.postingDelay.kind === 'unknown' && iv.lo >= win.hi) lateCandidate = true;
       }
     }
@@ -153,22 +213,44 @@ export function reconcile(obs: ObservedCharge, receipt: ReceiptRecord, consumed:
     return { modelConsistency: 'consistent', intentConsistency: intent, reasons: [...reasons].sort(), matched };
   }
   const intent = unexplainedIntent(obs, iv, receipt);
+  if (zoneAmbiguous) reasons.add('zone_not_evidenced_day_differs');
+  if (cancelUnknown) reasons.add('cancel_effective_time_unknown');
   if (lateCandidate) reasons.add('possible_late_posting_delay_not_evidenced');
   if (unknownAmountCandidate) reasons.add('possible_charge_amount_unknown');
   if (!receipt.decision.coverageComplete) reasons.add('model_coverage_incomplete');
   if (worlds.some((w) => w.totalUnknowns.length > 0)) reasons.add('model_has_unknowns');
   if (worlds.some((w) => outsideHorizon(iv, w, receipt))) reasons.add('outside_saved_horizon');
   if (receipt.decision.state === 'STALE' || receipt.decision.state === 'UNAVAILABLE') reasons.add('no_saved_worlds');
-  if (reasons.size > 0) return unresolved([...reasons].sort(), intent);
-  return { modelConsistency: 'discrepancy', intentConsistency: intent, reasons: ['no_modeled_charge_matches'], matched: [] };
+  if (reasons.size > 0) return unresolved([...reasons, ...(afterCancel ? ['after_reported_cancellation' as const] : [])].sort(), intent);
+  return { modelConsistency: 'discrepancy', intentConsistency: intent, reasons: afterCancel ? ['after_reported_cancellation', 'no_modeled_charge_matches'] : ['no_modeled_charge_matches'], matched: [] };
+}
+
+export type ReconcileOptions = {
+  /**
+   * The caller's convention for user reports: their `occurredAt` is the start of a calendar day the
+   * user typed, read in the receipt's zone (the panel's `dayStartInstant`). With this on, such an
+   * event is a *date* observation (the whole day), not the instant 00:00:00. Off by default; never
+   * applied to 'observed' events or to instants that are not exactly a day start in that zone.
+   */
+  userReportDays?: boolean;
+  cancel?: CancelContext;
+};
+
+/** Is `i` exactly the start of its calendar day in `zone`? Returns that day (YYYY-MM-DD) or null. */
+function dayStartYmd(i: Instant, zone: string): string | null {
+  const z = Temporal.Instant.from(i).toZonedDateTimeISO(zone);
+  const d = z.toPlainDate();
+  return Temporal.Instant.compare(d.toZonedDateTime({ timeZone: zone }).toInstant(), Temporal.Instant.from(i)) === 0 ? d.toString() : null;
 }
 
 /** Observed charge from a receipt event. The event is attached to this receipt by the user, so the merchant is the receipt's. */
-export function observedChargeFromEvent(e: ReceiptEvent, r: ReceiptRecord): ObservedCharge {
+export function observedChargeFromEvent(e: ReceiptEvent, r: ReceiptRecord, opts: ReconcileOptions = {}): ObservedCharge {
   const plan = e.planLabel === null ? null : e.planLabel === r.planLabel || e.planLabel === r.scope.planId ? r.scope.planId : `other:${e.planLabel}`;
+  const zone = r.decision.zone;
+  const ymd = opts.userReportDays && e.source === 'user_report' && e.occurredAt !== null ? dayStartYmd(e.occurredAt, zone) : null;
   return {
     amount: e.amount,
-    at: e.occurredAt === null ? null : { precision: 'instant', at: e.occurredAt, zone: r.decision.zone },
+    at: e.occurredAt === null ? null : ymd !== null ? { precision: 'date', ymd, zone } : { precision: 'instant', at: e.occurredAt, zone },
     merchantKey: r.scope.merchantKey,
     planId: plan,
   };
@@ -179,7 +261,7 @@ export function observedChargeFromEvent(e: ReceiptEvent, r: ReceiptRecord): Obse
  * then id; unknown times last). Each world's modeled charge explains at most one observation
  * (greedy earliest match per world).
  */
-export function reconcileAll(events: readonly ReceiptEvent[], r: ReceiptRecord): Map<string, Reconciliation> {
+export function reconcileAll(events: readonly ReceiptEvent[], r: ReceiptRecord, opts: ReconcileOptions = {}): Map<string, Reconciliation> {
   const sorted = [...events].sort((a, b) => {
     if (a.occurredAt !== b.occurredAt) {
       if (a.occurredAt === null) return 1;
@@ -192,7 +274,7 @@ export function reconcileAll(events: readonly ReceiptEvent[], r: ReceiptRecord):
   const consumed = new Set<string>();
   const out = new Map<string, Reconciliation>();
   for (const e of sorted) {
-    const res = reconcile(observedChargeFromEvent(e, r), r, consumed);
+    const res = reconcile(observedChargeFromEvent(e, r, opts), r, consumed, opts.cancel ?? NO_CANCEL);
     for (const m of res.matched) consumed.add(consumeKey(m.worldId, m.cashflowId));
     out.set(e.id, res);
   }

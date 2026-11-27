@@ -15,7 +15,8 @@ import { fmtPeriod } from '@sd/ui';
 // ── Status pills (neutral; icon + word) ───────────────────────────────────────────────────────
 export const PILL_TEXT = {
   cancelRequested: 'Cancel requested (not yet confirmed)',
-  cancelConfirmed: 'Cancellation confirmed on page',
+  cancelConfirmed: 'Cancellation confirmation seen on a page',
+  cancelConfirmReported: 'You reported a cancellation confirmation',
   chargeMatches: 'Charge seen: matches terms',
   chargeMismatch: "Charge seen: doesn't match what you saved",
   chargeUnresolved: "Charge seen: can't be matched yet",
@@ -24,14 +25,18 @@ export const PILL_TEXT = {
 } as const;
 export type PillKey = keyof typeof PILL_TEXT;
 export const PILL_ICON: Readonly<Record<PillKey, string>> = {
-  cancelRequested: '…', cancelConfirmed: '✓', chargeMatches: '=', chargeMismatch: '≠', chargeUnresolved: '?', needsInfo: '?', nothing: '–',
+  cancelRequested: '…', cancelConfirmed: '✓', cancelConfirmReported: '✓', chargeMatches: '=', chargeMismatch: '≠', chargeUnresolved: '?', needsInfo: '?', nothing: '–',
 };
 
 /** Status pills from the derived flags and the reconciliations of in-effect charges. */
 export function statusPills(d: DerivedStatus): PillKey[] {
   const out: PillKey[] = [];
   const f = new Set(d.flags);
-  if (f.has('CANCEL_EFFECTIVE_OBSERVED')) out.push('cancelConfirmed');
+  if (f.has('CANCEL_EFFECTIVE_OBSERVED')) {
+    // Provenance decides the words: a user report is never shown as something Square Deal saw.
+    const eff = [...d.timeline, ...d.timeUnknown].filter((e) => e.event.eventType === 'CANCEL_EFFECTIVE_OBSERVED' && e.supersededBy === null && !e.conflict);
+    out.push(eff.length > 0 && eff.every((e) => e.provenance === 'observed') ? 'cancelConfirmed' : 'cancelConfirmReported');
+  }
   else if (f.has('CANCEL_REQUESTED')) out.push('cancelRequested');
   const charges = activeCharges(d);
   if (charges.some((e) => e.reconciliation?.modelConsistency === 'consistent')) out.push('chargeMatches');
@@ -58,6 +63,11 @@ export function draftTarget(d: DerivedStatus): TimelineEntry | null {
   return list[list.length - 1] ?? null;
 }
 
+/** Every in-effect reconciled charge can get a draft (a consistent one gets the "please confirm" template). */
+export function draftable(entry: TimelineEntry): boolean {
+  return entry.event.eventType === 'CHARGE_OBSERVED' && entry.supersededBy === null && !entry.conflict && entry.reconciliation !== null;
+}
+
 // ── Plain words ───────────────────────────────────────────────────────────────────────────────
 const REASON_TEXT: Readonly<Record<ReconReason, string>> = {
   matched_modeled_charge: 'it has the same amount and day as a charge in the terms you saved',
@@ -77,6 +87,9 @@ const REASON_TEXT: Readonly<Record<ReconReason, string>> = {
   model_has_unknowns: 'some amounts in the saved terms were not stated',
   outside_saved_horizon: 'the date is before the saved purchase time or after the period you asked to check',
   no_modeled_charge_matches: 'no charge in the terms you saved has this amount on this day',
+  zone_not_evidenced_day_differs: 'the saved page didn’t state its time zone, and in some time zones the saved charge falls on a different day',
+  after_reported_cancellation: 'it is dated after the cancellation confirmation you reported, so the saved charge it would match should not have happened',
+  cancel_effective_time_unknown: 'you reported a cancellation confirmation without a date, so it is not known whether this charge came after it',
 };
 export const reasonText = (r: ReconReason): string => REASON_TEXT[r];
 
@@ -147,13 +160,19 @@ export function parseUsd(text: string): Money | null {
 
 export type UserReportKind = 'CANCEL_REQUEST_OBSERVED' | 'CANCEL_EFFECTIVE_OBSERVED' | 'CHARGE_OBSERVED';
 
-/** Build a user-report event. Each submission is its own event (two equal charges on one day are both kept). */
+/**
+ * Build a user-report event. A charge submission is always its own event (two equal charges on one
+ * day are both kept). A cancellation report is keyed by its kind and date, so reporting the same
+ * thing twice (a double click, or re-entering it later) collapses to one entry in deriveStatus.
+ * Reports with different dates stay separate and conflict (deriveStatus flags NEEDS_EVIDENCE).
+ */
 export function userReportEvent(receipt: ReceiptRecord, kind: UserReportKind, opts: { occurredAt: Instant | null; amount: Money | null; now: Instant }): ReceiptEvent {
   const id = randomId('evt_');
+  const dedupeKey = kind === 'CHARGE_OBSERVED' ? `user:${id}` : `user:${kind}:${opts.occurredAt ?? 'date_not_given'}`;
   return {
     id, receiptId: receipt.receiptId, eventType: kind, occurredAt: opts.occurredAt, observedAt: opts.now, source: 'user_report',
     evidenceIds: [], amount: kind === 'CHARGE_OBSERVED' ? opts.amount : null, planLabel: kind === 'CHARGE_OBSERVED' ? receipt.planLabel : null,
-    dedupeKey: `user:${id}`, supersedes: null,
+    dedupeKey, supersedes: null,
   };
 }
 

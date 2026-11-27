@@ -96,6 +96,15 @@ async function checkAndSave(el: HTMLElement, c: PanelController): Promise<Elemen
   return sec;
 }
 const pills = (sec: Element) => [...sec.querySelectorAll('.sd-receipt__pills .sd-pill__word')].map((p) => p.textContent);
+function fillText(el: Element, value: string): void {
+  const ta = el.querySelector('textarea');
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+  if (!ta || !setter) throw new Error('no draft textarea');
+  act(() => { setter.call(ta, value); ta.dispatchEvent(new Event('input', { bubbles: true })); });
+}
+/** Site and plan labels as shown in "What you saw" (the draft's only label slots). */
+const shownLabels = (sec: Element): string[] => [...sec.querySelectorAll('.sd-receipt__facts dd')].slice(1, 3).map((d) => d.textContent ?? '');
+const ASK = 'Ask the merchant about this charge';
 async function reportCharge(sec: Element, amount: string, day: string): Promise<void> {
   fill(sec, 'Amount (US dollars)', amount);
   fill(sec, 'Charge date', day);
@@ -132,14 +141,20 @@ describe('panel step 4: saved record, user reports, reconciliation, reminder, dr
     expect(evs.map((e) => [e.eventType, e.source, e.occurredAt])).toEqual([['CANCEL_REQUEST_OBSERVED', 'user_report', '2026-11-27T00:00:00Z']]);
     // A user-reported confirmation (no date given) advances it, still labelled as a report.
     await click(button(sec, 'I saw a cancellation confirmation'));
-    await vi.waitFor(async () => { await flush(); expect(pills(sec)).toContain('Cancellation confirmed on page'); }, WAIT);
+    await vi.waitFor(async () => { await flush(); expect(pills(sec)).toContain('You reported a cancellation confirmation'); }, WAIT);
     expect(pills(sec)).not.toContain('Cancel requested (not yet confirmed)');
+    expect(pills(sec)).not.toContain('Cancellation confirmation seen on a page');
     expect(text(sec)).toContain('Date not given');
+    // Review WP5: the same report again collapses (one entry, the store says duplicate).
+    await click(button(sec, 'I saw a cancellation confirmation'));
+    await vi.waitFor(async () => { await flush(); expect(text(sec)).toContain('You already reported this. Your record is unchanged.'); }, WAIT);
+    expect((await records.loadReceipt(rid ?? '')).events.filter((e) => e.eventType === 'CANCEL_EFFECTIVE_OBSERVED')).toHaveLength(1);
+    expect(sec.querySelectorAll('[data-event-kind="CANCEL_EFFECTIVE_OBSERVED"]')).toHaveLength(1);
     expect(text(sec)).toContain('Everything below is what you reported.');
     expect(text(sec)).not.toMatch(/\bcancell?ed\b/i);
   });
 
-  it('charge matching the disclosed renewal → "matches terms" (pair shown as two statements); no draft button', async () => {
+  it('charge matching the disclosed renewal → "matches terms"; "Ask the merchant" gives a confirm-only draft and a false claim cannot be approved', async () => {
     const { el, controller } = setup();
     const sec = await checkAndSave(el, controller);
     await reportCharge(sec, '119.88', '2026-12-03');
@@ -147,8 +162,44 @@ describe('panel step 4: saved record, user reports, reconciliation, reminder, dr
     expect(text(sec)).toContain('Compared with the terms you saved: this matches');
     // The saved intent said $0 budget / no renewal charge: the second statement says so, separately.
     expect(text(sec)).toContain('Compared with what you asked for: it doesn’t fit');
-    expect(buttons(sec, 'Ask the merchant')).toHaveLength(0);
     expect(text(sec)).not.toMatch(/fraud|scam|illegal|overcharg/i);
+    // Review WP5 (F37): the consistent path. The disclosed renewal never becomes a claim.
+    await click(button(sec, ASK));
+    const ta = sec.querySelector('textarea');
+    if (!ta) throw new Error('no draft');
+    expect(ta.value).toContain('I noticed a charge of $119.88 on 3 Dec 2026 (UTC). It appears to match the terms I saved at purchase.');
+    expect(ta.value).toContain('Could you please confirm that this charge relates to my');
+    expect(ta.value).not.toMatch(/doesn't match|never|not disclosed|without|unauthori[sz]ed|refund/i);
+    expect(button(sec, 'Copy').disabled).toBe(true);
+    fillText(sec, `${ta.value}\nYou never disclosed the renewal.`);
+    await flush();
+    expect(button(sec, 'Approve this text').disabled).toBe(true);
+    expect(text(sec)).toContain('This text can’t be approved');
+    expect(button(sec, 'Copy').disabled).toBe(true);
+    await click(button(sec, 'Start again'));
+    await flush();
+    expect(button(sec, 'Approve this text').disabled).toBe(false);
+  });
+
+  it('review WP5: a charge after a reported effective cancellation is never "matches terms"', async () => {
+    const { el, controller } = setup();
+    const sec = await checkAndSave(el, controller);
+    fill(sec, 'When it happened (optional)', '2026-12-01');
+    await click(button(sec, 'I saw a cancellation confirmation'));
+    await vi.waitFor(async () => { await flush(); expect(pills(sec)).toContain('You reported a cancellation confirmation'); }, WAIT);
+    await reportCharge(sec, '119.88', '2026-12-03');
+    expect(pills(sec)).not.toContain('Charge seen: matches terms');
+    expect(text(sec)).toContain('it is dated after the cancellation confirmation you reported');
+    await click(button(sec, ASK));
+    expect(sec.querySelector('textarea')?.value).not.toContain('It appears to match the terms I saved at purchase.');
+  });
+
+  it('review WP5: the saved cancellation deadline is shown (same arithmetic as the reminder)', async () => {
+    const { el, controller } = setup();
+    const sec = await checkAndSave(el, controller);
+    expect(text(sec)).toContain('Cancellation deadline by the saved terms: 3 Dec 2026, 00:00 UTC');
+    expect(text(sec)).toContain('Latest time a cancellation request should still count: 29 Nov 2026, 23:59:59 UTC');
+    expect(text(sec)).toContain('the merchant has not confirmed it');
   });
 
   it('one-time purchase charged again → "doesn\'t match what you saved" + a grounded, read-only draft with Copy', async () => {
@@ -157,16 +208,18 @@ describe('panel step 4: saved record, user reports, reconciliation, reminder, dr
     expect(text(sec)).toContain('Repeating charge: none (the page said so)');
     await reportCharge(sec, '49.00', '2026-11-26'); // the purchase charge itself
     expect(pills(sec)).toEqual(['Charge seen: matches terms']);
-    expect(buttons(sec, 'Ask the merchant')).toHaveLength(0);
+    expect(buttons(sec, ASK)).toHaveLength(1);
     await reportCharge(sec, '49.00', '2026-11-29'); // the same one-time amount again, three days later
     expect(pills(sec)).toEqual(['Charge seen: matches terms', "Charge seen: doesn't match what you saved"]);
     expect(text(sec)).toContain('this doesn\'t match what you saved — no charge in the terms you saved has this amount on this day');
     expect(text(sec)).toContain('That alone doesn’t show anything is wrong');
     expect(text(sec)).not.toMatch(/fraud|scam|illegal|overcharg|double.?charg/i);
-    await click(button(sec, 'Ask the merchant'));
+    const second = buttons(sec, ASK)[1];
+    if (!second) throw new Error('no second draft button');
+    await click(second);
     const ta = sec.querySelector('textarea');
     if (!ta) throw new Error('no draft');
-    expect(ta.readOnly).toBe(true);
+    expect(ta.readOnly).toBe(false); // editable until approved
     const draft = ta.value;
     expect(draft).toContain('I noticed a charge of $49.00 on 29 Nov 2026 (UTC). It doesn\'t match what I saved');
     expect(draft).not.toMatch(/https?:|www\.|@/);
@@ -179,13 +232,29 @@ describe('panel step 4: saved record, user reports, reconciliation, reminder, dr
     expect(amounts.length).toBeGreaterThan(0);
     for (const a of amounts) expect(facts.some((f) => f.includes(a))).toBe(true);
     expect(dates.sort()).toEqual(['26 Nov 2026', '29 Nov 2026']);
-    expect(checkDraftGrounded(draft, { strings: facts, labels: [] }).ok).toBe(true);
+    expect(checkDraftGrounded(draft, { strings: facts, labels: shownLabels(sec) }).ok).toBe(true);
+    // F37 approve → freeze → edit → re-approve. Copy only for the approved text.
+    expect(button(sec, 'Copy').disabled).toBe(true);
+    expect(text(sec)).toContain('Not approved yet.');
+    await click(button(sec, 'Approve this text'));
+    await vi.waitFor(async () => { await flush(); expect(text(sec)).toContain('Approved and frozen.'); }, WAIT);
+    expect(ta.readOnly).toBe(true);
+    expect(button(sec, 'Copy').disabled).toBe(false);
+    await click(button(sec, 'Edit text'));
+    expect(ta.readOnly).toBe(false);
+    const edited = draft.replace('\n\nThank you.', '');
+    fillText(sec, edited);
+    await flush();
+    expect(text(sec)).toContain('Changed since you approved it. Approve it again to copy.');
+    expect(button(sec, 'Copy').disabled).toBe(true);
+    await click(button(sec, 'Approve again')); // removing a template line keeps only grounded text
+    await vi.waitFor(async () => { await flush(); expect(button(sec, 'Copy').disabled).toBe(false); }, WAIT);
     // Copy: clipboard written inside the click.
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     await click(button(sec, 'Copy'));
     await flush();
-    expect(writeText).toHaveBeenCalledWith(draft);
+    expect(writeText).toHaveBeenCalledWith(edited);
     expect(text(sec)).toContain('Copied.');
     // No clipboard API → the text is selected instead.
     Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
@@ -202,8 +271,8 @@ describe('panel step 4: saved record, user reports, reconciliation, reminder, dr
     await reportCharge(sec, '5.00', '2026-11-29');
     expect(pills(sec)).toEqual(["Charge seen: can't be matched yet"]);
     expect(text(sec)).toContain('Square Deal can\'t tell yet');
-    expect(buttons(sec, 'Ask the merchant')).toHaveLength(1);
-    await click(button(sec, 'Ask the merchant'));
+    expect(buttons(sec, ASK)).toHaveLength(1);
+    await click(button(sec, ASK));
     expect(sec.querySelector('textarea')?.value).toContain('I could not match it to the purchase I saved');
   });
 
@@ -213,7 +282,7 @@ describe('panel step 4: saved record, user reports, reconciliation, reminder, dr
     await reportCharge(sec, '5.00', '2026-11-20');
     expect(pills(sec)).toContain("Charge seen: can't be matched yet");
     expect(text(sec)).toContain('the date is before the saved purchase time');
-    expect(buttons(sec, 'Ask the merchant')).toHaveLength(1);
+    expect(buttons(sec, ASK)).toHaveLength(1);
   });
 
   it('invalid amount is refused with a plain reason and nothing is recorded', async () => {

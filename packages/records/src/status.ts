@@ -20,10 +20,12 @@
  *    'observed' or 'user_report' (labelled) advances completion.
  *  - 'simulated' events are excluded from real receipts (and rejected by the real store).
  */
-import { ReceiptEventSchema, type ReceiptEvent, type ReceiptStatusFlag } from '@sd/domain';
+import { ReceiptEventSchema, epochSec, type Instant, type ReceiptEvent, type ReceiptStatusFlag } from '@sd/domain';
 import { canonicalJson } from './util.js';
-import { reconcileAll, type Reconciliation } from './reconcile.js';
+import { reconcileAll, type CancelContext, type Reconciliation } from './reconcile.js';
 import type { ReceiptRecord } from './receipt.js';
+import { computeReminder, reminderInputFromReceipt } from './ics.js';
+import { resolveTimeRef } from './zone.js';
 
 export type TimelineEntry = {
   event: ReceiptEvent;
@@ -56,14 +58,68 @@ export type DerivedStatus = {
   timeUnknown: TimelineEntry[];
   /** Effective cancellation instant if exactly one active effective event with a known time exists. */
   cancelEffectiveAt: string | null;
+  /** Cancellation cutoff and latest safe request time from the saved terms (needs `receipt`). */
+  deadline: CancelDeadline;
   warnings: StatusWarning[];
 };
+
+/**
+ * The saved cancellation deadline, by the same arithmetic as the calendar reminder (ics.ts
+ * reminderInputFromReceipt + computeReminder with no buffer) and zone.ts resolveTimeRef: without an
+ * evidenced merchant zone a calendar cutoff is a range over every zone. `latestSafeRequest` is the
+ * latest instant a request should still count (cutoff − max processing − strictness), earliest
+ * over all zones; null with a reason when it cannot be computed. Advisory only: a saved term, never
+ * a merchant confirmation. `passed` needs `now`.
+ */
+export type CancelDeadline =
+  | { kind: 'no_receipt' }
+  | { kind: 'none' }
+  | { kind: 'unknown'; reason: 'not_stated' | 'several_readings' | 'conflicting' }
+  | {
+    kind: 'known';
+    cutoff: { earliest: Instant; latest: Instant; exact: boolean };
+    latestSafeRequest: Instant | null;
+    latestSafeRequestUnknown: 'processing_unknown' | null;
+    assumptions: string[];
+    passed: 'yes' | 'no' | 'maybe' | 'now_not_given';
+  };
+
+const EPOCH = '1970-01-01T00:00:00Z';
+/** Derive the saved cancellation deadline (pure; exported for the ledger-free callers and tests). */
+export function cancelDeadline(r: ReceiptRecord, now?: Instant): CancelDeadline {
+  const f = r.cancellation.cutoff;
+  if (f.kind === 'not_applicable') return { kind: 'none' };
+  if (f.kind === 'alternatives') return { kind: 'unknown', reason: 'several_readings' };
+  if (f.kind === 'conflict') return { kind: 'unknown', reason: 'conflicting' };
+  if (f.kind !== 'observed' && f.kind !== 'derived') return { kind: 'unknown', reason: 'not_stated' };
+  const b = resolveTimeRef(f.value, r.purchaseAt, r.decision.zone, r.decision.zoneEvidenced);
+  const req = computeReminder(reminderInputFromReceipt(r, { bufferSec: '0', dtstamp: EPOCH }));
+  let passed: 'yes' | 'no' | 'maybe' | 'now_not_given' = 'now_not_given';
+  if (now !== undefined) {
+    const n = epochSec(now);
+    passed = n >= epochSec(b.latest) ? 'yes' : n < epochSec(b.earliest) ? 'no' : 'maybe';
+  }
+  return {
+    kind: 'known', cutoff: { earliest: b.earliest, latest: b.latest, exact: b.exact },
+    latestSafeRequest: req.ok ? req.at : null,
+    latestSafeRequestUnknown: req.ok ? null : req.reason === 'processing_unknown' ? 'processing_unknown' : null,
+    assumptions: req.ok ? req.assumptions : [],
+    passed,
+  };
+}
 
 export type DeriveOptions = {
   /** Receipt the events belong to; enables reconciliation-based flags (renewal/discrepancy). */
   receipt?: ReceiptRecord;
   /** 'real' (default) excludes simulated events; 'demo' admits them (synthetic demo store only). */
   mode?: 'real' | 'demo';
+  /**
+   * The caller stores user-reported dates as the start of that day in the receipt zone (the panel's
+   * convention): such charges are reconciled as whole-day observations. See ReconcileOptions.
+   */
+  userReportDays?: boolean;
+  /** Explicit clock, used only for `deadline.passed`. */
+  now?: Instant;
 };
 
 const FLAG_ORDER: ReceiptStatusFlag[] = ['DRAFT', 'PURCHASE_REPORTED', 'ACTIVE_OBSERVED', 'CANCEL_REQUESTED', 'CANCEL_EFFECTIVE_OBSERVED', 'RENEWAL_OBSERVED', 'DISCREPANCY_CANDIDATE', 'RESOLVED_OBSERVED', 'NEEDS_EVIDENCE'];
@@ -145,14 +201,7 @@ export function deriveStatus(input: readonly unknown[], opts: DeriveOptions = {}
   }
   const active = kept.filter((e) => inEffect.has(e.id) && e.eventType !== 'CORRECTION_RECORDED' && !conflicted.has(e.id));
 
-  // 5. Reconciliation of active observed charges (in occurrence order) when the receipt is known.
-  const recs = new Map<string, Reconciliation>();
-  if (opts.receipt) {
-    const charges = active.filter((e) => e.eventType === 'CHARGE_OBSERVED');
-    for (const [id, r] of reconcileAll(charges, opts.receipt)) recs.set(id, r);
-  }
-
-  // 6. Flags.
+  // 5. Flags.
   const flags = new Set<ReceiptStatusFlag>();
   const has = (t: ReceiptEvent['eventType']): ReceiptEvent[] => active.filter((e) => e.eventType === t);
   const effective = has('CANCEL_EFFECTIVE_OBSERVED').filter((e) => e.source === 'observed' || e.source === 'user_report' || mode === 'demo');
@@ -173,6 +222,16 @@ export function deriveStatus(input: readonly unknown[], opts: DeriveOptions = {}
     for (const e of effective) if (e.occurredAt === null) { warnings.push({ kind: 'cancel_effective_time_unknown', id: e.id }); flags.add('NEEDS_EVIDENCE'); }
     if (known.length > 1) { warnings.push({ kind: 'conflicting_effective_times', ids: effective.map((e) => e.id) }); flags.add('NEEDS_EVIDENCE'); }
     else if (known.length === 1 && effective.every((e) => e.occurredAt !== null)) cancelEffectiveAt = known[0] ?? null;
+  }
+  // 6. Reconciliation of active observed charges (in occurrence order) when the receipt is known. The
+  //    effective cancellation is an input (review WP5): a modeled charge after it no longer explains
+  //    an observed charge; with an effective cancellation of unknown time none after purchase does.
+  const recs = new Map<string, Reconciliation>();
+  if (opts.receipt) {
+    const charges = active.filter((e) => e.eventType === 'CHARGE_OBSERVED');
+    const provenance = effective.every((e) => e.source === 'observed') ? 'observed' : effective.some((e) => e.source === 'simulated') ? 'simulated' : 'user_report';
+    const cancel: CancelContext = effective.length === 0 ? { kind: 'none' } : cancelEffectiveAt !== null ? { kind: 'known', at: cancelEffectiveAt, provenance } : { kind: 'unknown' };
+    for (const [id, r] of reconcileAll(charges, opts.receipt, { cancel, userReportDays: opts.userReportDays === true })) recs.set(id, r);
   }
   const discrepancies: ReceiptEvent[] = [];
   for (const e of has('CHARGE_OBSERVED')) {
@@ -200,5 +259,6 @@ export function deriveStatus(input: readonly unknown[], opts: DeriveOptions = {}
   const timeUnknown = kept.filter((e) => e.occurredAt === null).sort(recordedCmp).map(entry);
   // Warnings are a set (duplicated input must not duplicate warnings), in canonical order.
   const uniq = [...new Map(warnings.map((w) => [canonicalJson(w), w])).entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([, w]) => w);
-  return { flags: FLAG_ORDER.filter((f) => flags.has(f)), timeline, timeUnknown, cancelEffectiveAt, warnings: uniq };
+  const deadline: CancelDeadline = opts.receipt ? cancelDeadline(opts.receipt, opts.now) : { kind: 'no_receipt' };
+  return { flags: FLAG_ORDER.filter((f) => flags.has(f)), timeline, timeUnknown, cancelEffectiveAt, deadline, warnings: uniq };
 }

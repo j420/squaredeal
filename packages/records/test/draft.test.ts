@@ -1,7 +1,8 @@
 /** F37/F20 thin: local template draft from facts only; never accusatory, never ungrounded. */
 import { describe, expect, it } from 'vitest';
 import {
-  BANNED_DRAFT_WORDS, approveDraft, buildRequestDraft, checkDraftGrounded, isApprovalCurrent, reconcile, type ObservedCharge,
+  BANNED_DRAFT_WORDS, LOCAL_DRAFT_LINES, approveDraft, buildRequestDraft, checkDraftGrounded, checkDraftLexical, isApprovalCurrent, reconcile,
+  type ObservedCharge,
 } from '../src/index.js';
 import { QUOTE_INTRO, QUOTE_ONE, receiptFor, usd } from './fixtures.js';
 
@@ -86,7 +87,9 @@ describe('F37/F20 local request draft', () => {
     const g = checkDraftGrounded('Hello 1 2 3', { strings: [], labels: ['1'] });
     expect(g.ok).toBe(false);
     expect(checkDraftGrounded('Pay 12 now', { strings: ['12'], labels: ['Shop'] })).toEqual({ ok: false, reason: 'ungrounded number or date' });
-    expect(checkDraftGrounded('Shop Plus', { strings: [], labels: ['Shop Plus'] })).toEqual({ ok: true });
+    // The lexical layer alone accepts a bare label; the line allowlist does not (not a template line).
+    expect(checkDraftLexical('Shop Plus', { strings: [], labels: ['Shop Plus'] })).toEqual({ ok: true });
+    expect(checkDraftGrounded('Shop Plus', { strings: [], labels: ['Shop Plus'] }).ok).toBe(false);
   });
 
   it('approval is bound to the exact text: any edit requires re-approval', async () => {
@@ -94,5 +97,86 @@ describe('F37/F20 local request draft', () => {
     const a = await approveDraft(d.text);
     expect(await isApprovalCurrent(a, d.text)).toBe(true);
     expect(await isApprovalCurrent(a, d.text.replace('Hello,', 'Hi,'))).toBe(false);
+  });
+});
+
+describe('F20 sentence/line grounding (ADR-0008)', () => {
+  const consistent = () => draftFor('intro', charge(1499, '2027-02-26T15:00:00Z', 'plus_monthly')).d;
+  const reasonOf = (text: string, facts: Parameters<typeof checkDraftGrounded>[1]) => {
+    const g = checkDraftGrounded(text, facts);
+    return g.ok ? 'ok' : g.reason;
+  };
+
+  it('every draft buildRequestDraft makes (all kinds, all charge phrasings) passes', () => {
+    const cases: ObservedCharge[] = [
+      charge(1499, '2027-02-26T15:00:00Z', 'plus_monthly'), charge(1498, '2027-02-26T15:00:00Z', 'plus_monthly'),
+      charge(1499, null, 'plus_monthly'), { ...charge(1499, '2027-02-26T15:00:00Z', null), amount: null }, { ...charge(1, null, null), amount: null },
+    ];
+    for (const c of cases) for (const k of ['intro', 'onetime'] as const) {
+      const { d } = draftFor(k, c);
+      expect(checkDraftGrounded(d.text, d.facts)).toEqual({ ok: true });
+    }
+  });
+
+  it('negatives: an accusation without any digit or banned word passes the lexical layer but is rejected', () => {
+    const d = consistent();
+    const accusations = [
+      'You never disclosed the renewal.',
+      'You did not tell me about this renewal.',
+      'The renewal was hidden from me.',
+      'I was charged without my consent.',
+      'This charge was not authorised by me.',
+      'You took money you were not entitled to.',
+      'I want my money back right away.',
+    ];
+    for (const a of accusations) {
+      expect(checkDraftLexical(`${d.text}\n${a}`, d.facts), a).toEqual({ ok: true });
+      expect(reasonOf(`${d.text}\n${a}`, d.facts), a).toMatch(/^line \d+ is not a template line/);
+    }
+  });
+
+  it('negatives: an extra sentence appended inside a template line, a paraphrase and a reordering are rejected', () => {
+    const d = consistent();
+    const line = 'It appears to match the terms I saved at purchase.';
+    expect(reasonOf(d.text.replace(line, `${line} You never disclosed the renewal.`), d.facts)).toMatch(/not a template line/);
+    expect(reasonOf(d.text.replace(line, 'It seems to match the terms I saved at purchase.'), d.facts)).toMatch(/not a template line/);
+    expect(reasonOf(d.text.replace(line, "It doesn't match what I saved when I made this purchase."), d.facts)).toBe('ok'); // another template line: still only template text
+    expect(reasonOf(d.text.replace('Hello,', 'Hello, you never disclosed the renewal,'), d.facts)).toMatch(/not a template line/);
+  });
+
+  it('negatives: an edited amount or date in a template slot is rejected (slots take whole facts only)', () => {
+    const d = consistent();
+    expect(reasonOf(d.text.replace('$14.99 on', '$14.98 on'), d.facts)).not.toBe('ok');
+    expect(reasonOf(d.text.replace('$14.99 on', '$14.99 extra on'), d.facts)).toMatch(/not a template line/);
+    // a label cannot fill a fact slot and a fact cannot fill a label slot
+    const swapped = d.text.replace('$14.99 on', 'Plus monthly on');
+    expect(reasonOf(swapped, d.facts)).toMatch(/not a template line/);
+  });
+
+  it('quoted lines must be exactly a saved fact; an unquoted or altered quote is rejected', () => {
+    const d = consistent();
+    expect(d.text).toContain(`"${QUOTE_INTRO}"`);
+    expect(reasonOf(d.text.replace(`"${QUOTE_INTRO}"`, QUOTE_INTRO), d.facts)).toMatch(/not a template line/);
+    expect(reasonOf(d.text.replace(`"${QUOTE_INTRO}"`, `"${QUOTE_INTRO} (hidden in small print)"`), d.facts)).toMatch(/not a template line/);
+    // removing whole lines keeps only template text: accepted
+    expect(reasonOf(d.text.split('\n').filter((l) => !l.startsWith('"')).join('\n'), d.facts)).toBe('ok');
+  });
+
+  it('currency and abbreviation punctuation cannot be used to split a sentence into a fact-only one', () => {
+    const d = consistent();
+    expect(reasonOf(`${d.text}\n"$14.99" e.g. undisclosed.`, d.facts)).toMatch(/not a template line/);
+    expect(reasonOf(`${d.text}\n"$14.99"`, d.facts)).toBe('ok'); // a verbatim fact in quotes and nothing else
+  });
+
+  it('fails closed on structure: CR, multi-line facts, empty facts, oversize drafts', () => {
+    const d = consistent();
+    expect(reasonOf(d.text.replace(/\n/g, '\r\n'), d.facts)).toBe('carriage return in draft');
+    expect(reasonOf(d.text, { ...d.facts, strings: [...d.facts.strings, 'a\nb'] })).toBe('fact is empty or spans lines');
+    expect(reasonOf(d.text, { ...d.facts, strings: [...d.facts.strings, ''] })).toBe('fact is empty or spans lines');
+    expect(reasonOf('Thank you.\n'.repeat(70), d.facts)).toBe('too many lines');
+  });
+
+  it('the template allowlist contains no banned wording and no digits', () => {
+    for (const t of LOCAL_DRAFT_LINES) for (const p of t) if (typeof p === 'string') { expect(p).not.toMatch(BANNED_DRAFT_WORDS); expect(p).not.toMatch(/\d/); }
   });
 });

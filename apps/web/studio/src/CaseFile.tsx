@@ -13,9 +13,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { InferenceOutcome, Instant } from '@sd/domain';
 import {
-  C3_REVIEW_CASE_FILE, C3_SYNTHETIC_CASES, c3Document, c3DraftFacts, checkC3Payload, validateC3Choice, type C3Output, type C3Payload,
+  C3_REVIEW_CASE_FILE, C3_SYNTHETIC_CASES, C3_TEMPLATES, c3Document, c3DraftFacts, checkC3Payload, validateC3Choice, type C3Output, type C3Payload,
 } from '@sd/ai-cloud';
-import { approveDraft, checkDraftGrounded, isApprovalCurrent, type DraftApproval } from '../../../../packages/records/src/draft.js';
+import {
+  approveDraft, checkDraftGrounded, isApprovalCurrent, type DraftApproval, type DraftLineTemplate,
+} from '../../../../packages/records/src/draft.js';
 import type { CloudStatus } from './firebase.js';
 import { toInstant, type Generator } from './logic.js';
 
@@ -55,12 +57,24 @@ export async function reviewCaseFile(gen: Generator, approval: Approval, json: s
   return { ...base, verdict: groundDraft(outcome.value, check.payload) };
 }
 
+/**
+ * The C3 template lines for the records grounding filter (ADR-0008): the fixed letter frame and each
+ * code-owned template body as one line, slots as facts. Written out here independently of the C3
+ * renderer, so a renderer change that adds text fails closed (the draft is rejected).
+ */
+export const C3_DRAFT_LINES: readonly DraftLineTemplate[] = [
+  ['Hello,'],
+  ['I am writing about my ', { slot: 'label' }, ' with ', { slot: 'label' }, '.'],
+  ...C3_TEMPLATES.map((t) => t.body.map((p) => (typeof p === 'string' ? p : { slot: 'fact' as const }))),
+  ['Thank you.'],
+];
+
 /** Both filters, always: the C3 validator and the records grounding filter (cited facts only). */
 export function groundDraft(out: unknown, payload: C3Payload): C3Verdict {
   const v = validateC3Choice(out, payload);
   if (!v.ok) return v;
   // Belt and braces: the code-rendered text must also pass the records grounding filter.
-  const g = checkDraftGrounded(v.text, c3DraftFacts(payload, v.cited));
+  const g = checkDraftGrounded(v.text, c3DraftFacts(payload, v.cited), C3_DRAFT_LINES);
   return g.ok ? { ok: true, templateId: v.templateId, text: v.text, cited: v.cited } : { ok: false, reasons: [`grounding: ${g.reason}`] };
 }
 
