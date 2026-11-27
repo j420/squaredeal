@@ -25,8 +25,29 @@ import { sentenceSpans } from './text.js';
 export const PROMISE_PHRASE_KINDS = ['cancel_anytime'] as const;
 export type PromisePhraseKind = (typeof PROMISE_PHRASE_KINDS)[number];
 
-/** Exact phrases, longest first so the widest match wins. Matched case-insensitively on whole words. */
-export const CANCEL_ANYTIME_PHRASES = ['you can cancel at any time', 'cancel at any time', 'cancel anytime'] as const;
+/**
+ * Exact phrases (finite, reviewed list), longest first so the widest match wins. Matched
+ * case-insensitively on whole words. WP3 variants: "cancel any time", "cancel at anytime",
+ * "cancel whenever you like/want", "cancel whenever" (e.g. "No commitment, cancel whenever").
+ */
+export const CANCEL_ANYTIME_PHRASES = [
+  'you can cancel whenever you like', 'you can cancel whenever you want', 'you can cancel at any time',
+  'cancel whenever you like', 'cancel whenever you want', 'cancel at any time', 'cancel at anytime', 'cancel any time', 'cancel anytime', 'cancel whenever',
+] as const;
+
+/**
+ * Fail closed on unknown qualifier tokens next to the promise (WP3, F03): every other word of the
+ * promise's sentence must be in this finite neutral list ("no commitment" is allowed only outside the
+ * promise's own clause, where negation is checked separately). Anything else ("Platinum holders can
+ * cancel anytime", "Cancel anytime in Quebec", "cancel whenever, Ontario") may scope the promise to
+ * an audience, region or review we do not recognise, so no promise is extracted.
+ */
+export const PROMISE_NEUTRAL_WORDS: ReadonlySet<string> = new Set([
+  'you', 'can', 'and', 'also', 'simply', 'easily', 'just', 'still', 'so', 'then',
+  'online', 'in', 'from', 'via', 'through', 'with', 'on', 'your', 'the', 'a', 'our', 'one', 'click', 'clicks', 'few', 'tap', 'taps',
+  'account', 'settings', 'page', 'app', 'website', 'profile', 'dashboard', 'seconds', 'minutes', 'yourself', 'self-service',
+  'no', 'commitment', 'commitments', 'contract', 'contracts', 'required', 'needed',
+]);
 
 export type ExtractedPromise = {
   /** Deterministic id: evidence id + ordinal of the promise within it. */
@@ -38,7 +59,7 @@ export type ExtractedPromise = {
   phrase: string;
 };
 
-export type PromiseSkipReason = 'hidden' | 'user_note' | 'negated' | 'hedged' | 'question' | 'quoted' | 'other_scope' | 'unscoped' | 'too_long';
+export type PromiseSkipReason = 'hidden' | 'user_note' | 'negated' | 'hedged' | 'question' | 'quoted' | 'other_scope' | 'unscoped' | 'too_long' | 'unknown_qualifier';
 export type PromiseSkip = { evidenceId: string; reason: PromiseSkipReason };
 
 export type PromiseExtraction = { promises: ExtractedPromise[]; skipped: PromiseSkip[] };
@@ -186,6 +207,9 @@ export function extractPromises(capture: CaptureResult, evidence: readonly Evide
       if (HEDGE_RE.test(sentence) || scoped(sentence)) { skip('hedged'); continue; }
       const sc = scopeOf(snippet, capture, byOrder);
       if (sc.reason) { skip(sc.reason); continue; }
+      // Whole sentence, not only the clause: "Cancel whenever, Ontario." puts the qualifier after a comma.
+      const otherWords = `${sentence.slice(0, a)} ${sentence.slice(b)}`.toLowerCase().match(/[\p{L}\p{N}'’-]+/gu) ?? [];
+      if (otherWords.some((w) => !PROMISE_NEUTRAL_WORDS.has(w))) { skip('unknown_qualifier'); continue; }
       if (sentence.length > MAX_QUOTE) { skip('too_long'); continue; }
       const ref = { evidenceId: ev.id, quote: sentence, start: sp.start, end: sp.end };
       if (!checkRef(ref, registry).ok) continue; // defensive: never emit a quote that does not validate

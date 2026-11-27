@@ -56,10 +56,9 @@ describe('F03 extractPromises', () => {
   });
 
   it.each([
-    'Cancel whenever you like.',
+    // WP3 (F03): "Cancel whenever you like." and "Cancel any time." are now reviewed variants (see wp3-promises.test.ts).
     'You are free to stop your membership at any point.',
     'You may cancel your plan at your convenience.',
-    'Cancel any time.', // not one of the exact phrases ("any time" without "at")
     'Cancellation is possible anytime.',
     'Precancel anytimes are not a thing.',
   ])('paraphrase / near miss "%s" → no promise', async (text) => {
