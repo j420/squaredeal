@@ -8,7 +8,9 @@
  *   panel → content : `sd.captureSelection` (SelectionRequestSchema, strict; F08) → reply SelectionResult
  *                     (the user's own current selection only; see selection.ts)
  *   content → panel : `sd.revisionChanged` (RevisionChangedSchema) after a debounced mutation
- *                     changes the semantic revision.
+ *                     changes the semantic revision, and once on `pagehide` (navigation, reload,
+ *                     tab close or bfcache) with a page-left revision keyed to the last captured
+ *                     revision (pageLeftRevision), so a check in flight or a shown result goes stale.
  *   panel → content : `sd.showOnPage` (ShowOnPageRequestSchema, strict; F25) → reply { status }
  *                     (read-only: sets the document Selection to the unique exact quote and scrolls
  *                     to it, only at the same revision; see show-on-page.ts)
@@ -33,6 +35,7 @@ import { createActionModule } from './action.js';
 import { readSelection } from './selection.js';
 import { showOnPage } from './show-on-page.js';
 import { docElement } from './dom.js';
+import { pageLeftRevision } from './page-left.js';
 
 /** Build-time constant (content.build.mjs `demoStoreOrigins`); [] unless the build names the store origin. */
 declare const __SD_DEMO_STORE_ORIGINS__: readonly string[];
@@ -114,7 +117,17 @@ function install(): void {
     if (timer) { clearTimeout(timer); timer = null; }
     EventTarget.prototype.removeEventListener.call(document, 'change', onChange, true);
   };
-  globalThis.addEventListener('pagehide', stopObserving);
+  // F19: leaving the captured document (navigation, reload, close, bfcache) invalidates what the
+  // panel holds for it. Sent synchronously in the handler; no new permission. After this the
+  // document reports nothing until it is captured again (a bfcache restore needs a new check).
+  const onPageHide = (): void => {
+    stopObserving();
+    if (lastRevision === null) return;
+    const msg = RevisionChangedSchema.safeParse({ type: 'sd.revisionChanged', revision: pageLeftRevision(lastRevision) });
+    lastRevision = null;
+    if (msg.success) chrome.runtime.sendMessage(msg.data).catch(() => undefined); // no listener → ignore
+  };
+  globalThis.addEventListener('pagehide', onPageHide);
 
   const action = createActionModule(document, SNAPSHOT_OPTS, () => Date.now(), instantNow);
 
