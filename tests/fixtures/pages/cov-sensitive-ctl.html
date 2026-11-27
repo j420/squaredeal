@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>COV sensitive ctl (fictional)</title><link rel="stylesheet" href="/fixture.css"></head>
+<body>
+<!-- FICTIONAL merchant, synthetic content only (ADR-0010 v3.2 coverage gaps): control: a prefilled personal-data field (email) is never tested, so it does not count. -->
+<main>
+  <h1>Annual membership</h1>
+  <p class="price">Try 7 days free, then $119.88 per year</p>
+  <p><input type="email" readonly value="member@example.test" aria-label="Signed in as"></p>
+  <p><input type="tel" disabled value="5550100" aria-label="Phone"></p>
+  <p><input type="text" readonly autocomplete="email" name="contact" value="member@example.test" aria-label="Contact"></p>
+  <p><input type="email" placeholder="you@example.test" aria-label="Receipt email"></p>
+  <p><textarea name="address" autocomplete="street-address" readonly aria-label="Address">1 Fictional Way</textarea></p>
+  <p class="total" id="total">Due today: $0.00</p>
+  <p class="terms">Your membership renews automatically each year. Cancel before your trial ends to avoid being charged.</p>
+  <p class="terms">Cancellation requests are processed within 72 hours. Cancellation takes effect when processing is complete.</p>
+  <p class="terms">You keep access until the end of your trial or billing period.</p>
+  <p class="notice">Price includes all taxes and fees.</p>
+  <p class="notice">All times are UTC.</p>
+  <button type="button">Start free trial</button>
+</main>
+<footer><p>Brightline is a fictional product used for testing.</p></footer>
+</body>
+</html>

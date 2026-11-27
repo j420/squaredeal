@@ -96,7 +96,7 @@ const CASES: [string, 'unread' | 'hidden' | 'incomplete', string | null][] = [
   ['cov-imginput.html', 'unread', 'cov-imginput-ctl.html'],
 ];
 // Privacy control: a prefilled personal-data field is never tested and never counts.
-const EXTRA_CONTROLS = ['cov-email-ctl.html'];
+const EXTRA_CONTROLS = ['cov-email-ctl.html', 'cov-sensitive-ctl.html'];
 
 for (const [page, kind, ctl] of CASES) {
   test(`${kind}: ${page} — counted; the panel shows no definite $119.88 renewal`, async () => {

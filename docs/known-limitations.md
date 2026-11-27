@@ -244,7 +244,8 @@ This is deliberately fail-closed:
   not count.
 - **v3.2 also counts:**
   - the merchant default of an editable text field or textarea (only checked for presence; never what you typed, and
-    never personal-data fields);
+    personal-data fields such as email, phone or password are never tested on any channel. A page that copies typed text
+    into the field's value attribute can make a typed word count for presence, which only changes the local result);
   - `display:contents` and empty editable hosts' generated text, and CSS `quotes`;
   - `<foreignObject>` and `<object>` fallback text;
   - text clipped to a box smaller than its font size;

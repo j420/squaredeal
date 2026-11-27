@@ -144,10 +144,11 @@ and the capture stays read-only.
 1. **Editable fields.** A rendered text `<input>` or `<textarea>` counts when it still holds the merchant's default
    (`value === defaultValue`) and that default has a letter or digit.
    - Text the user typed (`value !== defaultValue`) is never tested.
-   - Personal-data fields are skipped: password, email and tel types, and personal-data autocomplete tokens or names.
+   - Personal-data fields are never tested on ANY channel (value, readonly/disabled value, placeholder, or emptiness): password, email and tel types, and personal-data autocomplete tokens or names (bounded review of v3.2; control `cov-sensitive-ctl`).
    - A textarea is not skipped for its tag alone, as `excludedSensitiveFields` does; only its name and autocomplete
      decide. The review's own textarea probe needed this.
-   - Readonly and disabled fields count on any worded value, as in v3.1.
+   - Readonly and disabled non-personal fields count on any worded value, as in v3.1.
+   - Known limit: a page that mirrors typed text into the `value` attribute (e.g. a controlled input) makes `value === defaultValue`, so a word the user typed can switch the local result to "couldn't be read". Only presence is tested; the text is never kept, logged or sent.
 2. **Pseudo content.**
    - A `display:contents` host's `::before`/`::after` is checked before the walk skips it.
    - `open-quote`/`close-quote` resolve through the computed `quotes`, and any quote string with a letter or digit counts.

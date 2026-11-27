@@ -381,11 +381,14 @@ function unreadContentOf(el: Element, tag: string): number {
     if (type === 'button' || type === 'submit' || type === 'reset') return countsAsHiddenText(inputValue(i)) ? 1 : 0;
     if (type === 'image') return countsAsHiddenText(attr(i, 'alt') ?? '') ? 1 : 0;
     if (!TEXT_INPUT_TYPES.has(type)) return 0;
+    // Personal-data fields (password/email/tel, personal autocomplete or names) are never tested at all:
+    // not their value, not their placeholder, not whether they are empty.
+    if (isSensitiveNamedField(i)) return 0;
     const value = inputValue(i);
     // A readonly/disabled field shows merchant text; an editable one only while it still holds the
     // merchant's default (never anything the user typed). Personal-data fields are never tested.
     // Only presence is tested; the string is never kept or emitted.
-    const merchantValue = (inputReadOnly(i) || inputDisabled(i) || (!isSensitiveNamedField(i) && value === inputDefaultValue(i))) && HAS_WORD.test(value);
+    const merchantValue = (inputReadOnly(i) || inputDisabled(i) || value === inputDefaultValue(i)) && HAS_WORD.test(value);
     // v3.2: a placeholder shows while the field is empty.
     const placeholder = value === '' && countsAsHiddenText(attr(i, 'placeholder') ?? '');
     return (merchantValue ? 1 : 0) + (placeholder ? 1 : 0);
@@ -393,8 +396,9 @@ function unreadContentOf(el: Element, tag: string): number {
   if (tag === 'TEXTAREA') {
     const t = el as HTMLTextAreaElement;
     if (!isRendered(t)) return 0;
+    if (isSensitiveNamedField(t)) return 0; // never tested at all (see the INPUT branch)
     const value = textareaValue(t);
-    const merchantValue = (textareaReadOnly(t) || textareaDisabled(t) || (!isSensitiveNamedField(t) && value === textareaDefaultValue(t))) && HAS_WORD.test(value);
+    const merchantValue = (textareaReadOnly(t) || textareaDisabled(t) || value === textareaDefaultValue(t)) && HAS_WORD.test(value);
     const placeholder = value === '' && countsAsHiddenText(attr(t, 'placeholder') ?? '');
     return (merchantValue ? 1 : 0) + (placeholder ? 1 : 0);
   }
