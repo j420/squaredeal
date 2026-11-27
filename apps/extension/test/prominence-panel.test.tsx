@@ -66,7 +66,7 @@ describe('Prominence card', () => {
     open(el);
     const t = el.textContent ?? '';
     expect(el.querySelector('[data-testid="prominence-size"]')?.textContent).toBe('CSS font size (what the page’s styles set): the renewal terms 11 px, the headline price 32 px (about one-third the size).');
-    expect(t).toContain(`${CONTRAST_LABEL}: renewal terms 2.85:1, headline price 21:1.`);
+    expect(t).toContain(`${CONTRAST_LABEL}: renewal terms 2.84:1, headline price 21:1.`); // #999 on white = 2.846…, truncated
     // Every contrast figure carries the declared-style label; no "checked against what is drawn" claim anywhere.
     expect(t.split(/\d:1/).length - 1).toBe(2 + 1); // two figures + the WCAG reference
     expect(t).not.toMatch(/checked against what is drawn|hit-test/i);
@@ -115,6 +115,16 @@ describe('Prominence card', () => {
     const t = el.textContent ?? '';
     expect(el.querySelector('[data-testid="prominence-unavailable"]')?.textContent)
       .toBe('The renewal price and the headline price were in the same piece of text, so they were not compared separately.');
+    expect(bannedIn(t)).toEqual([]);
+  });
+
+  it('opacity below 1 is reported in declared-style words, never as what is drawn', async () => {
+    const el = await render(cap({ fontPx: 11, opacity: 0.4 }, { fontPx: 32, opacity: 1 }));
+    open(el);
+    const t = el.textContent ?? '';
+    expect(t).toContain('The page’s styles set the renewal terms to 40% opacity (not included in the contrast figure).');
+    expect(t).not.toContain('headline price to');
+    expect(t).not.toMatch(/drawn at/i);
     expect(bannedIn(t)).toEqual([]);
   });
 });

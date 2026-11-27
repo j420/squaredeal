@@ -30,7 +30,7 @@
  * script never scrolls); an overlay with pointer-events:none is invisible to hit-testing;
  * partial occlusion away from the first line's centre is not detected.
  */
-import { childNodesOf, closest, docLevel, elementsAt, flatParent, nodeType, pseudoStyle, qsaEl, rectOf, style, tagName, viewport, contains } from './dom.js';
+import { childNodesOf, closest, docElement, docLevel, elementsAt, flatParent, nodeType, pseudoStyle, qsaEl, rectOf, style, tagName, viewport, contains } from './dom.js';
 
 export const MIN_OPACITY = 0.1;
 export const MIN_FONT_PX = 8;
@@ -105,6 +105,8 @@ export class VisibilityOracle {
   private readonly declaredMemo = new Map<Element, boolean>();
   private readonly declaredMemoB = new Map<Element, boolean>();
   private readonly tableMemo = new Map<Element, boolean>();
+  private readonly canvasMemo = new Map<Element, boolean>();
+  private rootScheme: boolean | undefined;
   private readonly scaledMemo = new Map<Element, boolean>();
   private readonly pinnedMemo = new Map<Element, boolean>();
   constructor(private readonly doc: Document, private readonly docBox: Box, private readonly roots: ReadonlySet<Element>) {}
@@ -166,6 +168,9 @@ export class VisibilityOracle {
       const fg = parseColor(fill && fill !== cs.color ? fill : cs.color);
       const bg = this.background(el);
       if (!fg || bg === UNKNOWN || this.backdropUnknown(el) || this.backdropFiltered(el) || this.pseudoText(el).length > 0 || this.declaredUnknown(el, false)) return null;
+      // The composite assumes a white canvas when no element in the chain is opaque. With a
+      // non-light color-scheme on the root the canvas is not white (review round 5): unknown.
+      if (this.reachesCanvas(el) && this.rootSchemeNotLight()) return null;
       return { fg: over(fg, bg), bg };
     } catch { return null; }
   }
@@ -223,6 +228,30 @@ export class VisibilityOracle {
     const v = [...own, ...this.pseudoText(flatParent(el))];
     this.pseudoMemo.set(el, v);
     return v;
+  }
+
+  /** true when no element from `el` up has an opaque own background (the composite then ends on the assumed white canvas). Memoised. */
+  private reachesCanvas(el: Element | null): boolean {
+    if (!el) return true;
+    const hit = this.canvasMemo.get(el);
+    if (hit !== undefined) return hit;
+    const cs = style(el);
+    const own = parseColor(cs.backgroundColor);
+    const v = !(own && own.a >= 1 && cs.backgroundImage === 'none') && this.reachesCanvas(flatParent(el));
+    this.canvasMemo.set(el, v);
+    return v;
+  }
+
+  /** The root's computed color-scheme is anything but 'normal'/'light' (or unreadable): the canvas may not be white. F41 only. */
+  private rootSchemeNotLight(): boolean {
+    if (this.rootScheme === undefined) {
+      try {
+        const root = docElement(this.doc);
+        const v = root ? style(root).getPropertyValue('color-scheme').trim() : '';
+        this.rootScheme = !(v === 'normal' || v === 'light');
+      } catch { this.rootScheme = true; }
+    }
+    return this.rootScheme;
   }
 
   /** F41, fail-closed: some element in the flattened chain has a backdrop-filter (what is behind the text is re-painted). Memoised. */

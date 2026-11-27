@@ -135,8 +135,10 @@ It does not mean it failed.
 - **Offline (F26, IN_PROGRESS):** an offline re-check gives the same outcome rules-only, with zero
   page-text egress; pack age and staleness are unit-tested but **not shown in the panel**. Offline on
   real Nano is NOT RUN (G0b).
-- **Disclosure Score (F41, NOT_STARTED):** no rubric and no code. The image verdict part (N6) also
-  needs real multimodal Nano (G0b) and a CSP decision.
+- **Disclosure Score (F41, NOT_STARTED in STATUS):** a measured-only slice (declared-style
+  prominence measurements, rubric in [`prominence-rubric.md`](prominence-rubric.md)) exists; see the
+  F41 section below. The image verdict part (N6) is not built: it needs real multimodal Nano (G0b)
+  and a CSP decision.
 
 - **Capture limits:** text hidden by an overlay is not detected. Contrast against background images or
   gradients, and `oklch()`/`color()` colours, count as unknown and pass. Shadow DOM and iframes are not
@@ -186,6 +188,14 @@ See [`prominence-rubric.md`](prominence-rubric.md).
   for.
 - A snippet made of more than 64 text runs (e.g. a long block of many inline elements) is not
   measured at all (cost bound).
+- **White-canvas assumption.** With no opaque background on the chain, the declared composite
+  assumes a white canvas. F41 says "not measured" when the root's `color-scheme` is not
+  normal/light. The ADR-006 verdict still assumes white: on a dark-scheme page with a transparent
+  root, light default text computes as < 2:1 and is 'suspicious' (grounds nothing; on such pages the
+  check may read no amount at all). Not changed in the F41 slice.
+- **Measured cost.** The user capture is roughly +21–42% (about +200–400 ms) on a fully measured
+  50k-node page of block paragraphs (real Chromium, 1280×720, vs fffb697); revision rechecks are
+  unchanged (they never compute metrics).
 
 ### ADR-006 visibility verdict and qualifiers (pre-existing, found in the F41 review)
 

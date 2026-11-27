@@ -21,7 +21,7 @@ export type ProminenceSide = {
   visibility: Snippet['visibility'];
   fontPx: number | null;
   /**
-   * WCAG 2.x contrast ratio of the page's STYLED text and background colours, rounded to 2 dp;
+   * WCAG 2.x contrast ratio of the page's STYLED text and background colours, truncated to 2 dp;
    * null = unknown. Not a pixel measurement: what is drawn on screen may differ.
    */
   contrast: number | null;
@@ -48,6 +48,8 @@ export type ProminenceUnavailable = { ok: false; reason: 'missing_evidence' | 's
 export type ProminenceResult = ProminenceComparison | ProminenceUnavailable;
 
 const round2 = (v: number): number => Math.round(v * 100) / 100;
+/** Contrast is TRUNCATED to 2 dp (never rounded up): 4.4995 shows as 4.49, not as the 4.5:1 AA reference. */
+export const trunc2 = (v: number): number => Math.floor(v * 100 + 1e-9) / 100;
 
 /** WCAG 2.x relative luminance of an opaque 8-bit sRGB colour. */
 export function relativeLuminance(c: MetricColor): number {
@@ -67,7 +69,7 @@ function side(s: Snippet): ProminenceSide {
     quote: s.text,
     visibility: s.visibility,
     fontPx: m?.fontPx ?? null,
-    contrast: m?.color && m.background ? round2(wcagContrast(m.color, m.background)) : null,
+    contrast: m?.color && m.background ? trunc2(wcagContrast(m.color, m.background)) : null,
     opacity: m?.opacity ?? null,
     inInitialViewport: m?.inInitialViewport === undefined ? 'unknown' : m.inInitialViewport ? 'yes' : 'no',
   };

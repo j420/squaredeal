@@ -54,8 +54,8 @@ function Rows({ c }: { c: ProminenceComparison }): ReactNode {
           : <>Position: not measured for {missingWords(c.distance.missing)}.</>}
       </li>
       <li data-testid="prominence-viewport">Renewal terms: {vpWords(u.inInitialViewport)}. Headline price: {vpWords(h.inInitialViewport)}.</li>
-      {([{ label: 'The renewal terms were', s: u }, { label: 'The headline price was', s: h }] as const).map(({ label, s }) =>
-        s.opacity !== null && s.opacity < 1 ? <li key={label}>{label} drawn at {Math.round(s.opacity * 100)}% opacity (not included in the contrast figure).</li> : null)}
+      {([{ label: 'the renewal terms', s: u }, { label: 'the headline price', s: h }] as const).map(({ label, s }) =>
+        s.opacity !== null && s.opacity < 1 ? <li key={label}>The page&rsquo;s styles set {label} to {Math.round(s.opacity * 100)}% opacity (not included in the contrast figure).</li> : null)}
       {[u, h].some((s) => s.visibility !== 'visible') ? <li>Square Deal could not confirm that all of this text was clearly visible on the page.</li> : null}
     </ul>
   );

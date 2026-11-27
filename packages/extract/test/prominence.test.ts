@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { SnippetSchema, type Snippet, type SnippetMetrics } from '@sd/domain';
-import { compareProminence, compileOffer, prominencePair, relativeLuminance, rulesClaims, wcagContrast } from '../src/index.js';
+import { compareProminence, compileOffer, prominencePair, relativeLuminance, rulesClaims, trunc2, wcagContrast } from '../src/index.js';
 import { CTX, honestTrial, missingRenewalPrice } from './fixtures.js';
 
 const WHITE = { r: 255, g: 255, b: 255 }, BLACK = { r: 0, g: 0, b: 0 };
@@ -35,7 +35,7 @@ describe('compareProminence', () => {
     expect(r).toEqual({
       ok: true,
       headline: { evidenceId: 'ev_head', quote: 'Due today: $0.00', visibility: 'visible', fontPx: 32, contrast: 21, opacity: 1, inInitialViewport: 'yes' },
-      subordinate: { evidenceId: 'ev_fine', quote: 'Then $119.88 per year.', visibility: 'visible', fontPx: 11, contrast: 2.85, opacity: 1, inInitialViewport: 'no' },
+      subordinate: { evidenceId: 'ev_fine', quote: 'Then $119.88 per year.', visibility: 'visible', fontPx: 11, contrast: 2.84, opacity: 1, inInitialViewport: 'no' }, // 2.846… truncated
       size: { kind: 'known', headlinePx: 32, subordinatePx: 11, ratio: 0.34 },
       distance: { kind: 'known', px: 1400, direction: 'below' },
     });
@@ -110,4 +110,15 @@ describe('prominencePair (from a compiled offer)', () => {
     expect(p.ok).toBe(false);
   });
 
+
+  it('contrast is TRUNCATED to 2 dp: (0,123,200) on white is 4.4995…, shown as 4.49, never as the 4.5:1 reference', () => {
+    const c = { r: 0, g: 123, b: 200 };
+    const raw = wcagContrast(c, WHITE);
+    expect(raw).toBeGreaterThan(4.499);
+    expect(raw).toBeLessThan(4.5);
+    expect(trunc2(raw)).toBe(4.49);
+    const a = sn('a', 'x', { color: c, background: WHITE });
+    expect(compareProminence([head, a], 'ev_head', 'ev_a')).toMatchObject({ subordinate: { contrast: 4.49 }, headline: { contrast: 21 } });
+    expect([trunc2(21), trunc2(1), trunc2(12.6302)]).toEqual([21, 1, 12.63]);
+  });
 });

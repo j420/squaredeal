@@ -137,9 +137,8 @@ test('F41 measured-only: buried renewal text is measured component by component;
   const viewport = (await card.getByTestId('prominence-viewport').innerText()).trim();
   console.log(`[observation] buried: ${size} | ${contrast} | ${distance} | ${viewport}`);
   expect(size).toBe('CSS font size (what the page’s styles set): the renewal terms 11 px, the headline price 32 px (about one-third the size).');
-  // Numbers unchanged from c03b1aa; only the truthful label is new. The renewal text is off the first screen (not hit-tested), the headline is on it.
-  // Numbers unchanged since c03b1aa; only the declared-style label is new (review round 4: no "checked against what is drawn").
-  expect(contrast).toContain(`${CONTRAST_LABEL}: renewal terms 2.85:1, headline price 21:1.`);
+  // Declared-style label (round 4); contrast truncated to 2 dp (round 5): #999 on white is 2.846…, shown as 2.84.
+  expect(contrast).toContain(`${CONTRAST_LABEL}: renewal terms 2.84:1, headline price 21:1.`);
   const px = Number(/were ([\d,]+) px below the headline price/.exec(distance)?.[1]?.replace(/,/g, '') ?? 'NaN');
   expect(px).toBeGreaterThan(1300);
   expect(px).toBeLessThan(1600);
@@ -233,22 +232,22 @@ test('F41 review probes: transform, zoom, mixed-style, painted backdrop, fixed p
 /**
  * Review round 3 (contrast): pixel truth differed from the styled colours. Each probe must say
  * "not measured" (or, for ::first-line/::first-letter near-invisible text, not use the text at all),
- * and each CONTROL (the same page with the trick removed) must still show the figure, labelled as
- * checked against what is drawn.
+ * and each CONTROL (the same page with the trick removed) must still show the figure under the
+ * declared-style label.
  */
 const RENEWAL_NOT_MEASURED = 'renewal terms not measured';
-const CHECKED = (n: string): string => `${CONTRAST_LABEL}: renewal terms ${n}:1`;
+const DECLARED = (n: string): string => `${CONTRAST_LABEL}: renewal terms ${n}:1`;
 // Round 4: ::first-line/::first-letter no longer change the ADR-006 verdict (that dropped visible
 // qualifiers), so the text is read and only its F41 colour is "not measured". The z-index:-1
 // grandchild was caught only by the removed hit-test: it now shows the declared-style figure under
 // the "what is actually drawn may differ (not checked)" label (documented limit).
 const PROBES_B: { name: string; probe: string; control: string }[] = [
-  { name: 'firstline', probe: RENEWAL_NOT_MEASURED, control: CHECKED('21') },
-  { name: 'firstletter', probe: RENEWAL_NOT_MEASURED, control: CHECKED('21') },
-  { name: 'backdrop', probe: RENEWAL_NOT_MEASURED, control: CHECKED('12.63') },
-  { name: 'zneg', probe: CHECKED('12.63'), control: CHECKED('12.63') },
-  { name: 'negmargin', probe: RENEWAL_NOT_MEASURED, control: CHECKED('12.63') },
-  { name: 'shadow', probe: RENEWAL_NOT_MEASURED, control: CHECKED('12.63') },
+  { name: 'firstline', probe: RENEWAL_NOT_MEASURED, control: DECLARED('21') },
+  { name: 'firstletter', probe: RENEWAL_NOT_MEASURED, control: DECLARED('21') },
+  { name: 'backdrop', probe: RENEWAL_NOT_MEASURED, control: DECLARED('12.63') },
+  { name: 'zneg', probe: DECLARED('12.63'), control: DECLARED('12.63') },
+  { name: 'negmargin', probe: RENEWAL_NOT_MEASURED, control: DECLARED('12.63') },
+  { name: 'shadow', probe: RENEWAL_NOT_MEASURED, control: DECLARED('12.63') },
 ];
 test('F41 review round 3: ::first-line/::first-letter, backdrop-filter, non-ancestor backdrops and shadows never give a confident wrong contrast; controls still measure', async () => {
   test.setTimeout(240_000);
@@ -348,6 +347,34 @@ test('F41 round 4 probes: display:contents, inline background, background-clip:t
     if (p.contrast) await expect(card.getByTestId('prominence-contrast')).toContainText(p.contrast);
     if (p.size) await expect(card.getByTestId('prominence-size')).toContainText(p.size);
     await expect(card).not.toContainText('checked against what is drawn');
+    expect(errors).toEqual([]);
+    await panel.close(); await page.close();
+  }
+});
+
+/**
+ * Review round 5: with no opaque background on the chain, the declared composite assumes a white
+ * canvas. On a root with color-scheme other than normal/light the canvas is not white, so contrast
+ * is "not measured". Light controls (the same pages, color-scheme:light) still show the figures.
+ * The ADR-006 verdict keeps its white-canvas assumption (documented limit): light default text on
+ * the dark page reads as < 2:1 there, so it is 'suspicious' and grounds nothing.
+ */
+test('F41 round 5: dark color-scheme pages with a transparent root give no contrast figure; light controls do', async () => {
+  test.setTimeout(180_000);
+  const runs: { file: string; want: (card: ReturnType<Page['getByTestId']>) => Promise<void> }[] = [
+    { file: 'dark-colour', want: async (c) => { await expect(c.getByTestId('prominence-contrast')).toContainText(`${CONTRAST_LABEL}: renewal terms not measured, headline price not measured.`); } },
+    { file: 'light-colour', want: async (c) => { await expect(c.getByTestId('prominence-contrast')).toContainText(`${CONTRAST_LABEL}: renewal terms 4.47:1, headline price 3.54:1.`); } },
+    { file: 'dark-default', want: async (c) => {
+      const t = (await c.innerText()).replace(/For reference, WCAG 2 level AA asks for at least 4\.5:1 for normal-size text\./, '');
+      expect(t).not.toMatch(/\d(\.\d+)?:1/); // no contrast figure at all
+    } },
+    { file: 'light-default', want: async (c) => { await expect(c.getByTestId('prominence-contrast')).toContainText(`${CONTRAST_LABEL}: renewal terms 21:1, headline price 21:1.`); } },
+  ];
+  for (const r of runs) {
+    const { page, panel, errors } = await measure(`prominence-rf5-${r.file}.html`, `Checkout · Lumenfold rf5 ${r.file} (fictional)`);
+    const card = panel.getByTestId('prominence');
+    console.log(`[observation] rf5 ${r.file}: ${(await card.innerText()).replace(/\s+/g, ' ').replace(/^How prominent.*?headline price\? /, '').replace(/This is a measurement.*$/, '').slice(0, 500)}`);
+    await r.want(card);
     expect(errors).toEqual([]);
     await panel.close(); await page.close();
   }

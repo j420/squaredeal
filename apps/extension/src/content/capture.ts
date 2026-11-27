@@ -74,7 +74,7 @@ function install(): void {
     timer = null; firstPending = 0;
     if (lastRevision === null) return;
     const t0 = performance.now();
-    const rev = snapshot(document, { ...SNAPSHOT_OPTS, metrics: false }).revision; // revision only: F41 metrics never change it
+    const rev = snapshot(document, SNAPSHOT_OPTS).revision;
     lastRun = performance.now();
     const changed = rev !== lastRevision;
     interval = changed ? MIN_INTERVAL_MS : Math.min(MAX_INTERVAL_MS, interval * 2);
@@ -142,7 +142,7 @@ function install(): void {
       pending.then((r) => sendResponse(r), () => sendResponse(null));
       return true; // async reply
     }
-    const snap = snapshot(document, SNAPSHOT_OPTS);
+    const snap = snapshot(document, { ...SNAPSHOT_OPTS, metrics: true }); // F41 metrics: the user capture only
     const result: CaptureResult = {
       type: 'sd.captureResult', requestId: req.data.requestId, sanitizedUrl: snap.sanitizedUrl, revision: snap.revision,
       capturedAt: instantNow(), language: snap.language, title: snap.title, snippets: snap.snippets, controls: snap.controls,

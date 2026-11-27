@@ -317,7 +317,11 @@ function isSensitiveField(el: Element): boolean {
  * on every other origin the attribute is ignored, so a real page cannot use it to hide text.
  */
 export const DEMO_CONTROLS_ATTR = 'data-sd-demo-controls';
-/** `metrics: false` skips the F41 metrics (e.g. revision-only rechecks; they never change the revision). Default true. */
+/**
+ * `metrics: true` also records the F41 metrics. OPT-IN (default false): only the user-initiated
+ * capture reply needs them; revision rechecks, Show on page, selection and the F32 action module
+ * use the snapshot for text/revision only (metrics never change either).
+ */
 export type SnapshotOptions = { demoStoreOrigins: readonly string[]; metrics?: boolean };
 
 /** True when `node` lies inside the demo-store harness UI that this build excludes on this origin. */
@@ -359,7 +363,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   const scroll = scrollOffsets();
   let vp: { w: number; h: number } | null = null;
   try { const v = viewport(); if (Number.isFinite(v.w) && Number.isFinite(v.h)) vp = v; } catch { /* inInitialViewport absent */ }
-  const withMetrics = opts.metrics !== false;
+  const withMetrics = opts.metrics === true;
   const fontsOverridden = withMetrics ? fontMetricsOverridden(doc) : true;
   // Memoised per run list: the chunks of one long block share the same runs (and metrics).
   const measured = new Map<readonly Run[], SnippetMetrics | undefined>();

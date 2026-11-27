@@ -59,7 +59,8 @@ let fakeFace: (sizeAdjust: string, ascent: string, descent: string) => unknown =
 const { snapshot, semanticRevision } = await import('../src/content/collect.js');
 beforeEach(() => { fake.colours = null; fake.opacity = null; fake.throws = false; fake.scaled = false; fake.pinned = false; fake.pseudo = []; fakeFaces.length = 0; lineScale = 1.2; rectTop = 0; });
 
-const OPTS = { demoStoreOrigins: [] as string[] };
+/** The user capture's options (metrics are opt-in). */
+const OPTS = { demoStoreOrigins: [] as string[], metrics: true };
 const page = (headPx: number, finePx: number, fineColour: string): string =>
   `<main><p style="font-size:${headPx}px">Due today: $0.00</p><p style="font-size:${finePx}px;color:${fineColour}">Then $119.88 per year. Your membership renews automatically each year.</p></main>`;
 /** The pre-F41 revision algorithm, recomputed independently: canonical JSON of {snippets, controls} with no metrics. */
@@ -160,11 +161,14 @@ describe('F41 capture metrics are measured but never change the revision', () =>
     for (const x of snapshot(document, OPTS).snippets) { expect(x.metrics?.box).toBeUndefined(); expect(x.metrics?.inInitialViewport).toBeUndefined(); }
   });
 
-  it('metrics: false (revision-only recheck) records no metrics and the same revision', () => {
+  it('metrics are OPT-IN: default and metrics:false record none (rechecks, Show on page, selection, action) with the same revision', () => {
     fake.colours = { fg: { r: 0, g: 0, b: 0, a: 1 }, bg: { r: 255, g: 255, b: 255, a: 1 } };
     document.body.innerHTML = page(32, 11, '#999');
     const a = snapshot(document, OPTS);
     const b = snapshot(document, { ...OPTS, metrics: false });
+    const d = snapshot(document, { demoStoreOrigins: [] });
+    expect(d.snippets.every((x) => x.metrics === undefined)).toBe(true);
+    expect(d.revision).toBe(a.revision);
     expect(b.snippets.every((x) => x.metrics === undefined)).toBe(true);
     expect(a.snippets.some((x) => x.metrics !== undefined)).toBe(true);
     expect(b.revision).toBe(a.revision);

@@ -26,8 +26,9 @@ both references are the same snippet. The panel then says so and compares nothin
 ## Where the numbers come from
 
 The content script's read-only capture walk (`apps/extension/src/content/collect.ts`) records
-optional `Snippet.metrics` (`packages/domain/src/capture.ts`) on a user-initiated capture only;
-revision rechecks run with `metrics: false`. It reuses the style parents, text boxes and first-line
+optional `Snippet.metrics` (`packages/domain/src/capture.ts`) on the user-initiated capture only:
+metrics are opt-in (`snapshot(…, { metrics: true })`), and revision rechecks, Show on page,
+selection and the F32 action module snapshot without them. It reuses the style parents, text boxes and first-line
 boxes it already reads for the ADR-006 visibility verdict and adds, memoised per element,
 `getComputedStyle` reads of each text run's style parent, its pseudo-elements (`::before`,
 `::after`, `::first-line`, `::first-letter`), its ancestors, those ancestors' children up to the
@@ -49,7 +50,15 @@ the others.
 | `inInitialViewport` | the box overlaps the rectangle from the document's top-left corner with the viewport size at capture time ("the first screen") | no box, or no viewport size |
 
 A snippet made of more than 64 text runs gets no metrics at all (`MAX_METRIC_RUNS`, a cost bound),
-and metrics are computed only for the at most 200 snippets the capture keeps.
+and metrics are computed only for the at most 200 snippets the capture keeps. Measured cost (round 4
+timing, 1280×720, real Chromium): the user capture of a fully measured 50k-node page of block
+paragraphs is roughly +21–42% (about +200–400 ms) over fffb697; revision rechecks are unchanged.
+
+**White-canvas assumption.** When no element from the text up has an opaque background, the
+declared composite ends on an assumed white canvas. If the root's computed `color-scheme` is
+anything other than `normal` or `light` (the canvas may then be dark), F41 contrast is "not
+measured". The ADR-006 visibility verdict keeps the white-canvas assumption (see
+`known-limitations.md`).
 
 A metric that cannot be established is **absent, never 0**. Metrics are excluded from the evidence
 ids and from the F19 semantic revision, so restyling a page does not mark a saved result stale and
@@ -65,7 +74,8 @@ ADR-006 visibility verdict (review round 4: a round-3 verdict rule dropped visib
 2. **Declared-style contrast** for each text, always under the label "Contrast between the text
    colour and background colour the page's styles set; what is actually drawn may differ (not
    checked)": the WCAG 2.x ratio `(L1 + 0.05) / (L2 + 0.05)` with sRGB relative luminance (linear
-   segment below 0.04045), 2 dp, of the declared colours. Never called plain "contrast" and never
+   segment below 0.04045), **truncated** (not rounded) to 2 dp so a ratio just under a reference such
+   as 4.5:1 is never shown as 4.5:1, of the declared colours. Never called plain "contrast" and never
    claimed to be checked against the drawn page (round 3's hit-test was removed in round 4: it
    could not see outlines, decorations, strokes or click-through overlays, and cost too much).
    Shown with the WCAG 2 AA reference (4.5:1 for normal-size text) as a reference point only.
@@ -99,15 +109,19 @@ panel says Square Deal could not confirm it was clearly visible.
 
 ## Tests
 
-- `packages/extract/test/prominence.test.ts`: ratios, WCAG reference values, unknowns, no score key.
+- `packages/extract/test/prominence.test.ts`: ratios, WCAG reference values, truncation, unknowns, no score key.
 - `packages/domain/test/snippet-metrics.test.ts`: schema bounds, strictness, absence not 0.
-- `apps/extension/test/capture-metrics.test.ts`: revision and evidence ids unchanged by metrics;
-  every fail-closed rule (mixed runs, scaling, line ratio, pseudo-element size, font overrides,
-  pinned, `metrics: false`).
-- `apps/extension/test/prominence-panel.test.tsx`: panel copy, the declared-style label, unknowns,
-  copy bans.
+- `apps/extension/test/capture-metrics.test.ts` (jsdom, labelled fake oracle): revision and evidence
+  ids unchanged by metrics; opt-in metrics; the collector-level rules (mixed runs, scaling flag,
+  line ratio, pseudo-element size, font overrides, pinned, run cap). The colour fail-closed rules in
+  `visibility.ts` are covered **only** by the real-Chromium probes below.
+- `apps/extension/test/prominence-panel.test.tsx`: panel copy, the declared-style label, opacity
+  wording, unknowns, copy bans.
 - `tests/e2e/prominence.spec.ts` (real Chromium): buried fixture vs honest equal control (zero
-  mutations, no new listeners, zero egress, axe clean); review probes `prominence-probe-*.html`,
-  `prominence-probe-b-*.html` and `prominence-rf4-*.html`, each with a control; the round-4
-  regression pages `prominence-zfl-*.html` / `prominence-rf41h-*.html` must capture exactly like
-  their unstyled control.
+  mutations, no new listeners, zero egress, axe clean). Review probes: `prominence-probe-*.html`
+  (round 2: scale, zoom, mixed, overlay, fixed, same, same2) have **no** per-probe controls (the
+  buried/equal fixtures are the only measured references for them); `prominence-probe-b-*.html`
+  (round 3) each have a `-control` page; `prominence-rf4-*.html` (round 4) share `rf4-control`, with
+  `colbg-control` and `sizeadjustctl` for the table and font cases; `prominence-rf5-*.html` (round
+  5, dark vs light color-scheme) are pairs. The round-4 regression pages `prominence-zfl-*.html` /
+  `prominence-rf41h-*.html` must capture exactly like their unstyled control.
