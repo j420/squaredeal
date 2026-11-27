@@ -1,14 +1,8 @@
 /**
- * Round 4 (integrator decision): the definite min-term/exit-fee path is disabled; everything below
- * still holds and is now true for every page. Original round-3 note follows.
- *
  * F10 (WP3) against WP4's member-monthly-a AS THE REAL CAPTURE READS IT (wp3-wp4-real.ts, dumped from
- * the built store in real Chromium). Under the round-3 residual rule the page's other text — the
- * "Order date: …" line, "next payment <date>" in the summary, the demo banner's "no real payments" —
- * carries digits / cost words the term and fee rules did not read, so the fee and term stay unknown and
- * no in-term total is definite ("Depends"). That is the documented F10 coverage boundary, not a bug to
- * tune away. The definite $130 / $180 / $240 path is proven on a page whose every such token is read
- * (storeMemberMonthly, wp3-member-monthly.test.ts).
+ * the built store in real Chromium). Round 4: term and fee are stated-but-not-checked. Round 5 (B2):
+ * the "billing starts today" schedule is not read (main's behaviour), so the first charge is unknown.
+ * No in-term total is ever definite ("Depends").
  */
 import { describe, expect, it } from 'vitest';
 import type { CaptureResult } from '@sd/domain';
@@ -28,10 +22,10 @@ async function decide(c: CaptureResult, at: string) {
 }
 
 describe('F10 WP4 member-monthly-a, real captured text', () => {
-  it('schedule and cancellation facts are read; fee and term are stated-but-not-checked (unknown)', async () => {
+  it('cancellation facts are read; the schedule is not (B2 revert); fee and term are stated-but-not-checked (unknown)', async () => {
     const o = await compile(wp4MemberMonthlyReal());
     const opt = o.options[0];
-    expect(opt?.recurring).toMatchObject({ kind: 'observed', value: { amount: { minor: '2000' }, period: { unit: 'calendar_month', n: 1 }, first: { kind: 'after_purchase' } } });
+    expect(opt?.recurring.kind).not.toBe('observed');
     expect(o.cancellation.effectiveOn).toMatchObject({ kind: 'observed', value: 'request' });
     // Round 4: stated on the page, recorded as not checked (never "not stated").
     expect(opt?.exitFee).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });

@@ -33,7 +33,7 @@
  */
 import {
   EvidenceSchema, addDuration, calendarDays, calendarMonths, epochSec, isDeterminate, money, normalizeText, refsOf,
-  type CaptureResult, type Cancellation, type ChargeSeries, type ExitFee, type Money, type Duration, type Evidence, type EvidenceRef, type Fact,
+  type CaptureResult, type Cancellation, type ChargeSeries, type ExitFee, type Duration, type Evidence, type EvidenceRef, type Fact,
   type Instant, type Offer, type OfferAddOn, type OfferOption, type OfferProposal, type Recurrence, type SourceScope, type TimeRef,
 } from '@sd/domain';
 import { asClaims, distinctValues, valueKey, type ClaimSet, type Claims, type OptionClaims } from './claims.js';
@@ -123,7 +123,7 @@ function periodDuration(p: Exclude<Period, 'one_time'>): Recurrence['period'] {
 
 /** Absolute trial end (SP-4): the TimeRef both the first renewal and a "before the trial ends" cutoff use. */
 type TrialEnd = { kind: 'none' } | { kind: 'conflict'; refs: EvidenceRef[]; reason: string } | { kind: 'absolute'; at: Instant; cites: Claims<FieldValue> };
-type BuiltOption = { option: OfferOption; trial: Claims<number>; recurringFromTrial: boolean; trialEnd: TrialEnd; recurringStartsToday?: boolean; startsTodayCite?: { evidenceId: string; quote: string } };
+type BuiltOption = { option: OfferOption; trial: Claims<number>; recurringFromTrial: boolean; trialEnd: TrialEnd; absenceSentence: { term: boolean; fee: boolean } };
 
 /** A quote in an option's scope (whole in-scope snippet, or inside its sentence run): verbatim, unique, visible. */
 type ScopeQuote = { evidenceId: string; quote: string; norm: string };
@@ -285,13 +285,12 @@ function shortestPerValue(xs: { ev: string; q: string; v: string }[]): TermClaim
 
 /**
  * `untiedFee`: fee wording that is hedged, qualified or not tied to the minimum term (it may apply outside it).
- * `feeSentences` / `termSentences`: keys (evidenceId + NUL + sentence) of the accepted statements, for the
- * scope-wide fail-closed check in `scopeTermGuards`.
+ * `feeSentences` / `termSentences`: keys (evidenceId + NUL + sentence) of the accepted statements.
+ * Round 4: whatever this reads is recorded as stated-but-not-checked (unknown) by compileOffer; only a
+ * conflict, or a conflict with an evidenced absence, survives as such. Never used for a definite total.
  */
 export type TermFacts = {
   minimumTermPeriods: Fact<number> | null; exitFee: Fact<ExitFee> | null; untiedFee: boolean; feeSentences: Set<string>; termSentences: Set<string>;
-  /** Exact spans the term/fee rules read: accepted fee/term sentences, and every term match with its value (for the residual check). */
-  readSpans: { ev: string; start: number; end: number; termValue: string | null }[];
 };
 
 /** Minimum-term and exit-fee facts from the option's own scope (null = no such wording found). */
@@ -347,8 +346,6 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
   const rejectedTerms = new Set<string>();
   const feeSentences = new Set<string>();
   const termSentences = new Set<string>();
-  const readSpans: TermFacts['readSpans'] = [];
-  const spanOf = (norm: string, sentence: string): [number, number] | null => { const a = norm.indexOf(sentence); return a < 0 ? null : [a, a + sentence.length]; };
   let otherFee = false;
   const label = new Set(lc(labelText).match(/[a-z]+/g) ?? []);
   for (const sq of scope) {
@@ -363,7 +360,7 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
       if (pct < 1 || pct > 100 || HEDGE_RE.test(around) || !MIN_TERM_TRIGGER_RE.test(around)
         || qualifierReason(sq.norm, sq.quote, false, false, false, MIN_TERM_TRIGGER_RE)
         || !sentenceShapeOk(sentence, FEE_WORDS, label, new Set([String(pct)])) || !feeResidualOk(around, f[0])) untiedFee = true;
-      else { const g = gcd(pct, 100); fees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); feeSentences.add(`${sq.evidenceId}\u0000${sentence}`); const sp = spanOf(sq.norm, sentence); if (sp) readSpans.push({ ev: sq.evidenceId, start: sp[0], end: sp[1], termValue: null }); }
+      else { const g = gcd(pct, 100); fees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); feeSentences.add(`${sq.evidenceId}\u0000${sentence}`); }
     }
     const fe = f ? null : FEE_EARLY_RE.exec(t);
     if (fe) {
@@ -372,16 +369,14 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
       const EARLY = /\b(?:if|when) you cancel early\b/;
       if (pct < 1 || pct > 100 || HEDGE_RE.test(around) || qualifierReason(sq.norm, sq.quote, false, false, false, EARLY)
         || !sentenceShapeOk(sentence, FEE_WORDS, label, new Set([String(pct)])) || !feeResidualOk(around, fe[0])) untiedFee = true;
-      else { const g = gcd(pct, 100); earlyFees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); feeSentences.add(`${sq.evidenceId}\u0000${sentence}`); const sp = spanOf(sq.norm, sentence); if (sp) readSpans.push({ ev: sq.evidenceId, start: sp[0], end: sp[1], termValue: null }); }
+      else { const g = gcd(pct, 100); earlyFees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); feeSentences.add(`${sq.evidenceId}\u0000${sentence}`); }
     }
     if (/\bno minimum\b|\bwithout (?:a )?minimum\b/.test(t)) continue;
     // Every term value in the sentence (matchAll): two values in one sentence ("24-month … or a 12-month …") → conflict.
     const found: { n: number; unit: 'month' | 'year' }[] = [];
-    const sentSpan = spanOf(sq.norm, sentence);
     for (const [re, unit] of TERM_RES) {
       for (const m of lc(sentence).matchAll(new RegExp(re.source, 'g'))) {
         found.push({ n: Number(m[1]), unit });
-        if (sentSpan) readSpans.push({ ev: sq.evidenceId, start: sentSpan[0] + (m.index ?? 0), end: sentSpan[0] + (m.index ?? 0) + m[0].length, termValue: `${Number(m[1])}:${unit}` });
       }
     }
     if (found.length === 0) continue;
@@ -392,7 +387,6 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
       || !sentenceShapeOk(sentence, TERM_WORDS, label, new Set(found.map((x) => String(x.n))))) { for (const v of values) rejectedTerms.add(v); continue; }
     for (const v of values) if (Number(v.split(':')[0]) >= 1) terms.push({ ev: sq.evidenceId, q: sq.quote, v });
     termSentences.add(`${sq.evidenceId}\u0000${sentence}`);
-    if (sentSpan) readSpans.push({ ev: sq.evidenceId, start: sentSpan[0], end: sentSpan[1], termValue: [...values][0] ?? null });
   }
   // "early" is tied to the minimum term only when this scope states one; otherwise the fee is open.
   if (earlyFees.length > 0) { if (terms.length > 0) fees.push(...earlyFees); else untiedFee = true; }
@@ -428,7 +422,7 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
     const [num, den] = (fv[0] as string).split('/').map(Number) as [number, number];
     exitFee = { kind: 'observed', value: { kind: 'remaining_fraction', num, den }, refs: refs(feeClaims) };
   } else if (untiedFee) exitFee = unknownF('exitFee', 'an exit fee is stated without a definite trigger tied to the minimum term');
-  return { minimumTermPeriods, exitFee, untiedFee, feeSentences, termSentences, readSpans };
+  return { minimumTermPeriods, exitFee, untiedFee, feeSentences, termSentences };
 }
 
 /**
@@ -448,6 +442,67 @@ const NO_FEE_RE = /\bno (?:cancellation|exit|early[- ](?:exit|termination|cancel
 
 /** Reason recorded when the rules read a minimum term or exit fee from the page (round-4 decision). */
 export const STATED_NOT_CHECKED = 'stated on the page but not checked: a term or fee read from page text is never used for a definite total';
+
+/**
+ * WP3 round 5 (B1, integrator decision): an evidenced "no cancellation fee" / "no minimum term" is
+ * kept as not_applicable ONLY when no other visible in-scope text carries an exit or commitment
+ * signal. The signal is deliberately broad and fail-closed (not a list of exit verbs): any money
+ * amount, percent, period word, or any cost / commitment word. Text already cited by an accepted
+ * fact (price, trial, renewal, cancellation, the absence itself) is set aside quote by quote; whatever
+ * is left of that sentence still counts. Otherwise the absence becomes unknown (ABSENCE_NOT_CONFIRMED).
+ */
+export const ABSENCE_NOT_CONFIRMED = 'absence not confirmed: other text on the page mentions a cost, amount, period or commitment that was not checked';
+export const ABSENCE_SIGNAL_RE = new RegExp([
+  String.raw`[$€£¥₹%]`,
+  String.raw`\b(?:usd|eur|gbp|inr|jpy|dollars?|euros?|pounds?|cents?|rupees?)\b`,
+  String.raw`\b(?:hours?|days?|daily|weeks?|weekly|fortnight\w*|months?|monthly|quarters?|quarterly|years?|yearly|annual\w*|biennial\w*|period\w*|term|terms|duration|until|through|throughout)\b`,
+  String.raw`\b(?:fee|fees|charg\w*|cost\w*|pay\w*|paid|owe\w*|owing|balance|penalt\w*|admin\w*|commit\w*|contract\w*|must|stay\w*|remain\w*|minimum|forfeit\w*|deposit\w*|bill\w*|deduct\w*|lock\w*|oblig\w*|bound|binding|surcharge\w*|levy|levied|liable|instal\w*)\b`,
+].join('|'), 'u');
+/**
+ * In a sentence the rules READ for an accepted fact (price, trial, renewal, cancellation), the read
+ * quotes and any amount equal to an accepted price on the page are set aside; what is left still fails
+ * closed on any other amount or percent, any number + duration, or any exit / commitment word.
+ */
+export const CONSUMED_RESIDUAL_SIGNAL_RE = new RegExp([
+  String.raw`[$€£¥₹%]`,
+  String.raw`(?:\p{Nd}[\p{Nd}.,]*|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|\w+ty|\w+ty-\w+|hundred|thousand|several|few))\s?-?\s?(?:usd|eur|gbp|inr|jpy|dollars?|euros?|pounds?|cents?|rupees?|bucks?)\b|\b(?:usd|eur|gbp|inr|jpy)\s?\p{Nd}`,
+  String.raw`\p{Nd}[\p{Nd}.,]*\s?-?\s?(?:hours?|days?|weeks?|months?|mos?|years?|yrs?)\b`,
+  String.raw`\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|\w+ty|\w+ty-\w+|several|few|many)\s?-?\s?(?:hours?|days?|weeks?|months?|years?)\b`,
+  String.raw`\b(?:for|over|during|throughout|within|after|until|till|through)\b[^.!?;]{0,24}?\b(?:weeks?|months?|years?|term|period|duration)\b`,
+  String.raw`\b(?:fee|fees|cost\w*|owe\w*|owing|balance|penalt\w*|admin\w*|commit\w*|contract\w*|must|stay\w*|remain\w*|minimum|at least|forfeit\w*|deposit\w*|deduct\w*|surcharge\w*|levy|levied|liable|oblig\w*|lock\w*|bound|binding|early|exit\w*|leav\w*|terminat\w*|quit\w*|closure|extra|additional|plus|penal\w*)\b`,
+].join('|'), 'u');
+const MONEY_TOKEN_RE = /[$€£]\s?\d[\d,]*(?:\.\d{1,2})?/g;
+/** Values accepted elsewhere on the page that a restating sentence may repeat without adding anything. */
+export type AcceptedValues = { amounts: ReadonlySet<string>; trialDays: ReadonlySet<number>; labels: readonly string[] };
+/** Set aside exact restatements of accepted values: a whole-sentence label or a "Label:" summary prefix, an accepted dollar amount, an accepted trial length. */
+function stripAccepted(sentence: string, acc: AcceptedValues): string {
+  let t = sentence.trim();
+  for (const l of acc.labels.map((x) => x.toLowerCase().trim()).filter((x) => x.length > 0)) {
+    if (t.replace(/[.!?:]+$/, '').trim() === l) return '';
+    if (t.startsWith(`${l}:`)) t = t.slice(l.length + 1);
+  }
+  t = t.replace(MONEY_TOKEN_RE, (m) => { const a = moneyTokens(m).amounts; return m.startsWith('$') && a.length === 1 && a[0] && acc.amounts.has(a[0].minor) ? ' \u0001 ' : m; });
+  for (const n of acc.trialDays) t = t.replace(new RegExp(String.raw`\b${n}(?:-day|\s?days?)\b`, 'g'), ' ');
+  return t;
+}
+/**
+ * True when no visible in-scope text carries an exit/commitment signal. `consumed` holds, per snippet,
+ * the quotes read for accepted facts. Sentences with a read quote get the residual check
+ * (CONSUMED_RESIDUAL_SIGNAL_RE) on what is left; every other sentence gets the broad check
+ * (ABSENCE_SIGNAL_RE). Only exact restatements of accepted values are set aside first.
+ */
+export function absenceConfirmed(texts: readonly { evidenceId: string; norm: string }[], consumed: ReadonlyMap<string, readonly string[]>, acc: AcceptedValues): boolean {
+  for (const { evidenceId, norm } of texts) {
+    let t = norm;
+    for (const q of [...(consumed.get(evidenceId) ?? [])].sort((a, b) => b.length - a.length)) if (q.length > 0) t = t.split(q).join(' \u0001 ');
+    for (const sentence of t.split(/(?<=[.!?])\s+/)) {
+      // A sentence with a read quote, or restating an accepted price, gets the residual check on what is left.
+      const rest = stripAccepted(sentence.toLowerCase(), acc);
+      if (rest.includes('\u0001') ? CONSUMED_RESIDUAL_SIGNAL_RE.test(rest) : ABSENCE_SIGNAL_RE.test(rest)) return false;
+    }
+  }
+  return true;
+}
 
 /** Fee wording ("fee"/"cost"/"penalty" with cancel/early/leave) in scope next to a "no cancellation fee" statement. */
 export function feeVsAbsence(scope: readonly ScopeQuote[]): boolean {
@@ -495,25 +550,6 @@ function absenceCites(snippetIds: Iterable<string>, idx: CaptureIndex): Map<Abse
     }
   }
   return out;
-}
-
-/**
- * F10 (WP3) "billing starts today" (finite wording): the first recurring charge is at purchase.
- * Only with no trial, one stated renewal amount and period, and no hedge or other qualifier.
- */
-export const START_TODAY_RE = /\b(?:billed|charged) (?:monthly|every month|each month|yearly|every year|annually)(?: in advance)?,? (?:starting|from|beginning) today\b|\b(?:your|the) first (?:monthly |annual |yearly )?(?:payment|charge)(?: of \$\d{1,6}\.\d{2})? (?:is|will be) (?:taken|charged|due) today\b|\b(?:billing|your subscription|your membership) starts today\b/;
-
-/**
- * Due now when billing starts today: the "due today" amount IS the first recurring charge (not a
- * separate one), so a due-today amount equal to the renewal amount → not_applicable citing both; a
- * different amount → conflict; no due-today wording → unknown.
- */
-function startsTodayDueNow(idx: CaptureIndex, due: Claims<string>, recurring: Fact<Recurrence>, start: ScopeQuote): Fact<Money> {
-  const vals = distinctValues(due);
-  if (vals.length === 0 || !isDeterminate(recurring)) return unknownF('dueNow');
-  const startRef = refOf({ evidenceId: start.evidenceId, quote: start.quote }, idx);
-  if (vals.length > 1 || usd(vals[0] as string).minor !== recurring.value.amount.minor) return conflictF([...refsOfClaims(idx, due as Claims<FieldValue>), startRef].slice(0, MAX_REFS), 'the amount due today differs from the first monthly charge');
-  return { kind: 'not_applicable', refs: [...refsOfClaims(idx, due as Claims<FieldValue>), startRef].slice(0, MAX_REFS) };
 }
 
 function buildOption(
@@ -568,8 +604,6 @@ function buildOption(
 
   // recurrence
   let recurring: Fact<Recurrence>;
-  let recurringStartsToday = false;
-  const startsToday = scope.find((sq) => START_TODAY_RE.test(lc(sq.quote)) && !HEDGE_RE.test(lc(sq.quote)) && !qualifierReason(sq.norm, sq.quote, false)) ?? null;
   let recurringFromTrial = false;
   const trials = distinctValues(o.trialDays);
   if (periods.length > 1) recurring = conflictF(conflictRefs(idx, o.recurringPeriod as Claims<FieldValue>));
@@ -584,15 +618,6 @@ function buildOption(
     else if (ra.length === 0) recurring = unknownF('recurring.amount', 'renewal price not stated');
     else if (trials.length > 1) recurring = conflictF(conflictRefs(idx, o.trialDays as Claims<FieldValue>));
     else if (hasSeries) { unsupported.add('recurrence_after_intro_series'); recurring = unknownF('recurring.first', 'recurrence after a fixed series is not modelled'); }
-    else if (trials.length === 0 && startsToday) {
-      // F10 (WP3): no trial, and the page says billing starts today → first recurring charge at purchase.
-      recurringStartsToday = true;
-      recurring = {
-        kind: 'observed',
-        value: { amount: usd(ra[0] as string), period: periodDuration(periods[0] as Exclude<Period, 'one_time'>), first: { kind: 'after_purchase', offset: calendarDays(0) } },
-        refs: refsOfClaims(idx, o.recurringAmount, o.recurringPeriod, [{ value: true, cite: { evidenceId: startsToday.evidenceId, quote: startsToday.quote }, source: 'rules' }]),
-      };
-    }
     else if (trials.length === 0) recurring = unknownF('recurring.first', 'first renewal date not evidenced');
     else if (trialEnd.kind === 'conflict') recurring = conflictF(trialEnd.refs, trialEnd.reason);
     else {
@@ -621,14 +646,16 @@ function buildOption(
     id: o.optionKey,
     label: o.label,
     quantity: factFrom(idx, o.quantity, 'quantity', (v) => v),
-    dueNow: recurringStartsToday && startsToday ? startsTodayDueNow(idx, o.dueNow, recurring, startsToday) : factFrom(idx, o.dueNow, 'dueNow', (v) => usd(v)),
+    dueNow: factFrom(idx, o.dueNow, 'dueNow', (v) => usd(v)),
     fixedCharges,
     recurring,
     extraFees,
     minimumTermPeriods: oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : absent.get('minimumTermPeriods') ? { kind: 'not_applicable', refs: refsOfClaims(idx, absent.get('minimumTermPeriods') ?? []) } : unknownF('minimumTermPeriods'),
     exitFee: oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : absent.get('exitFee') ? { kind: 'not_applicable', refs: refsOfClaims(idx, absent.get('exitFee') ?? []) } : unknownF('exitFee'),
   };
-  return { option, trial: o.trialDays, recurringFromTrial, trialEnd, recurringStartsToday, ...(startsToday && recurringStartsToday ? { startsTodayCite: { evidenceId: startsToday.evidenceId, quote: startsToday.quote } } : {}) };
+  // An absence evidenced by an explicit sentence (not by a one-time purchase): checked again in compileOffer (round 5, B1).
+  const absenceSentence = { term: !oneTimePurchase && absent.get('minimumTermPeriods') !== undefined, fee: !oneTimePurchase && absent.get('exitFee') !== undefined };
+  return { option, trial: o.trialDays, recurringFromTrial, trialEnd, absenceSentence };
 }
 
 /**
@@ -760,8 +787,9 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     // WP3 round 4 (integrator time-box decision): the definite minimum-term / exit-fee path is DISABLED.
     // A term or fee the rules read from the page is recorded as stated-but-not-checked (unknown), so no
     // total ever rests on it ("Depends"). A conflict stays a conflict; an evidenced absence stays n/a.
-    if (isDeterminate(option.minimumTermPeriods)) option = { ...option, minimumTermPeriods: unknownF('minimumTermPeriods', STATED_NOT_CHECKED) };
-    if (isDeterminate(option.exitFee)) option = { ...option, exitFee: unknownF('exitFee', STATED_NOT_CHECKED) };
+    // Any term / fee the rules read (definite or not) is labelled stated-but-not-checked, never "not stated".
+    if (isDeterminate(option.minimumTermPeriods) || (tf.minimumTermPeriods !== null && option.minimumTermPeriods.kind === 'unknown')) option = { ...option, minimumTermPeriods: unknownF('minimumTermPeriods', STATED_NOT_CHECKED) };
+    if (isDeterminate(option.exitFee) || (tf.exitFee !== null && option.exitFee.kind === 'unknown')) option = { ...option, exitFee: unknownF('exitFee', STATED_NOT_CHECKED) };
     // F28 (WP3): the frozen proposal contract drops disagreeing claims to not_stated, and a model may
     // propose one value. The deterministic rules re-read of the SAME capture keeps disagreements: two
     // different stated renewal amounts or periods for this option (price line vs a terms clause) make
@@ -775,7 +803,7 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
         option = { ...option, recurring: conflictF(conflictRefs(idx, cs), amounts.length > 1 ? 'the page states different renewal amounts' : 'the page states different renewal periods') };
       }
     }
-    return { ...b, option };
+    return { ...b, option, absenceIds: ids, seriesConsumed: series !== null && typeof series === 'object' ? series.consumed : [] };
   });
 
   // selected option: the checked radio whose label is the option's label evidence.
@@ -796,11 +824,6 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
   let cutoff: Fact<TimeRef>;
   if (deadlines.length > 1) cutoff = conflictF(conflictRefs(idx, cancel.deadline as Claims<FieldValue>));
   else if (deadlines.length === 0) cutoff = unknownF('cancellation.cutoff', 'no cancellation deadline wording');
-  else if (deadlines[0] === 'before_renewal' && selected?.recurringStartsToday && selected.startsTodayCite && selected.trial.length === 0) {
-    // F10 (WP3): billing starts today, so "before your next billing date" refers to the recurring
-    // charge instants; the cutoff is the first of them (later ones follow the renewal instant, engine rule).
-    cutoff = { kind: 'observed', value: { kind: 'after_purchase', offset: calendarDays(0) }, refs: refsOfClaims(idx, cancel.deadline, [{ value: true, cite: selected.startsTodayCite, source: 'rules' }]) };
-  }
   else if (!selected || selected.trial.length === 0 || trialVals.length !== 1) cutoff = unknownF('cancellation.cutoff', 'deadline refers to a date that is not evidenced');
   else if (deadlines[0] === 'before_renewal' && !selected.recurringFromTrial) cutoff = unknownF('cancellation.cutoff', 'renewal date not evidenced');
   else if (selected.trialEnd.kind === 'conflict') cutoff = conflictF(selected.trialEnd.refs, selected.trialEnd.reason);
@@ -854,6 +877,54 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
       redaction: /\[redacted[^\]]*\]/i.test(norm) ? 'redacted' : 'none',
     }));
   }
+  // WP3 round 5 (B1): an evidenced absence of a minimum term / exit fee holds only when nothing else
+  // visible in the option's scope carries an exit or commitment signal (see absenceConfirmed).
+  const det = (f: Fact<unknown>): boolean => f.kind === 'observed' || f.kind === 'derived' || f.kind === 'not_applicable';
+  // Text the rules READ for an accepted (determinate) fact of ANY option, or of the cancellation terms;
+  // the rest of such a sentence still gets the residual check.
+  const readQuotes = new Map<string, string[]>();
+  const put = (r: { evidenceId: string; quote: string }) => readQuotes.set(r.evidenceId, [...(readQuotes.get(r.evidenceId) ?? []), r.quote]);
+  const cancelFacts: [Fact<unknown>, readonly Claims<unknown>[]][] = [
+    [cancellation.effectiveOn, [cancel.effectiveOn]], [cancellation.processing, [cancel.processingMaxHours]],
+    [cancellation.cutoff, [cancel.deadline]], [cancellation.inclusivity, [cancel.deadline]], [cancellation.accessEnd, [cancel.accessEnd]],
+  ];
+  for (const [f, cs] of cancelFacts) if (det(f)) { refsOf(f).forEach(put); cs.flat().forEach((c) => put(c.cite)); }
+  for (const x of [...src.options, ...ruleOptions, ...src.addOns]) put(x.labelCite);
+  // Accepted USD amounts and trial lengths on the page: a price list naming another option's price is not an extra charge.
+  const accepted = new Set<string>();
+  const trialDays = new Set<number>();
+  for (const b of built) {
+    const o = b.option;
+    const own = [src.options.find((x) => x.optionKey === o.id), ruleOptions.find((r) => r.optionKey === o.id)].filter((x): x is OptionClaims => x !== undefined);
+    const fieldFacts: [Fact<unknown>, (oc: OptionClaims) => readonly Claims<unknown>[]][] = [
+      [o.dueNow, (oc) => [oc.dueNow]], [o.recurring, (oc) => [oc.recurringAmount, oc.recurringPeriod, oc.trialDays]],
+      [o.fixedCharges, (oc) => [oc.fixedChargeCount, oc.fixedChargeAmount]], [o.extraFees, (oc) => [oc.extraFeesIncluded]], [o.quantity, (oc) => [oc.quantity]],
+      [o.minimumTermPeriods, () => []], [o.exitFee, () => []],
+    ];
+    for (const [f, claimsOf] of fieldFacts) if (det(f)) { refsOf(f).forEach(put); for (const oc of own) claimsOf(oc).flat().forEach((c) => put(c.cite)); }
+    if (det(o.fixedCharges)) b.seriesConsumed.forEach(put);
+    if (o.dueNow.kind === 'observed') accepted.add(o.dueNow.value.minor);
+    if (o.recurring.kind === 'observed') accepted.add(o.recurring.value.amount.minor);
+    if (o.fixedCharges.kind === 'observed') accepted.add(o.fixedCharges.value.amount.minor);
+    for (const a of addOns) if (a.amount.kind === 'observed') accepted.add(a.amount.value.minor);
+    if (isDeterminate(o.recurring)) { const tv = distinctValues(b.trial); if (tv.length === 1) trialDays.add(tv[0] as number); }
+  }
+  const labels = [...built.map((x) => x.option.label), ...src.addOns.map((a) => a.label)];
+  const finalOptions = built.map((b): OfferOption => {
+    const o = b.option;
+    const term = b.absenceSentence.term && o.minimumTermPeriods.kind === 'not_applicable';
+    const fee = b.absenceSentence.fee && o.exitFee.kind === 'not_applicable';
+    if (!term && !fee) return o;
+    const texts = [...new Set(b.absenceIds)].flatMap((ev) => { const e = idx.byId.get(ev); return e && e.snippet.visibility === 'visible' ? [{ evidenceId: ev, norm: e.norm }] : []; });
+    if (absenceConfirmed(texts, readQuotes, { amounts: accepted, trialDays, labels })) return o;
+    unsupported.add(`absence_not_confirmed:${o.id}`);
+    return {
+      ...o,
+      ...(term ? { minimumTermPeriods: unknownF('minimumTermPeriods', ABSENCE_NOT_CONFIRMED) } : {}),
+      ...(fee ? { exitFee: unknownF('exitFee', ABSENCE_NOT_CONFIRMED) } : {}),
+    };
+  });
+
   evidence.sort((a, b) => (idx.byId.get(a.id)?.snippet.order ?? 0) - (idx.byId.get(b.id)?.snippet.order ?? 0) || (a.id < b.id ? -1 : 1));
 
   // ADR-0010 v3: possibly-hidden text anywhere on the page downgrades every definite fact.
@@ -862,7 +933,7 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     id: `offer_${capture.revision.slice(7, 23)}`,
     revision: capture.revision,
     scope: zone ? { ...scope, zone } : scope,
-    options: built.map((b) => b.option),
+    options: finalOptions,
     addOns,
     selectedOptionId,
     // WP3 confirmation review (integrator decision): a capture can never prove that no other option

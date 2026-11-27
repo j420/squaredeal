@@ -9,6 +9,7 @@ import fc from 'fast-check';
 import type { CaptureResult } from '@sd/domain';
 import { evaluate } from '../../engine/src/index.js';
 import { compileOffer, mergeRulesAndModel, rulesExtract, validateProposal } from '../src/index.js';
+import { ABSENCE_NOT_CONFIRMED } from '../src/compile.js';
 import { CTX, NOW } from './fixtures.js';
 import { MINTERM_TERM, storeMemberMonthly, storeMinTerm } from './wp3-fixtures.js';
 
@@ -24,9 +25,12 @@ async function totals(c: CaptureResult, at: string) {
 const add = (c: CaptureResult, text: string): CaptureResult => ({ ...c, snippets: [...c.snippets, { evidenceId: 'ev_r4_extra', role: 'other', text, visibility: 'visible', order: 96 }] });
 
 describe('item 6: a purchase-time service fee is not an exit fee', () => {
-  it('"Service fee (charged today): $1.99" next to "There is no cancellation fee." keeps the evidenced absence (not_applicable)', async () => {
+  // Round 5 (B1) supersedes the round-4 expectation: any unread money amount next to an evidenced absence
+  // leaves the absence unconfirmed. The service fee is still not read AS an exit fee (no fee value, no
+  // "stated" label): the result is the absence check's unknown.
+  it('"Service fee (charged today): $1.99" next to "There is no cancellation fee." is not read as an exit fee; the absence is not confirmed (round 5)', async () => {
     const c = add(storeMinTerm(MINTERM_TERM, 'There is no cancellation fee.'), 'Service fee (charged today): $1.99');
-    expect((await compile(c)).options[0]?.exitFee.kind).toBe('not_applicable');
+    expect((await compile(c)).options[0]?.exitFee).toMatchObject({ kind: 'unknown', reason: ABSENCE_NOT_CONFIRMED });
   });
   it('control: an administration fee charged on cancellation still opens the fee', async () => {
     const c = add(storeMinTerm(MINTERM_TERM, 'There is no cancellation fee.'), 'An administration fee of $15 applies when you cancel.');
@@ -34,11 +38,17 @@ describe('item 6: a purchase-time service fee is not an exit fee', () => {
   });
 });
 
+// Item 9 (tightened in round 5): the existing termFacts conflict logic (round 2, "the page states
+// different exit fees") already makes two stated fractions a conflict citing both; this is its guard.
 describe('item 9: two different remaining-fraction fees are never one definite fee', () => {
-  it('50% and 25% in separate sentences → exit fee not observed, no definite total', async () => {
+  it('50% and 25% in separate sentences → exitFee is a conflict citing both fees, no definite total', async () => {
     const c = storeMinTerm(MINTERM_TERM, 'If you cancel before the minimum term ends, you pay an exit fee of 50% of the remaining monthly charges. If you cancel during the minimum term, you pay an exit fee of 25% of the remaining monthly charges.');
     const { offer, totals: t } = await totals(c, '2026-12-16T00:00:00Z');
-    expect(['conflict', 'unknown']).toContain(offer.options[0]?.exitFee.kind);
+    const fee = offer.options[0]?.exitFee;
+    expect(fee?.kind).toBe('conflict');
+    const quotes = fee?.kind === 'conflict' ? fee.refs.map((r) => r.quote).join(' | ') : '';
+    expect(quotes).toContain('50%');
+    expect(quotes).toContain('25%');
     expect(t).toEqual([null]);
   });
 });

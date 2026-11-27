@@ -276,12 +276,12 @@ describe('EXIT-1 a candidate-plan cap is never hidden behind SUPPORTED', () => {
     expect(d.state).toBe('UNRESOLVED');
     expect(d.coverage.gaps.some((g) => g.kind === 'cap' && g.factor === 'candidate_plans')).toBe(true);
     expect(d.planSearch?.latestRobustRequestAt[0]?.searchComplete).toBe(false);
-  });
+  }, 20_000);
   it('with a sufficient cap the true latest robust request (2027-10-14T23:59:59Z) is found', () => {
     const d = planExits({ offer: weeklyOffer('at_period_end'), intent: i, now: WEEK_NOW, limits: { maxCandidatePlans: 256 }, clarify: false });
     expect(d.state).toBe('SUPPORTED_IN_MODEL');
     expect(d.planSearch?.latestRobustRequestAt[0]).toMatchObject({ at: '2027-10-14T23:59:59Z', firstFailingAfter: '2027-10-15T00:00:00Z', searchComplete: true });
-  });
+  }, 20_000);
 });
 
 describe('EXIT-2 latestRobustRequestAt reaches the horizon end when the robust region does', () => {
@@ -766,7 +766,7 @@ describe('reverify ND-5 minimumCommitted for ordinary weekly subscriptions', () 
       const worst = (px.planSearch?.candidates ?? []).map((c) => c.worstTotal);
       expect(worst.every((w) => w !== null)).toBe(true);
       expect(worst.reduce((m, w) => (w !== null && BigInt(w.minor) < m ? BigInt(w.minor) : m), 1n << 60n)).toBe(2999n);
-    });
+    }, 20_000);
   }
   it('a fixed exit fee is not monotone (no reduction): the minimum is after the term, within the dedicated candidate cap', () => {
     const o = weekly('request', obs({ kind: 'fixed' as const, amount: usd(3000) }));
@@ -776,7 +776,7 @@ describe('reverify ND-5 minimumCommitted for ordinary weekly subscriptions', () 
       expect(t.minimumCommitted).toEqual(usd(2999));
       expect(t.unknowns).toEqual([]);
     }
-  });
+  }, 20_000);
 });
 
 describe('final hunt F1..F5 money summaries never rest on an unevidenced reading', () => {

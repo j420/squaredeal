@@ -1,4 +1,10 @@
-/** F28 (WP3): a renewal amount stated in a terms clause is read; disagreeing with the price line → conflict. Synthetic. */
+/**
+ * F28 (WP3). Round 5 (integrator B3): the renewal-condition strip that let a clause's amount be read was
+ * reverted to main's behaviour, because it also exposed intro-limited / conditional prices as the
+ * indefinite renewal price. The clause-read cases are therefore KNOWN GAPS again (it.fails: each passes
+ * only while the gap exists, as in main's e2e test.fail), and the reverted behaviour is guarded below.
+ * Synthetic.
+ */
 import { describe, expect, it } from 'vitest';
 import type { CaptureResult, OfferProposal } from '@sd/domain';
 import { compileOffer, mergeRulesAndModel, rulesExtract, validateProposal } from '../src/index.js';
@@ -20,7 +26,7 @@ describe('F28 renewal amount in a terms clause', () => {
     expect(o?.recurring).toMatchObject({ kind: 'observed', value: { amount: { minor: '11988' } } });
   });
 
-  it('judge mutation: price line $119.88, clause edited to $5.00 → conflict citing both sides, never one value', async () => {
+  it.fails('KNOWN GAP F28 (B3 revert): judge mutation: price line $119.88, clause edited to $5.00 → conflict citing both sides, never one value', async () => {
     const o = await annual(withTerms(storeTrial(), FIVE));
     expect(o?.recurring.kind).toBe('conflict');
     const quotes = o?.recurring.kind === 'conflict' ? o.recurring.refs.map((r) => r.quote).join(' | ') : '';
@@ -28,14 +34,14 @@ describe('F28 renewal amount in a terms clause', () => {
     expect(quotes).toContain('$119.88');
   });
 
-  it('a model proposal stating only $119.88 cannot hide the clause: still a conflict', async () => {
+  it.fails('KNOWN GAP F28 (B3 revert): a model proposal stating only $119.88 cannot hide the clause: still a conflict', async () => {
     const c = withTerms(storeTrial(), FIVE);
     const rules = validateProposal(rulesExtract(c), c).proposal;
     const o = await annual(c, rules); // the same single-value proposal fed again as "model"
     expect(o?.recurring.kind).toBe('conflict');
   });
 
-  it('price line removed, clause at $5.00 → the clause is used with its evidence', async () => {
+  it.fails('KNOWN GAP F28 (B3 revert): price line removed, clause at $5.00 → the clause is used with its evidence', async () => {
     const o = await annual(withTerms(withoutPriceLine(storeTrial()), FIVE));
     expect(o?.recurring).toMatchObject({ kind: 'observed', value: { amount: { currency: 'USD', minor: '500' }, period: { unit: 'calendar_year', n: 1 } } });
     expect(o?.recurring.kind === 'observed' && o.recurring.refs.every((r) => !r.quote.includes('$119.88'))).toBe(true);
@@ -46,6 +52,13 @@ describe('F28 renewal amount in a terms clause', () => {
     const vals = o?.recurring.kind === 'observed' ? [o.recurring.value.amount.minor] : o?.recurring.kind === 'conflict' ? o.recurring.refs.map((r) => r.quote) : [];
     expect(JSON.stringify(vals)).not.toMatch(/14900|\$149(?![,\d])/);
     expect(o?.recurring).toMatchObject({ kind: 'observed', value: { amount: { minor: '11988' } } });
+  });
+
+  it('B3 guard: a clause-conditioned $5.00 is never the observed renewal amount (price line present or removed)', async () => {
+    for (const c of [withTerms(storeTrial(), FIVE), withTerms(withoutPriceLine(storeTrial()), FIVE)]) {
+      const o = await annual(c);
+      expect(o?.recurring.kind === 'observed' && o.recurring.value.amount.minor === '500').toBe(false);
+    }
   });
 
   it('other conditions on the clause still reject it ("Unless you upgrade …")', async () => {

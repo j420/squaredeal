@@ -2,30 +2,26 @@
  * WP4 F10 (Reversibility Map) on the REAL built fictional store, in the REAL extension panel:
  * real Chromium, real unpacked TEST build, real content-script capture, real @sd/extract RULES path
  * (no on-device model here; the guard refuses before model creation), real IntentForm, real pure
- * engine, real FutureLab. No fakes and no hidden answer key: the three figures are the registry's
- * F10 acceptance numbers, re-derived below from the page's own stated terms.
+ * engine, real FutureLab. No fakes and no hidden answer key.
  *
- * Page (apps/web/store/src/scenarios-extra.ts, member-monthly-a): $20.00 per month billed in
- * advance from purchase, a 12-month minimum term, and an early cancellation fee of 50% of the
- * remaining monthly payments; cancellation takes effect when the request is received.
- *   exit after 1 paid month:  1 × $20 + 50% × 11 × $20 = $130.00
- *   exit after 6 paid months: 6 × $20 + 50% ×  6 × $20 = $180.00
- *   exit after 12 paid months: 12 × $20, no fee          = $240.00
+ * Page (apps/web/store/src/scenarios-extra.ts, member-monthly-a): $20.00 per month, a 12-month
+ * minimum term, and an early cancellation fee of 50% of the remaining monthly payments.
  *
- * Enabled automatically once BOTH (a) the page is registered in SCENARIOS (integrator, after D1) and
- * (b) the rules extractor emits a remaining-fraction exit fee (WP3). Until then it is skipped and says
- * which one is missing; it is never weakened to pass.
+ * Expected (WP3 rounds 4–5, integrator decisions): a minimum term or exit fee read from page text is
+ * recorded as "stated on the page but not checked" and never used for a definite total, and the
+ * "billing starts today" schedule is not read (main's behaviour). So the panel fails closed: no
+ * definite exit total ("Depends"), and the exit fee is never treated as $0. The engine's own
+ * $130 / $180 / $240 arithmetic is proven on hand-built facts in packages/engine/test.
+ *
+ * Runs once the page is registered in SCENARIOS; until then it is skipped and says so.
  */
 import { test, expect, type Page } from '@playwright/test';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { launch, teardown, SHOP, type Env } from '../fixtures/pages/_support/env.js';
 
 const TITLE = 'Fictional demo store — Square Deal test checkout';
 const SCENARIO = 'member-monthly-a';
 const REGISTERED = readFileSync('apps/web/store/src/scenarios.ts', 'utf8').includes('EXTRA_SCENARIOS');
-const srcFiles = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((x) => (x.isDirectory() ? srcFiles(join(d, x.name)) : [join(d, x.name)]));
-const EXTRACTS_FEE = srcFiles('packages/extract/src').some((f) => f.endsWith('.ts') && readFileSync(f, 'utf8').includes('remaining_fraction'));
 
 const T = Math.floor(Date.now() / 60_000) * 60_000;
 const utcMinute = (ms: number): string => new Date(ms).toISOString().slice(0, 16);
@@ -40,7 +36,6 @@ const after = (paid: number): number => addUtcMonths(T, paid - 1) + 15 * 86_400_
 let e: Env;
 test.describe('F10 Reversibility Map on the real store (WP4)', () => {
   test.skip(!REGISTERED, 'NOT RUN: member-monthly-a is not in SCENARIOS yet (integrator merges EXTRA_SCENARIOS after D1)');
-  test.skip(!EXTRACTS_FEE, 'NOT RUN: the rules extractor does not emit a remaining-fraction exit fee yet (WP3 F10 extractor)');
 
   test.beforeAll(async () => {
     if (!existsSync('apps/web/dist/store/index.html')) throw new Error('apps/web/dist/store missing — run `pnpm build` first');
@@ -78,11 +73,7 @@ test.describe('F10 Reversibility Map on the real store (WP4)', () => {
     return ((await lab.textContent()) ?? '').replace(/\s+/g, ' ');
   }
 
-  // WP3 round 3 (integrator STOP RULE, option b): on the real page the term and fee sentences sit next
-  // to text the rules do not read as part of them (the "Order date" line, the summary's next-payment
-  // date, the demo banner's "no real payments", a restating plan line). Under the residual-token rule
-  // the fee and term are then unknown, so FutureLab shows no definite total ("Depends") — fail closed.
-  // The definite $130 / $180 / $240 path is proven in packages/extract/test (every token read).
+  // Fail closed (see header): no definite exit total after 1, 6 or 12 paid months; never $130 / $180 / $240.
   test('F10: the real page fails closed — no definite exit total after 1, 6 or 12 paid months; the exit fee is never $0', async () => {
     const { panel, errors } = await openChecked();
     const got: Record<number, string> = {};

@@ -24,6 +24,9 @@ describe('F03 reviewed variants', () => {
     ['No commitment. Cancel whenever you like.', 'Cancel whenever you like'],
     ['You can cancel at any time in Settings.', 'You can cancel at any time'],
     ['Cancel anytime from your account page.', 'Cancel anytime'],
+    ['Cancel anytime, no contract required.', 'Cancel anytime'],
+    ['Cancel anytime without a commitment.', 'Cancel anytime'],
+    ['Cancel anytime in 2 clicks.', 'Cancel anytime'],
   ])('"%s" → one promise (phrase "%s"), exact quote', async (text, phrase) => {
     const r = await quotes(text);
     expect(r.promises.map((p) => p.phrase)).toEqual([phrase]);
@@ -43,6 +46,11 @@ describe('F03 honest negatives and fail-closed qualifiers', () => {
     ['No refunds if you cancel whenever.', 'negated'],
     ['Cancel whenever you like?', 'question'],
     ['"Cancel any time," says Jamie.', 'quoted'],
+    // Round 5: "contract / commitment / required / needed / no" are neutral only in "no X (required|needed)" / "without (a) X".
+    ['Cancel anytime, contract required.', 'unknown_qualifier'],
+    ['Cancel anytime, commitment required.', 'unknown_qualifier'],
+    ['Cancel anytime with a contract.', 'unknown_qualifier'],
+    ['You can cancel at any time by the 15.', 'unknown_qualifier'],
   ])('"%s" → no promise (%s)', async (text, reason) => {
     const r = await quotes(text);
     expect(r.promises).toEqual([]);

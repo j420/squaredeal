@@ -201,12 +201,8 @@ describe('F29(b) renewal not stated near the price', () => {
     expect(of((await scan(renewalPage({ truncated: true }))).findings, REN)).toMatchObject([{ status: 'unknown', unknownBecause: 'capture_incomplete' }]);
     expect(of((await scan(renewalPage({ noPrice: true }))).findings, REN)).toMatchObject([{ status: 'unknown' }]);
     expect(of((await scan(twoPlanPage({ selected: null }))).findings, REN)).toMatchObject([{ status: 'unknown', unknownBecause: 'selected_plan_not_observed' }]);
-    // WP3 (F28): the renewal clause's amount is now read ("Unless you cancel before then, … charged
-    // $119.88 … every year"), so the schedule is settled from the fine print and the finding is observed;
-    // when the fine print states two different renewal amounts the schedule is not settled: unknown, never observed.
-    expect(of((await scan(twoPlanPage())).findings, REN)).toMatchObject([{ status: 'observed' }]);
-    const twoAmounts = 'Your free 7-day trial ends on 3 Dec 2026. Unless you cancel before then, your Annual plan renews automatically: you will be charged $119.88 on 3 Dec 2026 and every year after that. Your Annual plan renews automatically: you will be charged $99.00 every year.';
-    expect(of((await scan(twoPlanPage({ terms: twoAmounts }))).findings, REN)).toMatchObject([{ status: 'unknown', unknownBecause: 'renewal_not_determined' }]);
+    // the extractor does not settle one schedule for the plan from this page → unknown, never observed
+    expect(of((await scan(twoPlanPage())).findings, REN)).toMatchObject([{ status: 'unknown', unknownBecause: 'renewal_not_determined' }]);
   });
 
   it('suspicious snippets are never used: hidden renewal fine print → nothing; hidden renewal next to the price → unknown, not observed', async () => {

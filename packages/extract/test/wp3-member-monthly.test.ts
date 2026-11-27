@@ -1,7 +1,8 @@
 /**
  * F10 (WP3) no-trial monthly plan with a minimum term and "cancelling early costs 50% of the
- * remaining monthly charges" — billing starts today. Synthetic stand-in for WP4's member-monthly-a.
- * Oracle: $20 × 1 + 50% × 11 × $20 = $130; $120 + $60 = $180; $240 (term complete, no fee).
+ * remaining monthly charges". Synthetic stand-in for WP4's member-monthly-a.
+ * Round 4: term and fee are stated-but-not-checked. Round 5 (integrator B2): "billing starts today"
+ * wording is no longer read (main's behaviour), so the first charge date is unknown. No definite total.
  */
 import { describe, expect, it } from 'vitest';
 import type { CaptureResult } from '@sd/domain';
@@ -20,11 +21,11 @@ async function totals(cancelAt: string, c = storeMemberMonthly()) {
   return { offer, d, totals: [...new Set(d.worlds.map((w) => w.total?.minor ?? null))] };
 }
 
-describe('F10 no-trial monthly plan, billing starts today', () => {
-  it('schedule read (first charge at purchase, due today = that charge); term and fee stated-but-not-checked', async () => {
+describe('F10 no-trial monthly plan (billing-start wording not read)', () => {
+  it('B2 revert: "Billed monthly, starting today." does not set the first charge (recurring unknown); term and fee stated-but-not-checked', async () => {
     const o = (await compile(storeMemberMonthly())).options[0];
-    expect(o?.recurring).toMatchObject({ kind: 'observed', value: { amount: { minor: '2000' }, period: { unit: 'calendar_month', n: 1 }, first: { kind: 'after_purchase', offset: { unit: 'calendar_day', n: 0 } } } });
-    expect(o?.dueNow.kind).toBe('not_applicable');
+    expect(o?.recurring).toMatchObject({ kind: 'unknown', reason: 'first renewal date not evidenced' });
+    expect(o?.dueNow.kind).not.toBe('not_applicable');
     expect(o?.minimumTermPeriods).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });
     expect(o?.exitFee).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/^stated on the page but not checked/) as string });
   });
@@ -39,9 +40,9 @@ describe('F10 no-trial monthly plan, billing starts today', () => {
     expect(t).toEqual([null]);
   });
 
-  it('due today differs from the monthly price → due now is a conflict, never a definite total', async () => {
-    const { offer, totals: t } = await totals('2026-12-10T00:00:00Z', storeMemberMonthly({ due: 'Due today $25.00' }));
-    expect(offer.options[0]?.dueNow.kind).toBe('conflict');
+  it('due today differs from the monthly price → never a definite total, never SUPPORTED', async () => {
+    const { d, totals: t } = await totals('2026-12-10T00:00:00Z', storeMemberMonthly({ due: 'Due today $25.00' }));
+    expect(d.state).not.toBe('SUPPORTED_IN_MODEL');
     expect(t).toEqual([null]);
   });
 

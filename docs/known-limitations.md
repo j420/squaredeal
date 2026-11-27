@@ -72,7 +72,11 @@ It does not mean it failed.
   new revision; this is proven end to end. STATUS's real-store measurement records outcome changes for
   the *effective-time* and *access-clause* presets on trial A and an unchanged outcome for the
   *paraphrase* preset. The other presets are not recorded as outcome changes. Real Nano on mutated text
-  is NOT RUN.
+  is NOT RUN. **Renewal amount in a terms clause is not read** (known gap): a free edit that changes
+  the clause to $5.00 leaves the result modelled on the $119.88 price line, with no amount conflict
+  shown; with *Remove the price* the renewal stays unknown ("Depends"). Reading the "Unless you cancel
+  before then, …" clause was tried in wave 7 and reverted in review round 5, because it also exposed
+  intro-limited or conditional prices ("$5.00/month for the first 3 months") as the indefinite renewal.
 - Consent Replay (F14) is mounted in both the web preview and the extension panel (since 66f5e0a). Promise Tests (F03),
   My Subscriptions (F38) and the portfolio (F46) are now mounted in the panel; F38/F46 work over the
   in-memory record store only (no persistence).
@@ -99,8 +103,10 @@ It does not mean it failed.
   diff. The page-diff check relies on the fictional store's line pattern (an add-on as one contiguous
   block of lines, only the order total allowed to change amount), and the "optional" classifier is
   heuristic. It never clicks Buy and never submits.
-- **Promise Tests (F03):** only exact "cancel anytime" phrases scoped to the selected plan are tested;
-  paraphrases are skipped. Region, audience or review words that fall **outside the built-in lists**
+- **Promise Tests (F03):** only "cancel anytime" phrases from a small reviewed English list (for example
+  "Cancel whenever you like") scoped to the selected plan are tested; other paraphrases are skipped, and
+  any other word in the sentence outside a finite neutral list (including "contract required", "with a
+  contract" or a date like "by the 15") makes the sentence untested. Region, audience or review words that fall **outside the built-in lists**
   still pass the scope check. In the web preview and the extension panel; on a local dev server the
   store's demo controls are read with the page, and the effect of that is untested.
 - **Subscriptions/portfolio (F38/F46):** in-memory record store only; persistent storage is off until
@@ -124,10 +130,17 @@ It does not mean it failed.
   store's member-monthly-a, the panel shows "Depends" for in-term cancellation; the Reversibility Map
   still appears with unknown fee/term cells. The engine's own F10 arithmetic ($130 / $180 / $240 for a
   $20/month, 12-month term, 50%-of-remaining fee) is proven only with hand-built engine facts, not from
-  extraction. A "no cancellation fee" statement next to cancellation-cost wording gives unknown, never
-  not applicable; a purchase-time fee (e.g. "Service fee (charged today)") is not read as an exit fee.
-  A no-trial plan's first charge is modelled only from explicit "billed monthly, starting today" / "the
-  first payment … is charged today" wording, and a cancellation deadline is never assumed.
+  extraction. "Billing starts today" wording is not read (round 5), so a no-trial plan's first charge
+  date stays unknown.
+- **Evidenced absence of a minimum term / exit fee (round 5):** "There is no minimum term." / "There is
+  no cancellation fee." count as not applicable only when no other visible text in the option's scope
+  carries an exit or commitment signal: any money amount or percent, any period word or number +
+  duration, or a cost / commitment word (fee, charge, cost, pay, owe, balance, penalty, admin, commit,
+  contract, must, stay, remain, minimum, …). Text the rules read for an accepted price, trial, renewal
+  or cancellation fact, and exact restatements of an accepted price, trial length or option label, are
+  set aside, but the rest of such a sentence is still checked. Otherwise the panel says the page claims
+  there is none but other text was not checked against it, and no total relies on it. This is broad on
+  purpose: an honest page with extra price or period text may lose a definite exit plan.
 - **Consent Replay (F14):** in the web preview and the extension panel. The "could not be
   read, so it can't be compared" path is unit-tested on the real extractor only; no preview page
   reaches it. No score is given.

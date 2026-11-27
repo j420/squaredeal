@@ -39,8 +39,7 @@ export const CANCEL_ANYTIME_PHRASES = [
 
 /**
  * Fail closed on unknown qualifier tokens next to the promise (WP3, F03): every other word of the
- * promise's sentence must be in this finite neutral list ("no commitment" is allowed only outside the
- * promise's own clause, where negation is checked separately). Anything else ("Platinum holders can
+ * promise's sentence must be in this finite neutral list (see NEUTRAL_PHRASE_RE for "no commitment"). Anything else ("Platinum holders can
  * cancel anytime", "Cancel anytime in Quebec", "cancel whenever, Ontario") may scope the promise to
  * an audience, region or review we do not recognise, so no promise is extracted.
  */
@@ -48,10 +47,19 @@ export const PROMISE_NEUTRAL_WORDS: ReadonlySet<string> = new Set([
   'you', 'can', 'and', 'also', 'simply', 'easily', 'just', 'still', 'so', 'then',
   'online', 'in', 'from', 'via', 'through', 'with', 'on', 'your', 'the', 'a', 'our', 'one', 'click', 'clicks', 'few', 'tap', 'taps',
   'account', 'settings', 'page', 'app', 'website', 'profile', 'dashboard', 'seconds', 'minutes', 'yourself', 'self-service',
-  'no', 'commitment', 'commitments', 'contract', 'contracts', 'required', 'needed', 'of', 'at', 'by', 'here', 'below',
+  'of', 'at', 'here', 'below',
 ]);
-/** A bare 1–3 digit number is not a qualifier on its own (its unit word — days, months — is not neutral). */
-const neutralToken = (w: string): boolean => PROMISE_NEUTRAL_WORDS.has(w) || /^\d{1,3}$/.test(w);
+/**
+ * Round 5: "no", "commitment", "contract", "required", "needed" are neutral ONLY inside the exact
+ * phrases "no commitment(s)/contract(s) (required|needed)" and "without (a|any) commitment/contract";
+ * these phrases are removed before the token check, so "contract required" or "with a contract" stays a
+ * qualifier. A number is neutral only as a count of clicks/taps/seconds/minutes ("in 2 clicks") or a
+ * page/step number ("page 2"), never as a date or deadline ("by the 15").
+ */
+const NEUTRAL_PHRASE_RE = /(?<![\p{L}\p{N}])(?:no\s+(?:commitments?|contracts?)(?:\s+(?:required|needed))?|without\s+(?:a\s+|any\s+)?(?:commitments?|contracts?))(?![\p{L}\p{N}])/giu;
+const COUNT_UNIT = new Set(['click', 'clicks', 'tap', 'taps', 'seconds', 'minutes']);
+const allNeutral = (words: readonly string[]): boolean =>
+  words.every((w, i) => PROMISE_NEUTRAL_WORDS.has(w) || (/^\d{1,3}$/.test(w) && (COUNT_UNIT.has(words[i + 1] ?? '') || ['page', 'step'].includes(words[i - 1] ?? ''))));
 
 export type ExtractedPromise = {
   /** Deterministic id: evidence id + ordinal of the promise within it. */
@@ -213,8 +221,8 @@ export function extractPromises(capture: CaptureResult, evidence: readonly Evide
       const sc = scopeOf(snippet, capture, byOrder);
       if (sc.reason) { skip(sc.reason); continue; }
       // Whole sentence, not only the clause: "Cancel whenever, Ontario." puts the qualifier after a comma.
-      const otherWords = `${sentence.slice(0, a)} ${sentence.slice(b)}`.toLowerCase().match(/[\p{L}\p{N}'’-]+/gu) ?? [];
-      if (otherWords.some((w) => !neutralToken(w))) { skip('unknown_qualifier'); continue; }
+      const otherWords = `${sentence.slice(0, a)} ${sentence.slice(b)}`.toLowerCase().replace(NEUTRAL_PHRASE_RE, ' ').match(/[\p{L}\p{N}'’-]+/gu) ?? [];
+      if (!allNeutral(otherWords)) { skip('unknown_qualifier'); continue; }
       if (sentence.length > MAX_QUOTE) { skip('too_long'); continue; }
       const ref = { evidenceId: ev.id, quote: sentence, start: sp.start, end: sp.end };
       if (!checkRef(ref, registry).ok) continue; // defensive: never emit a quote that does not validate

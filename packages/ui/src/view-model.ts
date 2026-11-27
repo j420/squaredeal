@@ -499,7 +499,9 @@ function coverageChips(d: EngineDecision, offer?: Offer): Chip[] {
             ? `Can’t rely on ${fieldLabel(g.field, offer)}: ${pageWhy(factOf(g.field, offer))}.`
             : isStatedNotChecked(factOf(g.field, offer))
               ? `Stated on the page but not checked: ${fieldLabel(g.field, offer)}, so no total relies on it.`
-              : `Not stated on the page: ${fieldLabel(g.field, offer)}.` });
+              : isAbsenceNotConfirmed(factOf(g.field, offer))
+                ? `The page says there is no ${fieldLabel(g.field, offer).replace(/^the /, '')}, but other text on it wasn’t checked against that, so no total relies on it.`
+                : `Not stated on the page: ${fieldLabel(g.field, offer)}.` });
         break;
       case 'conflict': chips.push({ key: `conflict:${g.field}`, text: `The page contradicts itself about ${fieldLabel(g.field, offer)}.` }); break;
       case 'non_exhaustive': if (!interp.includes(g.field)) chips.push({ key: `nonex:${g.field}`, text: `The page may allow other readings of ${fieldLabel(g.field, offer)}.` }); break;
@@ -683,6 +685,9 @@ export type TrueTotalView = {
  */
 export const STATED_NOT_CHECKED_COPY = 'Stated on the page, but not checked, so no total relies on it.';
 const isStatedNotChecked = (f: Fact<unknown> | undefined): boolean => f?.kind === 'unknown' && /^stated on the page but not checked\b/.test(f.reason);
+/** WP3 round 5 (B1): the page states there is none, but other text on it was not checked against that. */
+export const ABSENCE_NOT_CONFIRMED_COPY = 'The page says there is none, but other text on the page wasn’t checked against that, so no total relies on it.';
+const isAbsenceNotConfirmed = (f: Fact<unknown> | undefined): boolean => f?.kind === 'unknown' && /^absence not confirmed\b/.test(f.reason);
 
 function componentLabel(field: string, offer?: Offer): string {
   const k = fieldKindOf(field);
@@ -1369,7 +1374,7 @@ export function plainLanguageView(offer: Offer, optionId?: string): PlainItem[] 
     const kind = fieldKindOf(d.id);
     const quotes = refsOf(d.fact);
     if (quotes.length === 0) {
-      if (d.fact.kind === 'unknown') items.push({ key: d.id, topic: capitalise(fieldLabel(d.id, offer)), quotes, paraphrase: null, doubt: isHiddenNextToCited(d.fact) ? (isUnreadContent(d.fact) ? UNREAD_CONTENT_COPY : HIDDEN_NEXT_TO_CITED_COPY) : isStatedNotChecked(d.fact) ? STATED_NOT_CHECKED_COPY : 'Not stated on the page.' });
+      if (d.fact.kind === 'unknown') items.push({ key: d.id, topic: capitalise(fieldLabel(d.id, offer)), quotes, paraphrase: null, doubt: isHiddenNextToCited(d.fact) ? (isUnreadContent(d.fact) ? UNREAD_CONTENT_COPY : HIDDEN_NEXT_TO_CITED_COPY) : isStatedNotChecked(d.fact) ? STATED_NOT_CHECKED_COPY : isAbsenceNotConfirmed(d.fact) ? ABSENCE_NOT_CONFIRMED_COPY : 'Not stated on the page.' });
       continue;
     }
     const texts = quotes.map((q) => q.quote);
