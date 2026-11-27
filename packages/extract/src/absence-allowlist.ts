@@ -21,6 +21,8 @@ export const BENIGN_SENTENCES: ReadonlySet<string> = new Set([
   'Expiry (demo only)',
   'Email (demo only)',
   'Start free trial',
+  'Extras',
+  'Optional.',
   // Fictional product names and taglines on the demo store's scenarios (no terms), reviewed WP3 round 6.
   'Fictional Fitness Plus',
   'Fictional Fitness Plus membership',
@@ -35,6 +37,8 @@ export const BENIGN_SENTENCES: ReadonlySet<string> = new Set([
   'You can cancel at any time.',
   'You can cancel from your account page or by contacting support.',
   'Prices are in US dollars (USD).',
+  // The store's own evidenced "no other charges" statement (an absence, no amount).
+  'There are no other charges.',
   // The demo store's own cancellation-TIMING clause wordings (apps/web/store/src/scenarios.ts CANCEL /
   // PROCESSING w2 / ACCESS), reviewed WP3 round 6. None states an amount, a number, a duration or a cost;
   // their timing meaning is read (or left open) by the cancellation rules independently of this list.
@@ -52,6 +56,7 @@ export const BENIGN_SENTENCES: ReadonlySet<string> = new Set([
   'Your access stops at the moment you submit a cancellation request.',
   // Generic section headings (no terms of their own), reviewed WP3 round 6.
   'Charges and fees',
+  'Plan',
   'Terms',
   'Subscription terms',
   'Order summary',

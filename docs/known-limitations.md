@@ -133,21 +133,25 @@ It does not mean it failed.
   $20/month, 12-month term, 50%-of-remaining fee) is proven only with hand-built engine facts, not from
   extraction. "Billing starts today" wording is not read (round 5), so a no-trial plan's first charge
   date stays unknown.
-- **Evidenced absence of a minimum term / exit fee (closed rule, round 6):** "There is no minimum
+- **Evidenced absence of a minimum term / exit fee (closed rule, round 7):** "There is no minimum
   term." / "There is no cancellation fee." count as not applicable only if EVERY visible sentence in the
-  option's scope is one of: (a) the absence sentence itself, exactly; (b) a sentence the rules read for a
-  determinate fact whose remaining words are only articles, prepositions, "and"/"or" or option-label
-  words (an amount, number or period word never counts), or a whole sentence matching a closed
-  restatement template whose amount, period, trial length and dates all equal accepted facts (price
-  line, "After the trial: $X per year, first charge <date>", the renewal sentence, "N days, ends
-  <date>", "Due today $X", the store's price list, "Order date: <date>"); (c) an exact entry of the
-  reviewed allowlist in packages/extract/src/absence-allowlist.ts (the fictional store's banner,
-  headings, product names, buttons and its own cancellation-timing wordings, none with an amount,
-  number, duration or cost). Any other sentence, whatever its words or language, leaves the absence
-  unconfirmed and no total relies on it. Trade-off: this is fail-closed by construction, so an honest
-  real merchant page almost always loses the evidenced absence (its wording is not in the allowlist or
-  templates) and shows "Depends" where a fee or term matters; only the fictional store's own wording is
-  reviewed. The renewal clause's own amount is still never read (F28 known gap).
+  option's scope and in the page's add-on text is one of: (a) the absence sentence itself, exactly;
+  (b') a whole sentence matching a closed template in packages/extract/src/compile.ts (isRestatement)
+  whose every slot equals an accepted value — the plan price line, "N-day free trial, then $X/month",
+  "Your free N-day trial ends on <date>", "N days, ends <date>", "$X per year, first charge <date>", the
+  store's renewal sentence and its paraphrase twin, "Due today $X" (accepted due now, or due now plus
+  preselected add-ons), "<name>: $X today", the store's price list, the processing-hours wordings
+  (bound to the accepted processing bound), a single-word plan label, an exact "Add <name> — $X/month"
+  add-on label, the add-on hint "Billed today and every month until removed." (only with an accepted
+  recurring add-on), and "Order date: <any well-formed date>" — and no template with an amount counts
+  in a snippet under a Cancellation / fees heading; (c) an exact entry of the reviewed allowlist in
+  packages/extract/src/absence-allowlist.ts (the fictional store's banner, headings, product names,
+  buttons, add-on labels "Extras"/"Optional.", "There are no other charges." and its own
+  cancellation-timing wordings, none with an amount, number, duration or cost). Whether a rule cited a
+  sentence is irrelevant. Any other sentence, whatever its words or language, leaves the absence
+  unconfirmed and no total relies on it. Trade-off: fail-closed by construction — an honest page whose
+  wording is not the fictional store's reviewed wording loses the evidenced absence and shows
+  "Depends" where a fee or term matters. The renewal clause's own amount is still never read (F28 gap).
 - **Consent Replay (F14):** in the web preview and the extension panel. The "could not be
   read, so it can't be compared" path is unit-tested on the real extractor only; no preview page
   reaches it. No score is given.

@@ -99,17 +99,26 @@ export function rankClarifications(offer: Offer, worlds: readonly EngineWorld[],
       question: QUESTION_TEMPLATES[fieldKind(field)] ?? 'Please provide evidence for this term.',
       keys: { gating: gatingSet.has(field), decisiveAnswers: decisive, spreadMinor: spread === null ? null : spread.toString(), worldsResolved: consulted.get(field) ?? 0 },
       spread,
-      // Only among the option's own price fields (renewal vs fees …); cancellation fields keep the F06 / F08 order.
-      blocks: field.startsWith('option:') ? blocked.get(field)?.size ?? 0 : 0,
+      blocks: blocked.get(field)?.size ?? 0,
     });
   }
-  out.sort((a, b) =>
+  const mainKey = (a: (typeof out)[number], b: (typeof out)[number]): number =>
     Number(b.keys.gating) - Number(a.keys.gating)
     || b.keys.decisiveAnswers - a.keys.decisiveAnswers
     || (a.spread === null ? (b.spread === null ? 0 : 1) : b.spread === null ? -1 : cmpBig(b.spread, a.spread))
-    || b.keys.worldsResolved - a.keys.worldsResolved
-    // Tie-break only (keeps the F06 order): the field blocking more of the user's checks first.
-    || b.blocks - a.blocks
-    || cmpStr(a.field, b.field));
+    || b.keys.worldsResolved - a.keys.worldsResolved;
+  // Main's (F06) order, unchanged: rank keys, then field name.
+  out.sort((a, b) => mainKey(a, b) || cmpStr(a.field, b.field));
+  // WP3 tie-break, ONLY among option price fields tied on every rank key (e.g. renewal vs fees): within
+  // such a tie group, the option fields keep the positions they hold and are reordered by how many of the
+  // user's checks they block. Every non-option field keeps main's exact position.
+  for (let g = 0; g < out.length;) {
+    let e = g + 1;
+    while (e < out.length && mainKey(out[g] as (typeof out)[number], out[e] as (typeof out)[number]) === 0) e++;
+    const pos = [...Array(e - g).keys()].map((k) => g + k).filter((k) => (out[k] as (typeof out)[number]).field.startsWith('option:'));
+    const opts = pos.map((k) => out[k] as (typeof out)[number]).sort((a, b) => b.blocks - a.blocks || cmpStr(a.field, b.field));
+    pos.forEach((k, n) => { out[k] = opts[n] as (typeof out)[number]; });
+    g = e;
+  }
   return { clarifications: out.map((c): Clarification => ({ field: c.field, question: c.question, keys: c.keys })), truncated };
 }

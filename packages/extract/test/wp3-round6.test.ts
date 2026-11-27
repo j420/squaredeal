@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { CaptureResult } from '@sd/domain';
 import { evaluate } from '../../engine/src/index.js';
 import { compileOffer, mergeRulesAndModel, rulesExtract, validateProposal } from '../src/index.js';
-import { ABSENCE_NOT_CONFIRMED, NEUTRAL_WORDS, absenceConfirmed, isRestatement, type AcceptedValues } from '../src/compile.js';
+import { ABSENCE_NOT_CONFIRMED, absenceConfirmed, isRestatement, type AcceptedValues } from '../src/compile.js';
 import { BENIGN_SENTENCES } from '../src/absence-allowlist.js';
 import { CTX, NOW } from './fixtures.js';
 import { storeMemberMonthly, storeMinTerm } from './wp3-fixtures.js';
@@ -88,7 +88,7 @@ describe('round 6: every reviewer sentence leaves the absence unconfirmed (trial
 
 describe('round 6: closed restatement templates bind every slot to an accepted value', () => {
   const acc: AcceptedValues = {
-    plans: [{ label: 'Monthly', minor: '2000', unit: 'month' }], dueNow: new Set(['0']), addOnsAll: [], addOns: [], trialDays: new Set([7]),
+    plans: [{ label: 'Monthly', minor: '2000', unit: 'month' }], processingHours: new Set(), dueNow: new Set(['0']), addOnsAll: [], addOns: [], trialDays: new Set([7]),
     instantsMin: new Set([Math.floor(Date.UTC(2026, 11, 3) / 60_000)]), instantsDay: new Set([Math.floor(Date.UTC(2026, 11, 3) / 86_400_000)]), labels: ['Monthly'],
   };
   it.each([
@@ -98,30 +98,24 @@ describe('round 6: closed restatement templates bind every slot to an accepted v
   ])('"%s" → %s', (t, want) => expect(isRestatement(t, acc)).toBe(want));
 });
 
-describe('round 6 mutation guards: the closed rule depends on BOTH the neutral check and the exact allowlist match', () => {
-  const acc: AcceptedValues = { plans: [], dueNow: new Set(), addOnsAll: [], addOns: [], trialDays: new Set(), instantsMin: new Set(), instantsDay: new Set(), labels: [] };
-  const norm = 'You keep access until the end of your trial or billing period, but you pay for the rest of the plan.';
-  const read = new Map([['ev', ['You keep access until the end of your trial or billing period']]]);
-  it('(b) rider after a read quote: rejected with the real neutral list; accepted if the neutral check is disabled (mutant)', () => {
-    expect(absenceConfirmed([{ evidenceId: 'ev', norm }], read, [], acc, BENIGN_SENTENCES, NEUTRAL_WORDS)).toBe(false);
-    expect(absenceConfirmed([{ evidenceId: 'ev', norm }], read, [], acc, BENIGN_SENTENCES, { has: () => true })).toBe(true);
-  });
+describe('round 6/7 mutation guards: the closed rule depends on the exact allowlist match and the exact absence sentence', () => {
+  const acc: AcceptedValues = { plans: [], processingHours: new Set(), dueNow: new Set(), addOnsAll: [], addOns: [], trialDays: new Set(), instantsMin: new Set(), instantsDay: new Set(), labels: [] };
   it('(c) a sentence that only starts like a benign entry: rejected by the exact match; accepted by a prefix-match mutant', () => {
     const t = 'Fictional demo store — no real payments, no real accounts, but leaving early costs $15.';
     const prefix = { has: (x: string) => [...BENIGN_SENTENCES].some((b) => x.startsWith(b.slice(0, 30))) };
-    expect(absenceConfirmed([{ evidenceId: 'ev2', norm: t }], new Map(), [], acc, BENIGN_SENTENCES)).toBe(false);
-    expect(absenceConfirmed([{ evidenceId: 'ev2', norm: t }], new Map(), [], acc, prefix)).toBe(true);
+    expect(absenceConfirmed([{ evidenceId: 'ev2', norm: t }], [], acc, BENIGN_SENTENCES)).toBe(false);
+    expect(absenceConfirmed([{ evidenceId: 'ev2', norm: t }], [], acc, prefix)).toBe(true);
   });
   it('(a) the absence sentence counts only exactly: with a rider it is not the absence sentence', () => {
     const abs = [{ evidenceId: 'ev3', quote: 'There is no cancellation fee' }];
-    expect(absenceConfirmed([{ evidenceId: 'ev3', norm: 'There is no cancellation fee.' }], new Map(), abs, acc, BENIGN_SENTENCES)).toBe(true);
-    expect(absenceConfirmed([{ evidenceId: 'ev3', norm: 'There is no cancellation fee, except when you leave early.' }], new Map(), abs, acc, BENIGN_SENTENCES)).toBe(false);
+    expect(absenceConfirmed([{ evidenceId: 'ev3', norm: 'There is no cancellation fee.' }], abs, acc, BENIGN_SENTENCES)).toBe(true);
+    expect(absenceConfirmed([{ evidenceId: 'ev3', norm: 'There is no cancellation fee, except when you leave early.' }], abs, acc, BENIGN_SENTENCES)).toBe(false);
   });
 });
 
 describe('round 6: add-on and order-total restatements (trial G) are bound to accepted values', () => {
   const acc: AcceptedValues = {
-    plans: [], dueNow: new Set(['0', '499']), addOnsAll: [{ label: 'Add Priority Support — $4.99/month', minor: '499' }], addOns: [],
+    plans: [], processingHours: new Set(), dueNow: new Set(['0', '499']), addOnsAll: [{ label: 'Add Priority Support — $4.99/month', minor: '499' }], addOns: [],
     trialDays: new Set(), instantsMin: new Set(), instantsDay: new Set(), labels: [],
   };
   it.each([

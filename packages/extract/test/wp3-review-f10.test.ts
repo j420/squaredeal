@@ -99,7 +99,10 @@ describe('confirmation review (decision 2): scope-wide fail-closed fee guards', 
     expect((await inTermTotal(c)).totals).toEqual([null]);
   });
   it('controls: the plain "There is no cancellation fee." with no fee wording stays not_applicable; honest pages stay observed', async () => {
-    expect((await opt(storeMinTerm(MINTERM_TERM, 'There is no cancellation fee.'))).o?.exitFee.kind).toBe('not_applicable');
+    // Round 7 (closed absence rule): a stated minimum term sentence is not a reviewed template, so the
+    // fee absence next to it is not confirmed; with no term sentence the absence stands.
+    expect((await opt(storeMinTerm(MINTERM_TERM, 'There is no cancellation fee.'))).o?.exitFee.kind).toBe('unknown');
+    expect((await opt(storeMinTerm('There is no minimum term.', 'There is no cancellation fee.'))).o?.exitFee.kind).toBe('not_applicable');
     expect((await opt(storeMinTerm())).o?.exitFee.kind).toBe('unknown');
     expect((await opt(storeMemberMonthly())).o?.exitFee.kind).toBe('unknown');
   });

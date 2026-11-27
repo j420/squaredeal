@@ -73,7 +73,11 @@ describe('PanelController.previewSelection/applySelection (F08)', () => {
     const after = ready(c);
     expect(after.hunt.last).toMatchObject({ kind: 'used', sourceKind: 'policy', field: 'cancellation.effectiveOn', effect: 'answered', conflicts: [] });
     expect(fact(after, 'effectiveOn')).toMatchObject({ kind: 'observed', value: 'request' });
-    expect(after.verify?.state).not.toBe(before.verify?.state);
+    // WP3 round 7 (closed absence rule): this fixture's price line ("Try 7 days free, then $119.88 per
+    // year.") is not reviewed store wording, so its "no cancellation fee" stays unconfirmed before and
+    // after; the state may stay UNRESOLVED. The decision IS recomputed: the effective-time gap is gone.
+    expect(before.verify?.coverage.gaps).toContainEqual({ kind: 'missing_field', field: 'cancellation.effectiveOn' });
+    expect(after.verify?.coverage.gaps).not.toContainEqual({ kind: 'missing_field', field: 'cancellation.effectiveOn' });
     expect(after.verify?.nextQuestion?.field).not.toBe('cancellation.effectiveOn');
     const ev = after.evidence.find((e) => e.id === 'ev_sel_0001');
     expect(ev).toMatchObject({ sourceKind: 'policy', captureMethod: 'selection', sanitizedOrigin: 'https://store.example.test' });

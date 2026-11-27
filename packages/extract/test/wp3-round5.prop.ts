@@ -23,6 +23,7 @@ import { CTX, NOW } from './fixtures.js';
 import { storeMemberMonthly, storeMinTerm } from './wp3-fixtures.js';
 import { storeTrial } from './store-fixtures.js';
 import { BENIGN_SENTENCES } from '../src/absence-allowlist.js';
+import { realStoreCapture } from './wp3-round5-real.js';
 
 const intent = { id: 'i', revision: 'r', currency: 'USD' as const, horizonEnd: '2028-01-01T00:00:00Z', recurrencePolicy: 'recurring_ok' as const, explicitlyConfirmed: true as const, confirmedAt: NOW };
 type Outcome = { state: string; totals: (string | null)[] };
@@ -73,12 +74,14 @@ export const WORD_BAG = [
   'take', 'keep', 'owe', 'settle', 'outstanding', 'unpaid', 'invoiced', 'collected', 'billed', 'charged', 'paid', 'pay', 'cost', 'fee', 'fees', 'charge', 'balance', 'rest', 'remainder', 'remaining',
   'tie-in', 'tied', 'locked', 'bound', 'minimum', 'contract', 'commitment', 'term', 'termination', 'penalty', 'deposit', 'forfeit', 'not', 'free', 'full', 'extra', 'another', 'again', 'also',
   'month', 'months', 'year', 'years', 'anniversary', 'December', 'week', 'day', 'period', '12', '24', 'six', 'twelve', 'once', 'twice',
-  '$20.00', '$15', '$5.00', '€15', '£10', 'Rs', '499', 'USD', '50%', 'half', 'whole',
+  '$20.00', '$15', '$5.00', '€15', '£10', 'Rs', '499', 'USD', '50%', 'half', 'whole', '$20.00/month', '$119.88/year', 'per month', 'per year', '$12.99 per month', 'then', 'today', 'free', 'trial',
   'frais', 'résiliation', 'Kündigung', 'Gebühren', 'comisión', 'cancelación', 'blorp', 'zindle', 'quaffet', 'membership', 'plan', 'account', 'member',
 ];
 const unseenSentence = fc.array(fc.constantFrom(...WORD_BAG), { minLength: 2, maxLength: 12 })
   .map((ws) => { const t = ws.join(' '); return `${t.charAt(0).toUpperCase()}${t.slice(1)}${['.', '?', '!', ''][ws.length % 4] ?? '.'}`; });
-const insertion = fc.oneof({ weight: 3, arbitrary: exitCharge }, { weight: 2, arbitrary: commitment }, { weight: 2, arbitrary: billing }, { weight: 2, arbitrary: intro }, { weight: 1, arbitrary: noise }, { weight: 4, arbitrary: unseenSentence });
+// Round 7: exact benign entries too, so the differential keeps a definite branch (not vacuous).
+const benignEntry = fc.constantFrom(...BENIGN_SENTENCES);
+const insertion = fc.oneof({ weight: 3, arbitrary: benignEntry }, { weight: 3, arbitrary: exitCharge }, { weight: 2, arbitrary: commitment }, { weight: 2, arbitrary: billing }, { weight: 2, arbitrary: intro }, { weight: 1, arbitrary: noise }, { weight: 4, arbitrary: unseenSentence });
 
 function insert(base: CaptureResult, ins: string, mode: number, si: number, pos: number): CaptureResult {
   if (mode === 0) return { ...base, snippets: [...base.snippets, { evidenceId: 'ev_r5_prop', role: si % 2 ? 'terms' : 'other', text: ins, visibility: 'visible', order: 98 }] };
@@ -108,18 +111,61 @@ describe('round 5 differential property: candidate is never more definite than m
     process.stdout.write(`[observation] round5 differential: 2000 cases, candidate definite in ${candDefinite}\n`);
   }, 1_200_000);
 
-  it('round 6 closed-rule invariant (numRuns 2000): an arbitrary unseen sentence on an absence page never leaves both absences standing unless it is an exact benign entry or a bound restatement', async () => {
-    let kept = 0;
-    await fc.assert(fc.asyncProperty(fc.nat(BASES.length - 1), unseenSentence, async (bi, sentence) => {
-      const [, mk] = BASES[bi] as [string, () => CaptureResult];
-      const c = insert(mk(), sentence, 0, 0, 0);
-      const offer = (await compileOffer(mergeRulesAndModel(validateProposal(rulesExtract(c), c).proposal, null), c, CTX)).offer;
-      const standing = offer.options.some((o) => o.minimumTermPeriods.kind === 'not_applicable' && o.exitFee.kind === 'not_applicable');
-      if (standing) kept++;
-      if (standing) expect(BENIGN_SENTENCES.has(sentence.trim()), sentence).toBe(true);
+  // Round 7: bases whose unmodified page KEEPS both absences (the member base never does, so it would make
+  // the property vacuous). Each case inserts either an exact benign entry (must keep), an unseen sentence
+  // as a new snippet, or an unseen fragment spliced INTO an existing visible sentence (both must not keep).
+  const KEEP_BASES: [string, () => CaptureResult][] = [
+    ['trial twin absent', () => storeMinTerm('There is no minimum term.', 'There is no cancellation fee.')],
+    ['store trial absences', () => storeTrial({ absences: true })],
+    ['real trial-annual-a', () => realStoreCapture('trial-annual-a')],
+    ['real stream-monthly-b', () => realStoreCapture('stream-monthly-b')],
+  ];
+  /** Labels of the options that keep both absences. */
+  const keptBy = async (c: CaptureResult): Promise<string[]> => {
+    const offer = (await compileOffer(mergeRulesAndModel(validateProposal(rulesExtract(c), c).proposal, null), c, { ...CTX, now: c.capturedAt })).offer;
+    return offer.options.filter((o) => o.minimumTermPeriods.kind === 'not_applicable' && o.exitFee.kind === 'not_applicable').map((o) => o.label);
+  };
+  const kept = async (c: CaptureResult): Promise<boolean> => (await keptBy(c)).length > 0;
+  /** Options a splice into snippet `s` concerns: the plan whose radio owns it, or every plan for page-level / add-on text. */
+  const concerned = (c: CaptureResult, s: CaptureResult['snippets'][number]): string[] | 'all' => {
+    const radio = c.controls.find((x) => x.kind === 'radio' && x.controlId === s.controlId);
+    if (!radio) return 'all';
+    const label = c.snippets.find((x) => x.evidenceId === radio.labelEvidenceId)?.text.trim();
+    return label ? [label] : 'all';
+  };
+  it('round 7 closed-rule invariant (numRuns 2000): unseen sentences and in-sentence splices never keep both absences; exact benign entries always do; every base reaches the kept branch', async () => {
+    for (const [, mk] of KEEP_BASES) expect(await kept(mk())).toBe(true);
+    const keptPerBase = new Map<number, number>();
+    const benign = [...BENIGN_SENTENCES];
+    const action = fc.oneof(
+      { weight: 1, arbitrary: fc.nat(benign.length - 1).map((k) => ({ kind: 'benign' as const, text: benign[k] as string })) },
+      { weight: 3, arbitrary: unseenSentence.map((text) => ({ kind: 'new' as const, text })) },
+      { weight: 3, arbitrary: unseenSentence.map((text) => ({ kind: 'splice' as const, text: text.replace(/[.?!]$/, '') })) },
+    );
+    await fc.assert(fc.asyncProperty(fc.nat(KEEP_BASES.length - 1), action, fc.nat(60), fc.nat(900), async (bi, a, si, pos) => {
+      const [, mk] = KEEP_BASES[bi] as [string, () => CaptureResult];
+      const base = mk();
+      let c: CaptureResult;
+      let scope: string[] | 'all' = 'all';
+      if (a.kind === 'splice') {
+        const vis = base.snippets.filter((x) => x.visibility === 'visible');
+        const s0 = vis[si % vis.length];
+        if (!s0) return;
+        const p0 = pos % (s0.text.length + 1);
+        const text = `${s0.text.slice(0, p0)} ${a.text} ${s0.text.slice(p0)}`.replace(/\s+/g, ' ').trim();
+        if (text === s0.text.replace(/\s+/g, ' ').trim()) return;
+        scope = concerned(base, s0);
+        c = { ...base, snippets: base.snippets.map((x) => (x === s0 ? { ...x, text } : x)) };
+      } else c = { ...base, snippets: [...base.snippets, { evidenceId: 'ev_r7_prop', role: 'other', text: a.text, visibility: 'visible', order: 98 }] };
+      const by = await keptBy(c);
+      if (by.length > 0) keptPerBase.set(bi, (keptPerBase.get(bi) ?? 0) + 1);
+      if (a.kind === 'benign') expect(by.length, a.text).toBeGreaterThan(0);
+      else if (scope === 'all') expect(by, JSON.stringify(a)).toEqual([]);
+      else for (const l of scope) expect(by, JSON.stringify({ a, l })).not.toContain(l);
     }), { seed: 20261128, numRuns: 2000 });
-    process.stdout.write(`[observation] round6 unseen-sentence invariant: 2000 cases, absences kept in ${kept}\n`);
-  }, 1_200_000);
+    for (let bi = 0; bi < KEEP_BASES.length; bi++) expect(keptPerBase.get(bi) ?? 0, KEEP_BASES[bi]?.[0]).toBeGreaterThan(0);
+    process.stdout.write(`[observation] round7 closed-rule invariant: 2000 cases, kept per base ${JSON.stringify([...keptPerBase.entries()].sort())}\n`);
+  }, 1_800_000);
 
   it('every reviewer sentence, at every base: never more definite than main, and never SUPPORTED', async () => {
     const sentences = [

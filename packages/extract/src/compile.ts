@@ -445,23 +445,19 @@ const NO_FEE_RE = /\bno (?:cancellation|exit|early[- ](?:exit|termination|cancel
 export const STATED_NOT_CHECKED = 'stated on the page but not checked: a term or fee read from page text is never used for a definite total';
 
 /**
- * WP3 round 6 (B1, integrator decision — a CLOSED rule, not a word list): an evidenced
- * "no minimum term" / "no cancellation fee" stays not_applicable only if EVERY visible in-scope
- * sentence is one of:
+ * WP3 round 7 (B1, integrator decision — a CLOSED rule): an evidenced "no minimum term" /
+ * "no cancellation fee" stays not_applicable only if EVERY visible in-scope sentence is one of:
  *  (a) the absence sentence itself, exactly;
- *  (b) a sentence the rules READ for a determinate fact, where every word left after removing what
- *      the rules read is in the closed NEUTRAL_WORDS list or an option / add-on label token (an
- *      amount, number or period word is never neutral), or a whole-sentence closed restatement
- *      template of an accepted price (isRestatement);
+ *  (b') a whole sentence matching a closed template (isRestatement) whose every slot equals an
+ *       accepted value; a template with an amount never counts under a cancellation / fees heading;
  *  (c) an exact whole-sentence entry of the reviewed BENIGN_SENTENCES allowlist.
- * Any other sentence, whatever its words, leaves the absence unconfirmed (ABSENCE_NOT_CONFIRMED). An
- * unknown sentence can only remove assurance, never add it.
+ * Whether a rule cited the sentence is irrelevant. Any other sentence, whatever its words, leaves the
+ * absence unconfirmed (ABSENCE_NOT_CONFIRMED): an unknown sentence can only remove assurance.
  */
 export const ABSENCE_NOT_CONFIRMED = 'absence not confirmed: other text on the page was not checked against it';
-export const NEUTRAL_WORDS: ReadonlySet<string> = new Set(['a', 'an', 'the', 'this', 'that', 'these', 'those', 'your', 'our', 'its', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'from', 'with', 'and', 'or']);
 /** Accepted values a whole-sentence restatement may repeat (each slot is bound to an accepted fact). */
 export type AcceptedPlan = { label: string; minor: string; unit: 'month' | 'year' };
-export type AcceptedValues = { plans: readonly AcceptedPlan[]; dueNow: ReadonlySet<string>; addOnsAll: readonly { label: string; minor: string }[]; addOns: readonly { label: string; minor: string }[]; trialDays: ReadonlySet<number>; instantsMin: ReadonlySet<number>; instantsDay: ReadonlySet<number>; labels: readonly string[] };
+export type AcceptedValues = { plans: readonly AcceptedPlan[]; processingHours: ReadonlySet<number>; dueNow: ReadonlySet<string>; addOnsAll: readonly { label: string; minor: string }[]; addOns: readonly { label: string; minor: string }[]; trialDays: ReadonlySet<number>; instantsMin: ReadonlySet<number>; instantsDay: ReadonlySet<number>; labels: readonly string[] };
 const stripEnd = (t: string) => t.trim().replace(/[.!?]+$/, '').trim();
 const reEsc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -499,14 +495,49 @@ const planOf = (acc: AcceptedValues, amount: string | undefined, unit: string | 
  * value: the amount and period of ONE accepted plan (and that plan's label where named), an accepted
  * trial length, and dates equal to an accepted instant. Nothing else in the sentence may vary.
  */
-export function isRestatement(sentence: string, acc: AcceptedValues): boolean {
+/**
+ * Closed whole-sentence templates (round 7, rule (b')). Every slot must equal an accepted value: the
+ * amount and period of ONE accepted plan (and that plan's label where named), an accepted trial length,
+ * the accepted processing bound, and dates equal to an accepted instant. Nothing else in the sentence
+ * may vary. `allowMoney` is false for a snippet under a cancellation / fees heading: a price restatement
+ * there never counts.
+ */
+export function isRestatement(sentence: string, acc: AcceptedValues, allowMoney = true): boolean {
   const t = sentence.trim();
-  if (acc.labels.some((l) => l.trim().length > 0 && stripEnd(l) === stripEnd(t))) return true; // the whole sentence is an option / add-on label
+  // A label on its own: a single-word plan label of an accepted plan ("Annual"), or an add-on label of the
+  // exact form "Add <name> — $X/(month|year)" with X that add-on's accepted amount and a plain-word name.
+  // Labels come from the page, so any other label text is NOT accepted (a rider can sit in a label).
+  if (/^\p{L}{1,20}$/u.test(t) && acc.plans.some((p) => p.label === t)) return true;
+  {
+    const am = /^Add (\p{L}+(?: \p{L}+){0,3}) — \$(\d{1,6}\.\d{2})\/(?:month|year)$/u.exec(t);
+    if (am) { const minor = moneyTokens(`$${am[2] ?? ''}`).amounts[0]?.minor; return acc.addOnsAll.some((a) => a.label === t && a.minor === minor); }
+  }
+  // ---- templates without an amount ----
+  let m = /^(?:Start with an? )?(\d{1,3})-day free trial\.?$/u.exec(t);
+  if (m) return acc.trialDays.has(Number(m[1]));
+  m = new RegExp(String.raw`^(?:Free trial: )?(\d{1,3}) days, ends ${DATE}$`, 'u').exec(t);
+  if (m) return acc.trialDays.has(Number(m[1])) && acceptedDate(m[2], acc);
+  m = new RegExp(String.raw`^Your free (\d{1,3})-day trial (?:ends|finishes) on ${DATE}\.?$`, 'u').exec(t);
+  if (m) return acc.trialDays.has(Number(m[1])) && acceptedDate(m[2], acc);
+  // The demo store's processing-bound wordings (scenarios.ts PROCESSING w1, promise pages): N = the accepted bound.
+  m = /^(?:Cancellation requests are processed within|We handle each cancellation request in no more than) (\d{1,4}) hours\.$|^Cancellation requests may take up to (\d{1,4}) hours to process\.$/u.exec(t);
+  if (m) return acc.processingHours.has(Number(m[1] ?? m[2]));
+  // "Order date: <date>" is the store clock's display, not a term: any well-formed date in exactly this frame
+  // (binding it to the capture minute made the outcome depend on how long a capture took).
+  m = new RegExp(String.raw`^Order date: ${DATE}$`, 'u').exec(t);
+  if (m) return wellFormedDate(m[1]);
+  // The store's add-on hint: only when an accepted recurring (each-charge) add-on is on the page.
+  m = /^Billed today and every (month|year) until removed\.$/u.exec(t);
+  if (m) return acc.addOns.length > 0;
+  if (!allowMoney) return false;
+  // ---- templates with an amount (never under a cancellation / fees heading) ----
   // A plan may be named by its full label or a whole-word suffix of it ("your Basic plan" for "… Basic").
   const suffixes = (l: string): string[] => { const w = l.split(' '); return w.map((_, k) => w.slice(k).join(' ')); };
   const L = acc.plans.flatMap((p) => suffixes(p.label)).map(reEsc).join('|') || '(?!)';
-  let m = new RegExp(String.raw`^(?:(${L}): )?${MONEY}(?:/| per )(month|year)\.?$`, 'u').exec(t);
+  m = new RegExp(String.raw`^(?:(${L}): )?${MONEY}(?:/| per )(month|year)\.?$`, 'u').exec(t);
   if (m) return planOf(acc, m[2], m[3], m[1]);
+  m = new RegExp(String.raw`^(\d{1,3})-day free trial, then ${MONEY}/(month|year)$`, 'u').exec(t);
+  if (m) return acc.trialDays.has(Number(m[1])) && planOf(acc, m[2], m[3]);
   m = new RegExp(String.raw`^(?:After the trial: )?${MONEY} per (month|year), first charge ${DATE}$`, 'u').exec(t);
   if (m) return planOf(acc, m[1], m[2]) && acceptedDate(m[3], acc);
   m = new RegExp(String.raw`^Unless you cancel before then, your (${L}) plan renews automatically: you will be charged ${MONEY} on ${DATE} and every (month|year) after that(?: \(next: ${DATE}\))?\.$`, 'u').exec(t);
@@ -517,10 +548,11 @@ export function isRestatement(sentence: string, acc: AcceptedValues): boolean {
   // Due-now restatement: "Due today[:] $X" / "$X today" with X an accepted due-now amount.
   m = /^(?:Due today:? \$(\d{1,6}\.\d{2})|\$(\d{1,6}\.\d{2}) today)$/u.exec(t);
   if (m) { const minor = moneyTokens(`$${m[1] ?? m[2] ?? ''}`).amounts[0]?.minor; return minor !== undefined && acc.dueNow.has(minor); }
-  // Add-on summary line: "<name>: $X today", where the accepted add-on label is "Add <name> — $X/(month|year)".
+  // Summary line "<name>: $X today": a plan label with an accepted due now, or an accepted add-on "Add <name> — $X/…".
   m = /^(.+): \$(\d{1,6}\.\d{2}) today$/u.exec(t);
   if (m) {
     const minor = moneyTokens(`$${m[2] ?? ''}`).amounts[0]?.minor;
+    if (minor !== undefined && acc.plans.some((p) => p.label === m?.[1]) && acc.dueNow.has(minor)) return true;
     return acc.addOnsAll.some((a) => a.minor === minor && new RegExp(String.raw`^Add ${reEsc(m?.[1] ?? '')} — \$${reEsc(m?.[2] ?? '')}/(?:month|year)$`, 'u').test(a.label));
   }
   // Price list: every item "<label> $X per (month|year)" must be ONE accepted plan or add-on price.
@@ -531,14 +563,6 @@ export function isRestatement(sentence: string, acc: AcceptedValues): boolean {
     const minor = moneyTokens(`$${im[2] ?? ''}`).amounts[0]?.minor;
     return acc.plans.some((p) => p.label === im[1] && p.minor === minor && p.unit === im[3]) || acc.addOns.some((a) => a.label === `Add ${im[1] ?? ''} — $${im[2] ?? ''}/month` && a.minor === minor && im[3] === 'month');
   });
-  m = /^(?:Start with an? )?(\d{1,3})-day free trial\.?$/u.exec(t);
-  if (m) return acc.trialDays.has(Number(m[1]));
-  m = new RegExp(String.raw`^(?:Free trial: )?(\d{1,3}) days, ends ${DATE}$`, 'u').exec(t);
-  if (m) return acc.trialDays.has(Number(m[1])) && acceptedDate(m[2], acc);
-  // "Order date: <date>" is the store clock's display, not a term: any well-formed date in exactly this frame
-  // (binding it to the capture minute made the outcome depend on how long a capture took).
-  m = new RegExp(String.raw`^Order date: ${DATE}$`, 'u').exec(t);
-  if (m) return wellFormedDate(m[1]);
   return false;
 }
 /** Sentences of a normalised snippet with their offsets (split after . ! ? followed by whitespace). */
@@ -549,25 +573,19 @@ function sentencesOf(norm: string): { text: string; start: number; end: number }
   out.push({ text: norm.slice(start), start, end: norm.length });
   return out.filter((x) => x.text.trim().length > 0);
 }
-export function absenceConfirmed(texts: readonly { evidenceId: string; norm: string }[], read: ReadonlyMap<string, readonly string[]>, absences: readonly { evidenceId: string; quote: string }[], acc: AcceptedValues, benign: Pick<ReadonlySet<string>, 'has'>, neutral: Pick<ReadonlySet<string>, 'has'> = NEUTRAL_WORDS): boolean {
-  const labelWords = new Set(acc.labels.flatMap((l) => l.toLowerCase().match(/[\p{L}]+/gu) ?? []));
-  for (const { evidenceId, norm } of texts) {
-    const covered = new Uint8Array(norm.length);
-    for (const q of read.get(evidenceId) ?? []) {
-      if (q.length === 0) continue;
-      for (let at = norm.indexOf(q); at >= 0; at = norm.indexOf(q, at + 1)) covered.fill(1, at, at + q.length);
-    }
+/**
+ * Round 7 closed rule. Every sentence of every text must be (a) the absence sentence itself, exactly,
+ * (b') a closed template above, or (c) an exact benign entry. Whether a rule cited the sentence is
+ * irrelevant. `moneyOk` is false for a snippet under a cancellation / fees heading.
+ */
+export function absenceConfirmed(texts: readonly { evidenceId: string; norm: string; moneyOk?: boolean }[], absences: readonly { evidenceId: string; quote: string }[], acc: AcceptedValues, benign: Pick<ReadonlySet<string>, 'has'>): boolean {
+  for (const { evidenceId, norm, moneyOk } of texts) {
     for (const s of sentencesOf(norm)) {
       const t = s.text.trim();
       if (absences.some((a) => a.evidenceId === evidenceId && stripEnd(a.quote) === stripEnd(t))) continue; // (a)
       if (benign.has(t)) continue; // (c)
-      if (isRestatement(t, acc)) continue; // (b) restatement template
-      let anyRead = false;
-      let rest = '';
-      for (let k = s.start; k < s.end; k++) { if (covered[k]) { anyRead = true; rest += ' '; } else rest += norm[k]; }
-      if (!anyRead) return false;
-      const tokens = rest.toLowerCase().match(/[\p{L}\p{N}$€£¥₹%]+/gu) ?? [];
-      if (!tokens.every((w) => neutral.has(w) || labelWords.has(w))) return false; // (b) residual
+      if (isRestatement(t, acc, moneyOk !== false)) continue; // (b')
+      return false;
     }
   }
   return true;
@@ -875,7 +893,7 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
         option = { ...option, recurring: conflictF(conflictRefs(idx, cs), amounts.length > 1 ? 'the page states different renewal amounts' : 'the page states different renewal periods') };
       }
     }
-    return { ...b, option, absenceIds: ids, seriesConsumed: series !== null && typeof series === 'object' ? series.consumed : [] };
+    return { ...b, option, absenceIds: ids };
   });
 
   // selected option: the checked radio whose label is the option's label evidence.
@@ -949,36 +967,8 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
       redaction: /\[redacted[^\]]*\]/i.test(norm) ? 'redacted' : 'none',
     }));
   }
-  // WP3 round 6 (B1): an evidenced absence of a minimum term / exit fee holds only when every visible
-  // in-scope sentence passes the closed rule in absenceConfirmed.
-  const det = (f: Fact<unknown>): boolean => f.kind === 'observed' || f.kind === 'derived' || f.kind === 'not_applicable';
-  // Text the rules READ for an accepted (determinate) fact of ANY option, or of the cancellation terms;
-  // what is left of such a sentence must be neutral words only.
-  const readQuotes = new Map<string, string[]>();
-  const put = (r: { evidenceId: string; quote: string }) => readQuotes.set(r.evidenceId, [...(readQuotes.get(r.evidenceId) ?? []), r.quote]);
-  const cancelFacts: [Fact<unknown>, readonly Claims<unknown>[]][] = [
-    [cancellation.effectiveOn, [cancel.effectiveOn]], [cancellation.processing, [cancel.processingMaxHours]],
-    [cancellation.cutoff, [cancel.deadline]], [cancellation.inclusivity, [cancel.deadline]], [cancellation.accessEnd, [cancel.accessEnd]],
-  ];
-  for (const [f, cs] of cancelFacts) if (det(f)) { refsOf(f).forEach(put); cs.flat().forEach((c) => put(c.cite)); }
-  for (const x of [...src.options, ...ruleOptions, ...src.addOns]) put(x.labelCite);
-  // Accepted USD amounts on the page (for the closed restatement template only).
-  const accepted = new Set<string>();
-  for (const b of built) {
-    const o = b.option;
-    const own = [src.options.find((x) => x.optionKey === o.id), ruleOptions.find((r) => r.optionKey === o.id)].filter((x): x is OptionClaims => x !== undefined);
-    const fieldFacts: [Fact<unknown>, (oc: OptionClaims) => readonly Claims<unknown>[]][] = [
-      [o.dueNow, (oc) => [oc.dueNow]], [o.recurring, (oc) => [oc.recurringAmount, oc.recurringPeriod, oc.trialDays]],
-      [o.fixedCharges, (oc) => [oc.fixedChargeCount, oc.fixedChargeAmount]], [o.extraFees, (oc) => [oc.extraFeesIncluded]], [o.quantity, (oc) => [oc.quantity]],
-      [o.minimumTermPeriods, () => []], [o.exitFee, () => []],
-    ];
-    for (const [f, claimsOf] of fieldFacts) if (det(f)) { refsOf(f).forEach(put); for (const oc of own) claimsOf(oc).flat().forEach((c) => put(c.cite)); }
-    if (det(o.fixedCharges)) b.seriesConsumed.forEach(put);
-    if (isDeterminate(o.dueNow)) accepted.add(o.dueNow.value.minor);
-    if (isDeterminate(o.recurring)) accepted.add(o.recurring.value.amount.minor);
-    if (isDeterminate(o.fixedCharges)) accepted.add(o.fixedCharges.value.amount.minor);
-    for (const a of addOns) if (isDeterminate(a.amount)) accepted.add(a.amount.value.minor);
-  }
+  // WP3 round 7 (B1): an evidenced absence of a minimum term / exit fee holds only when every visible
+  // in-scope sentence passes the closed rule in absenceConfirmed ((a) / (b') / (c)).
   const labels = [...built.map((x) => x.option.label), ...src.addOns.map((a) => a.label)];
   // Accepted due-now amounts: each option's determinate due now, and that plus every preselected add-on
   // with a determinate amount (the order total a summary line may restate).
@@ -1012,14 +1002,28 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
       plans.push({ label: b.option.label, minor: r.value.amount.minor, unit: r.value.period.unit === 'calendar_month' ? 'month' : 'year' });
     }
   }
+  // Round 7: snippets under a cancellation / fees heading (nearest preceding visible heading by order):
+  // a price restatement there never confirms an absence.
+  const underCancelOrFees = new Set<string>();
+  {
+    let heading = '';
+    for (const sn of [...capture.snippets].sort((x, y) => x.order - y.order)) {
+      if (sn.visibility !== 'visible') continue;
+      if (sn.role === 'heading') { heading = sn.text; continue; }
+      if (/\b(?:cancel\w*|fees?|charges?)\b/i.test(heading)) underCancelOrFees.add(sn.evidenceId);
+    }
+  }
+  const processingHours = new Set<number>();
+  if (isDeterminate(cancellation.processing)) { const h = Number(BigInt(cancellation.processing.value.maxSec) / 3600n); if (BigInt(h) * 3600n === BigInt(cancellation.processing.value.maxSec)) processingHours.add(h); }
   const finalOptions = built.map((b): OfferOption => {
     const o = b.option;
     const term = b.absenceSentence.term && o.minimumTermPeriods.kind === 'not_applicable';
     const fee = b.absenceSentence.fee && o.exitFee.kind === 'not_applicable';
     if (!term && !fee) return o;
-    const texts = [...new Set(b.absenceIds)].flatMap((ev) => { const e = idx.byId.get(ev); return e && e.snippet.visibility === 'visible' ? [{ evidenceId: ev, norm: e.norm }] : []; });
+    // Round 7: add-on text is checked too (a rider in an add-on's group is still on the page).
+    const texts = [...new Set([...b.absenceIds, ...addOnText])].flatMap((ev) => { const e = idx.byId.get(ev); return e && e.snippet.visibility === 'visible' ? [{ evidenceId: ev, norm: e.norm, moneyOk: !underCancelOrFees.has(ev) }] : []; });
     const absences = [...(term ? refsOf(o.minimumTermPeriods) : []), ...(fee ? refsOf(o.exitFee) : [])];
-    if (absenceConfirmed(texts, readQuotes, absences, { plans, dueNow: dueNowAcc, addOnsAll: addOns.flatMap((a) => (isDeterminate(a.amount) ? [{ label: a.label, minor: a.amount.value.minor }] : [])), addOns: addOns.flatMap((a) => (isDeterminate(a.amount) && a.appliesTo === 'each_charge' ? [{ label: a.label, minor: a.amount.value.minor }] : [])), trialDays: trialDaysAcc, instantsMin, instantsDay: new Set([...instantsMin].map((m) => Math.floor(m / 1440))), labels }, BENIGN_SENTENCES)) return o;
+    if (absenceConfirmed(texts, absences, { plans, processingHours, dueNow: dueNowAcc, addOnsAll: addOns.flatMap((a) => (isDeterminate(a.amount) ? [{ label: a.label, minor: a.amount.value.minor }] : [])), addOns: addOns.flatMap((a) => (isDeterminate(a.amount) && a.appliesTo === 'each_charge' ? [{ label: a.label, minor: a.amount.value.minor }] : [])), trialDays: trialDaysAcc, instantsMin, instantsDay: new Set([...instantsMin].map((m) => Math.floor(m / 1440))), labels }, BENIGN_SENTENCES)) return o;
     unsupported.add(`absence_not_confirmed:${o.id}`);
     return {
       ...o,
