@@ -29,6 +29,13 @@ const button = (el: Element, name: string): HTMLButtonElement => {
   return b;
 };
 const click = async (b: HTMLElement) => { await act(async () => { b.click(); }); await flush(); };
+/** F45: tick "the selected offers give me the same thing" (idempotent: never unticks). */
+const confirmSame = async (el: Element) => {
+  const l = [...el.querySelectorAll('label')].find((x) => text(x).startsWith('I checked: the selected offers give me the same thing'));
+  const input = l && (document.getElementById(l.htmlFor) as HTMLInputElement | null);
+  if (!input) throw new Error('no same-thing checkbox');
+  if (!input.checked) await click(input);
+};
 const check = async (el: Element, labelStart: string) => {
   const l = [...el.querySelectorAll('label')].find((x) => text(x).startsWith(labelStart));
   const input = l && (document.getElementById(l.htmlFor) as HTMLInputElement | null);
@@ -66,7 +73,7 @@ describe('compareSaved (pure, F45)', () => {
 
   it('ranks only the comparable class; other currency, unknown fees and other billing are listed with reasons', () => {
     const { usable } = load([recs.cheap(), recs.dear(), recs.euro(), recs.fees(), recs.once()]);
-    const out = compareSaved(usable, recs.cheap().intent, COMPARE_NOW, ['worst_total', 'changes']);
+    const out = compareSaved(usable, recs.cheap().intent, COMPARE_NOW, ['worst_total', 'changes'], 'auto', true);
     if (!out.ok) throw new Error(out.reason);
     expect(out.result.ranked.map((r) => [r.entryId, r.rank])).toEqual([[`${CHEAP}/plan`, 1], [`${DEAR}/plan`, 2]]);
     expect(out.result.ranked.every((r) => r.worstTotal.value.currency === 'USD')).toBe(true);
@@ -80,18 +87,18 @@ describe('compareSaved (pure, F45)', () => {
   it('billing: "auto" ranks the structure most offers share; an even split or "all must agree" ranks none', () => {
     const order = ['worst_total', 'changes'] as const;
     const three = load([recs.cheap(), recs.dear(), recs.once()]).usable;
-    const auto = compareSaved(three, recs.cheap().intent, COMPARE_NOW, order);
-    const all = compareSaved(three, recs.cheap().intent, COMPARE_NOW, order, 'all');
+    const auto = compareSaved(three, recs.cheap().intent, COMPARE_NOW, order, 'auto', true);
+    const all = compareSaved(three, recs.cheap().intent, COMPARE_NOW, order, 'all', true);
     if (!auto.ok || !all.ok) throw new Error('compare failed');
     expect(auto.result.ranked).toHaveLength(2);
     expect(auto.billingNote).toBeNull();
     expect(all.result.ranked).toEqual([]);
     expect(all.result.notComparable.every((x) => x.reasons.some((r) => r.code === 'billing_differs'))).toBe(true);
-    const split = compareSaved(load([recs.cheap(), recs.once()]).usable, recs.cheap().intent, COMPARE_NOW, order);
+    const split = compareSaved(load([recs.cheap(), recs.once()]).usable, recs.cheap().intent, COMPARE_NOW, order, 'auto', true);
     if (!split.ok) throw new Error('compare failed');
     expect(split.result.ranked).toEqual([]);
     expect(split.billingNote).toMatch(/split evenly between billing structures/);
-    const pinned = compareSaved(load([recs.cheap(), recs.once()]).usable, recs.cheap().intent, COMPARE_NOW, order, { pin: 'one-time' });
+    const pinned = compareSaved(load([recs.cheap(), recs.once()]).usable, recs.cheap().intent, COMPARE_NOW, order, { pin: 'one-time' }, true);
     if (!pinned.ok) throw new Error('compare failed');
     expect(pinned.result.ranked.map((r) => r.entryId)).toEqual([`${ONCE}/plan`]);
   });
@@ -100,8 +107,8 @@ describe('compareSaved (pure, F45)', () => {
     const shortH = savedRecord({ id: CHEAP, merchant: 'Fictional Streams', monthly: 999, intent: { horizonEnd: '2027-03-01T00:00:00Z' } });
     const longH = savedRecord({ id: DEAR, merchant: 'Fictional Cinema', monthly: 1499 }); // horizon 2027-11-26
     const { usable } = load([shortH, longH]);
-    const a = compareSaved(usable, shortH.intent, COMPARE_NOW, ['worst_total']);
-    const b = compareSaved(usable, longH.intent, COMPARE_NOW, ['worst_total']);
+    const a = compareSaved(usable, shortH.intent, COMPARE_NOW, ['worst_total'], 'auto', true);
+    const b = compareSaved(usable, longH.intent, COMPARE_NOW, ['worst_total'], 'auto', true);
     if (!a.ok || !b.ok) throw new Error('compare failed');
     expect(a.result.basis.horizonEnd).toBe('2027-03-01T00:00:00Z');
     expect(b.result.basis.horizonEnd).toBe('2027-11-26T00:00:00Z');
@@ -116,7 +123,7 @@ describe('compareSaved (pure, F45)', () => {
     if (!stale.offer) throw new Error('no offer');
     stale.offer.scope = { ...stale.offer.scope, validTo: '2026-11-30T00:00:00Z' };
     const { usable } = load([recs.cheap(), stale]);
-    const out = compareSaved(usable, recs.cheap().intent, COMPARE_NOW, ['worst_total']);
+    const out = compareSaved(usable, recs.cheap().intent, COMPARE_NOW, ['worst_total'], 'auto', true);
     if (!out.ok) throw new Error(out.reason);
     expect(out.result.ranked.map((r) => r.entryId)).toEqual([`${CHEAP}/plan`]);
     expect(out.result.notComparable.find((x) => x.entryId === `${DEAR}/plan`)?.reasons.map((r) => r.code)).toEqual(['stale']);
@@ -124,16 +131,16 @@ describe('compareSaved (pure, F45)', () => {
 
   it('two records of the same page are two entries (tied), never merged or dropped', () => {
     const { usable } = load([recs.cheap(), recs.twin()]);
-    const out = compareSaved(usable, recs.cheap().intent, COMPARE_NOW, ['worst_total', 'changes']);
+    const out = compareSaved(usable, recs.cheap().intent, COMPARE_NOW, ['worst_total', 'changes'], 'auto', true);
     if (!out.ok) throw new Error(out.reason);
     expect(out.result.ranked.map((r) => [r.rank, r.tiedWithPrevious])).toEqual([[1, false], [1, true]]);
   });
 
   it('refuses fewer than two, more than eight, or a period that already ended', () => {
     const { usable } = load([recs.cheap(), recs.dear()]);
-    expect(compareSaved(usable.slice(0, 1), recs.cheap().intent, COMPARE_NOW, ['worst_total'])).toEqual({ ok: false, reason: 'too_few' });
-    expect(compareSaved(Array.from({ length: 9 }, (_, i) => ({ ...usable[0]!, receiptId: `rcpt_many0000000${i}` })), recs.cheap().intent, COMPARE_NOW, ['worst_total'])).toEqual({ ok: false, reason: 'too_many' });
-    expect(compareSaved(usable, recs.cheap().intent, '2027-11-26T00:00:00Z', ['worst_total'])).toEqual({ ok: false, reason: 'period_ended' });
+    expect(compareSaved(usable.slice(0, 1), recs.cheap().intent, COMPARE_NOW, ['worst_total'], 'auto', true)).toEqual({ ok: false, reason: 'too_few' });
+    expect(compareSaved(Array.from({ length: 9 }, (_, i) => ({ ...usable[0]!, receiptId: `rcpt_many0000000${i}` })), recs.cheap().intent, COMPARE_NOW, ['worst_total'], 'auto', true)).toEqual({ ok: false, reason: 'too_many' });
+    expect(compareSaved(usable, recs.cheap().intent, '2027-11-26T00:00:00Z', ['worst_total'], 'auto', true)).toEqual({ ok: false, reason: 'period_ended' });
   });
 
   it('records saved without an offer snapshot are listed as not comparable, never guessed', () => {
@@ -148,6 +155,7 @@ describe('ComparePanel (F45)', () => {
   it('shows ranked and not-comparable offers in words; no converted or invented price', async () => {
     const el = await render(await store(recs.cheap(), recs.dear(), recs.euro(), recs.fees(), recs.once()));
     for (const l of ['Fictional Streams', 'Fictional Cinema', 'Fictional Radio', 'Fictional Gym', 'Fictional Films']) await check(el, l);
+    await confirmSame(el);
     await click(button(el, 'Compare selected'));
     const ranked = el.querySelectorAll('li.sd-compare__ranked');
     expect([...ranked].map((li) => text(li.querySelector('p')))).toEqual(['Position 1 — Fictional Streams (Monthly)', 'Position 2 — Fictional Cinema (Monthly)']);
@@ -170,6 +178,7 @@ describe('ComparePanel (F45)', () => {
     await check(el, 'Fictional Radio');
     const sel = el.querySelector('select') as HTMLSelectElement;
     await act(async () => { sel.value = EURO; sel.dispatchEvent(new Event('change', { bubbles: true })); });
+    await confirmSame(el);
     await click(button(el, 'Compare selected'));
     expect(text(el)).toContain('Compared in EUR only');
     expect([...el.querySelectorAll('li.sd-compare__ranked')].map((li) => li.getAttribute('data-entry'))).toEqual([`${EURO}/plan`]);
@@ -180,6 +189,7 @@ describe('ComparePanel (F45)', () => {
   it('when nothing is comparable for other reasons, no billing claim is made', async () => {
     const el = await render(await store(recs.fees(), { ...recs.fees(), receiptId: 'rcpt_cmpfees000002' }));
     for (const b of [...el.querySelectorAll('input[type="checkbox"]')] as HTMLInputElement[]) await click(b);
+    await confirmSame(el);
     await click(button(el, 'Compare selected'));
     expect(el.querySelectorAll('li.sd-compare__ranked')).toHaveLength(0);
     expect(el.querySelectorAll('li.sd-compare__not')).toHaveLength(2);
@@ -193,10 +203,12 @@ describe('ComparePanel (F45)', () => {
     expect([...one.querySelectorAll('button')].map(text)).not.toContain('Compare selected');
     act(() => root?.unmount()); host?.remove();
     const el = await render(await store(recs.cheap(), recs.dear()));
+    await confirmSame(el);
     await click(button(el, 'Compare selected'));
     expect(text(el)).toContain('Select at least two saved offers to compare.');
     await check(el, 'Fictional Streams');
     await check(el, 'Fictional Cinema');
+    await confirmSame(el);
     await click(button(el, 'Compare selected'));
     expect(el.querySelectorAll('li.sd-compare__ranked')).toHaveLength(2);
     await check(el, 'Fictional Cinema');
@@ -210,6 +222,7 @@ describe('ComparePanel (F45)', () => {
     expect(cmp).not.toBeNull();
     await check(cmp, 'Fictional Streams');
     await check(cmp, 'Fictional Cinema');
+    await confirmSame(cmp);
     await click(button(cmp, 'Compare selected'));
     expect(cmp.querySelectorAll('li.sd-compare__ranked')).toHaveLength(2);
     const row = el.querySelector(`li[data-receipt-id="${DEAR}"]`)!;
@@ -224,6 +237,26 @@ describe('ComparePanel (F45)', () => {
 });
 
 describe('review follow-ups (F45)', () => {
+  it('different merchants are never ranked until the user confirms they give the same thing; the confirmation resets when the selection changes', async () => {
+    const el = await render(await store(recs.cheap(), recs.dear(), recs.once()));
+    await check(el, 'Fictional Streams');
+    await check(el, 'Fictional Cinema');
+    await click(button(el, 'Compare selected'));
+    expect(el.querySelectorAll('li.sd-compare__ranked')).toHaveLength(0);
+    for (const rid of [CHEAP, DEAR]) {
+      const li = el.querySelector(`li.sd-compare__not[data-entry="${rid}/plan"]`);
+      expect(li?.querySelector('[data-reason]')?.getAttribute('data-reason')).toBe('entitlement_unconfirmed');
+      expect(text(li)).toContain('May not give you the same thing: These offers come from different merchants, plans or included add-ons');
+    }
+    await confirmSame(el);
+    await click(button(el, 'Compare selected'));
+    expect(el.querySelectorAll('li.sd-compare__ranked')).toHaveLength(2);
+    // Changing the selection clears the confirmation: it covered only the offers it was given for.
+    await check(el, 'Fictional Films');
+    const box = [...el.querySelectorAll('label')].find((l) => text(l).startsWith('I checked: the selected offers give me the same thing'));
+    expect((document.getElementById(box?.htmlFor ?? '') as HTMLInputElement).checked).toBe(false);
+  });
+
   it('no hidden billing pin: a pin whose offer is deselected falls back to "auto" in the selector AND in the comparison', async () => {
     const el = await render(await store(recs.cheap(), recs.dear(), recs.once()));
     for (const l of ['Fictional Streams', 'Fictional Cinema', 'Fictional Films']) await check(el, l);
@@ -233,6 +266,7 @@ describe('review follow-ups (F45)', () => {
     await check(el, 'Fictional Films'); // deselect the only one-time offer
     const after = [...el.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === 'auto')) as HTMLSelectElement;
     expect(after.value).toBe('auto');
+    await confirmSame(el);
     await click(button(el, 'Compare selected'));
     expect(text(el)).not.toContain('billed as “one-time”');
     expect(text(el)).toContain('Only offers billed as “recurring every 1 calendar month” are ranked.');

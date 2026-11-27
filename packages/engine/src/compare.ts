@@ -41,13 +41,20 @@ export type CompareInput = {
     /** Ranking keys in priority order; the entry id is always the final tie-break. */
     order?: readonly CompareCriterion[];
     /** Pin a basis dimension the selected offers disagree on. Unpinned dimensions must agree. */
-    basis?: { quantity?: number | 'not_applicable'; billing?: string };
+    basis?: { quantity?: number | 'not_applicable'; billing?: string; region?: string };
+    /**
+     * The user's own confirmation that the selected options give them the same thing (plan,
+     * features, included add-ons). Never inferred from text: without it, offers from different
+     * merchants, plans or add-on sets are not ranked against each other (entitlement_unconfirmed).
+     */
+    sameEntitlement?: boolean;
   };
 };
 
 export type NotComparableCode =
   | 'invalid_input' | 'stale' | 'unavailable' | 'currency_differs' | 'amount_unknown' | 'quantity_unknown'
-  | 'unsupported_terms' | 'total_unknown' | 'coverage_incomplete' | 'quantity_differs' | 'billing_differs';
+  | 'unsupported_terms' | 'total_unknown' | 'coverage_incomplete' | 'quantity_differs' | 'billing_differs'
+  | 'region_differs' | 'region_unknown' | 'entitlement_unconfirmed' | 'assumptions_differ';
 export type NotComparableReason = { code: NotComparableCode; detail: string; fields: string[] };
 
 type EntryBase = {
@@ -98,6 +105,8 @@ export type CompareBasis = {
   /** null = the selected offers disagree and no basis was pinned (none ranked). */
   quantity: number | 'not_applicable' | null;
   billing: string | null;
+  /** The stated region compared, 'not_stated' when no selected offer states one, null when they disagree. */
+  region: string | 'not_stated' | null;
 };
 
 export type ComparisonResult = {
@@ -114,6 +123,9 @@ export const COMPARE_ASSUMPTIONS: readonly string[] = [
   'The figure ranked is the worst modelled total within the horizon for the compared plan: the plan meeting your confirmed intent with the fewest changes, otherwise the plan as selected on the page.',
   'Unknown amounts are never treated as zero; an offer with any unknown amount is listed separately and never ranked.',
   'No currency conversion is performed.',
+  'Offers are ranked only within one stated region; an offer that states no region is not ranked against one that does.',
+  'Offers from different merchants, plans or included add-ons are ranked only after you confirm they give you the same thing; this is never inferred from the page text.',
+  'Every ranked figure rests on the same kind of plan: when the first criterion is the total, an offer with no plan meeting your requirements is not ranked against offers whose figures meet them; when changes are compared, a plan search cut short is not ranked against complete ones.',
   'Modelled outcomes are not merchant guarantees, actual charge predictions or legal advice.',
 ];
 
@@ -177,7 +189,7 @@ function unknownAmountFields(offer: Offer, o: OfferOption): string[] {
 }
 
 type Assessed =
-  | { ok: true; base: EntryBase; key: { quantity: Evidenced<number | 'not_applicable'>; billing: Evidenced<string> }; row: Omit<RankedOffer, keyof EntryBase | 'rank' | 'tiedWithPrevious'> }
+  | { ok: true; base: EntryBase; key: { quantity: Evidenced<number | 'not_applicable'>; billing: Evidenced<string>; region: string | 'not_stated'; entitlement: string }; row: Omit<RankedOffer, keyof EntryBase | 'rank' | 'tiedWithPrevious'> }
   | { ok: false; out: NotComparableOffer };
 
 /** Same pipeline as planExits (index.ts), on the call's own budget. */
@@ -260,7 +272,12 @@ function assess(item: CompareOfferInput, intent: Intent, now: Instant, limits: P
   ]);
   return {
     ok: true, base,
-    key: { quantity: { value: isDeterminate(q) ? q.value : 'not_applicable', refs: canonicalRefs(refsOf(q)) }, billing },
+    key: {
+      quantity: { value: isDeterminate(q) ? q.value : 'not_applicable', refs: canonicalRefs(refsOf(q)) }, billing,
+      region: offer.scope.region ?? 'not_stated',
+      // Same thing for the consumer: same merchant, stated plan, option and included add-ons (exact ids/labels; no inference).
+      entitlement: JSON.stringify([offer.scope.merchantKey, offer.scope.planId ?? null, o.id, o.label, [...compared.plan.addOnIds].sort(cmpStr)]),
+    },
     row: {
       worstTotal: { value: worst.total, refs: totalRefs },
       dueNow: { value: isDeterminate(o.dueNow) ? o.dueNow.value : null, refs: canonicalRefs(refsOf(o.dueNow)) },
@@ -306,6 +323,9 @@ export function compareOffers(input: CompareInput): ComparisonResult {
   if (new Set(ids).size !== ids.length) issues.push('each offer/option may be selected once');
   const pin = input.criteria?.basis;
   if (pin?.quantity !== undefined && pin.quantity !== 'not_applicable' && !(Number.isInteger(pin.quantity) && pin.quantity >= 0)) issues.push('criteria.basis.quantity must be a non-negative integer');
+  if (pin?.region !== undefined && !(typeof pin.region === 'string' && pin.region.length > 0 && pin.region.length <= 16)) issues.push('criteria.basis.region must be a region code of 1–16 characters');
+  const sameEntitlement = input.criteria?.sameEntitlement;
+  if (sameEntitlement !== undefined && typeof sameEntitlement !== 'boolean') issues.push('criteria.sameEntitlement must be a boolean');
   if (issues.length > 0) throw new EngineInputError(issues);
 
   const items = [...input.offers].sort((a, b) => cmpStr(`${a.offer.id}/${a.optionId ?? a.offer.selectedOptionId}`, `${b.offer.id}/${b.optionId ?? b.offer.selectedOptionId}`));
@@ -321,8 +341,7 @@ export function compareOffers(input: CompareInput): ComparisonResult {
   const bs = [...new Set(eligible.map((e) => e.key.billing.value))].sort(cmpStr);
   const quantity: number | 'not_applicable' | null = pin?.quantity ?? intentQ ?? (qs.length <= 1 ? (eligible[0]?.key.quantity.value ?? null) : null);
   const billing: string | null = pin?.billing ?? (bs.length <= 1 ? (eligible[0]?.key.billing.value ?? null) : null);
-
-  const ranked: RankedOffer[] = [];
+  const candidates: { e: (typeof eligible)[number]; reasons: NotComparableReason[] }[] = [];
   for (const e of eligible) {
     const reasons: NotComparableReason[] = [];
     const eq = qKey(e.key.quantity.value);
@@ -330,6 +349,43 @@ export function compareOffers(input: CompareInput): ComparisonResult {
     else if (eq !== qKey(quantity)) reasons.push({ code: 'quantity_differs', detail: `Quantity ${eq} differs from the compared quantity ${qKey(quantity)}.`, fields: [optionField(e.base.optionId, 'quantity')] });
     if (billing === null) reasons.push({ code: 'billing_differs', detail: `The selected offers differ in billing (${bs.join('; ')}); choose one billing structure to compare.`, fields: [] });
     else if (e.key.billing.value !== billing) reasons.push({ code: 'billing_differs', detail: `Billing "${e.key.billing.value}" differs from the compared billing "${billing}".`, fields: [] });
+    candidates.push({ e, reasons });
+  }
+  // Region, within the group that shares quantity and billing: a pin, else the one stated region
+  // every stating offer shares ('not_stated' when none states one; null when they disagree).
+  const group = candidates.filter((c) => c.reasons.length === 0);
+  const stated = [...new Set(group.map((c) => c.e.key.region).filter((r) => r !== 'not_stated'))].sort(cmpStr);
+  const region: string | 'not_stated' | null = pin?.region ?? (stated.length === 0 ? 'not_stated' : stated.length === 1 ? (stated[0] ?? null) : null);
+  for (const { e, reasons } of group) {
+    const er = e.key.region;
+    if (region === null) {
+      reasons.push(er === 'not_stated'
+        ? { code: 'region_unknown', detail: `This offer states no region; the others state different regions (${stated.join(', ')}).`, fields: [] }
+        : { code: 'region_differs', detail: `The selected offers state different regions (${stated.join(', ')}); choose one region to compare.`, fields: [] });
+    } else if (er !== region) {
+      reasons.push(er === 'not_stated'
+        ? { code: 'region_unknown', detail: `This offer states no region, so it cannot be ranked against offers for region ${region}.`, fields: [] }
+        : { code: 'region_differs', detail: `Region ${er} differs from the compared region ${region === 'not_stated' ? '(none stated)' : region}.`, fields: [] });
+    }
+  }
+
+  // Entitlement: offers that may give the consumer different things are ranked together only on the user's confirmation.
+  const open = candidates.filter((c) => c.reasons.length === 0);
+  if (sameEntitlement !== true && new Set(open.map((c) => c.e.key.entitlement)).size > 1) {
+    for (const c of open) c.reasons.push({ code: 'entitlement_unconfirmed', detail: 'These offers come from different merchants, plans or included add-ons and may not give you the same thing. Confirm they do to rank them.', fields: [] });
+  }
+  // Comparable assumptions: every ranked figure must answer the same question.
+  const still = candidates.filter((c) => c.reasons.length === 0);
+  if (order[0] === 'worst_total' && new Set(still.map((c) => c.e.row.planBasis)).size > 1) {
+    for (const c of still) if (c.e.row.planBasis === 'as_selected') c.reasons.push({ code: 'assumptions_differ', detail: 'No plan meets your requirements for this offer, so its figure is for the plan as selected; it is not ranked by total against figures that meet your requirements.', fields: [] });
+  }
+  const left = candidates.filter((c) => c.reasons.length === 0);
+  if (order.includes('changes') && new Set(left.map((c) => c.e.row.searchComplete)).size > 1) {
+    for (const c of left) if (!c.e.row.searchComplete) c.reasons.push({ code: 'assumptions_differ', detail: 'The plan search for this offer was cut short, so its figures may not be for the plan with the fewest changes; it is not ranked against complete searches.', fields: [] });
+  }
+
+  const ranked: RankedOffer[] = [];
+  for (const { e, reasons } of candidates) {
     if (reasons.length > 0) notComparable.push({ ...e.base, reasons: reasons.sort((a, b) => cmpStr(a.code, b.code)), state: e.row.state });
     else ranked.push({ ...e.base, ...e.row, rank: 0, tiedWithPrevious: false });
   }
@@ -343,7 +399,7 @@ export function compareOffers(input: CompareInput): ComparisonResult {
   });
   notComparable.sort((a, b) => cmpStr(a.entryId, b.entryId));
   return {
-    basis: { currency: input.intent.currency, purchaseAt: input.now, horizonEnd: input.intent.horizonEnd, quantity, billing },
+    basis: { currency: input.intent.currency, purchaseAt: input.now, horizonEnd: input.intent.horizonEnd, quantity, billing, region },
     order, ranked, notComparable, assumptions: [...COMPARE_ASSUMPTIONS],
   };
 }
