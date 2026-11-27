@@ -60,6 +60,12 @@ export function groundValue(field: FieldId, cite: Cite, idx: CaptureIndex): { ok
   const c = checkCite(cite, idx);
   if (!c.ok) return c;
   const norm = idx.byId.get(c.cite.evidenceId)?.norm ?? '';
+  // A quote may not cut through a number ("… charged $149" out of "$149,88"): the figure would be misread.
+  const at = norm.indexOf(c.cite.quote);
+  if (at >= 0) {
+    const before = norm.slice(Math.max(0, at - 2), at), after = norm.slice(at + c.cite.quote.length, at + c.cite.quote.length + 2);
+    if ((/\d$/.test(c.cite.quote) && /^[.,]?\d/.test(after)) || (/^\d/.test(c.cite.quote) && /\d[.,]?$/.test(before))) return { ok: false, reason: 'quote_cuts_a_number' };
+  }
   const q = qualifierReason(norm, c.cite.quote, NEGATION_IN_VALUE.has(field), field === 'deadline', field === 'processingMaxHours', RENEWAL_FIELDS.has(field) ? RENEWAL_CONDITION_RE : undefined);
   if (q) return { ok: false, reason: q };
   const d = DERIVERS[field](c.cite.quote);

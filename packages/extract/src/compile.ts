@@ -423,7 +423,7 @@ function absenceCites(snippetIds: Iterable<string>, idx: CaptureIndex): Map<Abse
  * F10 (WP3) "billing starts today" (finite wording): the first recurring charge is at purchase.
  * Only with no trial, one stated renewal amount and period, and no hedge or other qualifier.
  */
-export const START_TODAY_RE = /\b(?:billed|charged) (?:monthly|every month|each month|yearly|every year|annually)(?: in advance)?,? (?:starting|from|beginning) today\b|\byour first (?:monthly |annual |yearly )?(?:payment|charge) (?:is|will be) (?:taken|charged|due) today\b|\b(?:billing|your subscription|your membership) starts today\b/;
+export const START_TODAY_RE = /\b(?:billed|charged) (?:monthly|every month|each month|yearly|every year|annually)(?: in advance)?,? (?:starting|from|beginning) today\b|\b(?:your|the) first (?:monthly |annual |yearly )?(?:payment|charge)(?: of \$\d{1,6}\.\d{2})? (?:is|will be) (?:taken|charged|due) today\b|\b(?:billing|your subscription|your membership) starts today\b/;
 
 /**
  * Due now when billing starts today: the "due today" amount IS the first recurring charge (not a

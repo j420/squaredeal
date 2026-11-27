@@ -41,6 +41,13 @@ describe('F28 renewal amount in a terms clause', () => {
     expect(o?.recurring.kind === 'observed' && o.recurring.refs.every((r) => !r.quote.includes('$119.88'))).toBe(true);
   });
 
+  it('drift N5: a decimal-comma amount ("$149,88") is never read as $149.00 from a quote cut at the comma', async () => {
+    const o = await annual(withTerms(storeTrial(), (t) => t.replace('$119.88', '$149,88')));
+    const vals = o?.recurring.kind === 'observed' ? [o.recurring.value.amount.minor] : o?.recurring.kind === 'conflict' ? o.recurring.refs.map((r) => r.quote) : [];
+    expect(JSON.stringify(vals)).not.toMatch(/14900|\$149(?![,\d])/);
+    expect(o?.recurring).toMatchObject({ kind: 'observed', value: { amount: { minor: '11988' } } });
+  });
+
   it('other conditions on the clause still reject it ("Unless you upgrade …")', async () => {
     const o = await annual(withTerms(withoutPriceLine(storeTrial()), (t) => FIVE(t).replace('Unless you cancel before then', 'Unless you upgrade before then')));
     expect(o?.recurring.kind).not.toBe('observed');
