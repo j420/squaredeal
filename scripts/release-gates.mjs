@@ -306,12 +306,22 @@ export function cloudBundleViolations(files, sdk = { aiVersion: installedAiVersi
     problems.push(`pinned @firebase/ai is ${String(sdk.aiVersion)}, but the cloud-token baseline is for ${sdk.baseline.aiVersion}: re-measure SDK_TOKEN_BASELINE from a clean build and review it (fail closed)`);
     return problems;
   }
+  // Follow-up review #2: a SWAP (one SDK occurrence gone, one of ours added) kept the total equal.
+  // (a) No cloud token at all in any file that is not the pinned SDK chunk.
+  for (const { rel, text } of files) {
+    if (isFirebaseAiSdkChunk(text)) continue;
+    const c = cloudTokenCounts(text);
+    const hits = Object.entries(c).filter(([, n]) => n > 0).map(([k, n]) => `${k}×${n}`);
+    if (hits.length) problems.push(`${rel}: cloud/hybrid token(s) outside the pinned SDK chunk (${hits.join(', ')})`);
+  }
+  // (b) The bundle as a whole carries EXACTLY the measured counts: more is an addition, fewer means
+  // the SDK chunk differs from the reviewed one (re-measure and review), never silently accepted.
   const total = cloudTokenCounts(files.map((f) => f.text).join('\n'));
   for (const [name, n] of Object.entries(total)) {
     const allowed = sdk.baseline.counts[name] ?? 0;
-    if (n > allowed) {
-      const where = files.filter((f) => cloudTokenCounts(f.text)[name] > 0).map((f) => f.rel).join(', ');
-      problems.push(`cloud/hybrid token "${name}" occurs ${n}× in this private bundle; the pinned SDK accounts for ${allowed} (extra in ${where})`);
+    if (n !== allowed) {
+      const where = files.filter((f) => cloudTokenCounts(f.text)[name] > 0).map((f) => f.rel).join(', ') || 'no file';
+      problems.push(`cloud/hybrid token "${name}" occurs ${n}× in this private bundle; the pinned SDK accounts for exactly ${allowed} (${n > allowed ? 'extra' : 'missing'}; found in ${where})`);
     }
   }
   return problems;

@@ -212,7 +212,7 @@ describe('F21 private-bundle cloud separation scan', () => {
     ['cloud mode by string', 'getGenerativeModel(a,{mode:"prefer_in_cloud"})', /cloud\/hybrid inference mode selected/],
     ['cloud params', 'getGenerativeModel(a,{inCloudParams:{model:m}})', /inCloudParams/],
     ['cloud endpoint', 'fetch(`https://generativelanguage.googleapis.com/v1beta`)', /cloud AI endpoint named/],
-    ['SDK endpoint outside the SDK chunk', 'const u=`firebasevertexai.googleapis.com`', /token "firebasevertexai\.googleapis\.com" occurs 2× .* accounts for 1 \(extra in assets\/src\.js, assets\/panel\.js\)/],
+    ['SDK endpoint outside the SDK chunk', 'const u=`firebasevertexai.googleapis.com`', /assets\/panel\.js: cloud\/hybrid token\(s\) outside the pinned SDK chunk \(firebasevertexai\.googleapis\.com×1\)/],
     ['our own cloud model id', 'const m=`gemini-2.5-flash`', /token "model id" occurs 2×/],
     // Review #3: a conditional or otherwise indirect mode choice in a real minified build.
     ['minified conditional hybrid mode', 'getGenerativeModel(a,{mode:globalThis.sdHybrid?L.PREFER_ON_DEVICE:L.ONLY_ON_DEVICE})', /token "PREFER_ON_DEVICE" occurs 2×/],
@@ -227,6 +227,20 @@ describe('F21 private-bundle cloud separation scan', () => {
 
   it('a second model id inside the SDK chunk (a cloud model choice compiled next to it) → flagged', () => {
     expect(scan([{ rel: 'assets/src.js', text: `${SDK_CHUNK};x=\`gemini-2.5-pro\`` }]).join('\n')).toMatch(/token "model id" occurs 2×/);
+  });
+
+  it('follow-up #2: a SWAP (one SDK occurrence removed, a hybrid mode added in our own chunk) is flagged', () => {
+    const sdkMinusOne = SDK_CHUNK.replace('if(this.mode===L.ONLY_IN_CLOUD){}', 'if(0){}'); // total ONLY_IN_CLOUD back to baseline below
+    const ours = `${PANEL};getGenerativeModel(a,{mode:h?L.ONLY_IN_CLOUD:L.ONLY_ON_DEVICE})`;
+    const v = scan([{ rel: 'assets/src.js', text: sdkMinusOne }, { rel: 'assets/panel.js', text: ours }]);
+    expect(cloudTokenCounts(sdkMinusOne + ours).ONLY_IN_CLOUD).toBe(SDK.baseline.counts.ONLY_IN_CLOUD); // the total alone looks clean
+    expect(v).toContain('assets/panel.js: cloud/hybrid token(s) outside the pinned SDK chunk (ONLY_IN_CLOUD×1)');
+  });
+
+  it('follow-up #2: a count BELOW the baseline (SDK chunk differs from the reviewed one) is flagged', () => {
+    const v = scan([{ rel: 'assets/src.js', text: SDK_CHUNK.replace(',`inCloudParams`', '') }]);
+    expect(v.join('\n')).toMatch(/token "inCloudParams" occurs 0× in this private bundle; the pinned SDK accounts for exactly 1 \(missing; found in no file\)/);
+    expect(scan([]).join('\n')).toMatch(/missing/); // no SDK chunk at all is not "clean"
   });
 
   it('the SDK file is not exempt: an extra token planted INSIDE the SDK chunk is flagged', () => {
