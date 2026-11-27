@@ -108,10 +108,10 @@ panel says Square Deal could not confirm it was clearly visible.
 When the user opens the card, the panel asks `LanguageModel.availability()` once for image + English
 text input (`packages/ai-local/src/preflight.ts` `checkImageCapability`): a capability guard only. No
 model object, session, download, image or page content is involved, and nothing leaves the device.
-Every answer other than `available` (unavailable, downloadable, downloading, API missing, error, a
-rejected probe, or no local AI wiring) shows "Picture check unavailable on this device. Only the
-measurements above are shown." `available` shows "Picture check: not part of this version" (the N6
-verdict is not built). The measured rows are byte-identical in every state
+`unavailable`, API missing, error, a rejected probe, or no local AI wiring show "Picture check
+unavailable on this device. Only the measurements above are shown." `available`, `downloadable` and
+`downloading` show "Picture check: not part of this version" (the N6 verdict is not built; for the
+two download states "unavailable on this device" would be untrue). The measured rows are byte-identical in every state
 (`apps/extension/test/prominence-panel.test.tsx`).
 
 ## Known limits

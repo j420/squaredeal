@@ -179,10 +179,9 @@ describe('F41 picture check availability (CI fake probe; the N6 verdict is NOT b
     return out;
   }
 
-  it('unavailable / downloadable / downloading / api_missing / error / rejected / no probe → "unavailable on this device"; measured rows byte-identical', async () => {
+  it('unavailable / api_missing / error / rejected / no probe → "unavailable on this device"; measured rows byte-identical', async () => {
     const states: ((() => Promise<LocalCapability>) | undefined)[] = [
-      async () => ({ state: 'unavailable' }), async () => ({ state: 'downloadable' }), async () => ({ state: 'downloading' }),
-      async () => ({ state: 'api_missing' }), async () => ({ state: 'error', message: 'NotSupportedError' }),
+      async () => ({ state: 'unavailable' }), async () => ({ state: 'api_missing' }), async () => ({ state: 'error', message: 'NotSupportedError' }),
       () => Promise.reject(new Error('boom')), undefined,
     ];
     const results: { rows: string; picture: string; calls: number }[] = [];
@@ -192,7 +191,18 @@ describe('F41 picture check availability (CI fake probe; the N6 verdict is NOT b
       expect(r.rows).toBe(results[0]!.rows);
       expect(r.rows).toContain('prominence-weight');
     }
-    expect(results.slice(0, 6).every((r) => r.calls === 1)).toBe(true);
+    expect(results.slice(0, 4).every((r) => r.calls === 1)).toBe(true);
+  });
+
+  it('downloadable / downloading → "not part of this version" (never "unavailable on this device", which would be untrue); rows identical', async () => {
+    const u = await openWith(async () => ({ state: 'unavailable' }));
+    for (const st of ['downloadable', 'downloading'] as const) {
+      const r = await openWith(async () => ({ state: st }));
+      expect(r.picture).toBe(`${PICTURE_NOT_BUILT}. Only the measurements above are shown.`);
+      expect(r.picture).not.toContain(PICTURE_UNAVAILABLE);
+      expect(r.rows).toBe(u.rows);
+      expect(r.calls).toBe(1);
+    }
   });
 
   it('available → says the picture check is not part of this version (never a verdict); rows identical to unavailable', async () => {

@@ -34,7 +34,7 @@
  * and an "effective" answer from the model is never accepted.
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { checkRef, normalizeText, type CaptureResult, type Evidence, type InferenceOutcome, type Instant } from '@sd/domain';
+import { checkRef, normalizeText, type CaptureResult, type Evidence, type Fact, type InferenceOutcome, type Instant } from '@sd/domain';
 import {
   buildN7Payload, classifyCancelStep, n7Applicable, validateN7,
   type CancelStepResult, type CancelStepUnknownReason, type KnownCancelStep, type N7Suggestion,
@@ -78,6 +78,7 @@ export const CHANGED_TEXT = 'The page changed after it was read, so this result 
 export const SEEN_HEADING = 'Screens you have read so far';
 export const SEEN_NOTE = 'Square Deal only knows the screens you have read; it doesn’t know how many more there are.';
 export const CHECKOUT_SAID_HEADING = 'What the checkout page said about cancelling';
+export const CHECKOUT_DISAGREED = 'The saved checkout wording disagreed with itself about cancelling, so Square Deal doesn’t say which applies:';
 export const N7_HEADING = 'Suggestion from the on-device model (not checked by Square Deal’s rules)';
 export const N7_UNAVAILABLE = 'The on-device model was not used for this screen (not available on this device, or its answer could not be checked).';
 const ANSWERS: readonly (KnownCancelStep | 'none')[] = ['account_page', 'retention_offer', 'confirm_request', 'request_received', 'effective_confirmation', 'none'];
@@ -98,19 +99,32 @@ export function seenText(s: SeenScreen): string {
   return s.answer === null ? 'A screen Square Deal didn’t recognise' : `A screen Square Deal didn’t recognise — your answer: ${ANSWER_TEXT(s.answer)}`;
 }
 
-const CANCEL_FACTS = ['effectiveOn', 'processing', 'cutoff', 'inclusivity'] as const;
+const CANCEL_FACTS = ['effectiveOn', 'processing', 'cutoff', 'inclusivity', 'accessEnd'] as const;
+/** What the saved checkout said about cancelling: stated wording, and wording that disagreed (conflict facts). */
+export type CheckoutCancelQuotes = { stated: string[]; disagreeing: string[] };
 /**
- * The checkout page's own cancellation wording saved with a record: refs of the stated
- * cancellation facts, each re-validated exactly (checkRef) against the evidence saved with the
- * record, visible text only, and only from the page revision the record was saved from. Verbatim
- * (normalized whitespace), de-duplicated, at most 6. Pure.
+ * The checkout page's own cancellation wording saved with a record: refs of the cancellation facts
+ * (every key of the domain Cancellation), each re-validated exactly (checkRef) against the evidence
+ * saved with the record, visible text only, and only from the page revision the record was saved
+ * from. Stated facts (observed/derived/not_applicable) go to `stated`; a 'conflict' fact's refs go to
+ * `disagreeing` (shown labelled, never as a statement of the terms). Verbatim (normalized
+ * whitespace), de-duplicated, at most 6 each. Pure.
  */
-export function receiptCancellationQuotes(l: Pick<LoadedReceipt, 'receipt' | 'evidence'>): string[] {
+export function receiptCancellationQuotes(l: Pick<LoadedReceipt, 'receipt' | 'evidence'>): CheckoutCancelQuotes {
   const registry = new Map<string, Evidence>(l.evidence.map((e) => [e.id, e]));
-  const out: string[] = [];
+  const stated: string[] = [];
+  const disagreeing: string[] = [];
+  // The record keeps four cancellation facts; access end lives only in the saved offer snapshot,
+  // used only when that snapshot is of the very page revision the record was saved from.
+  const snap = l.receipt.offer && l.receipt.offer.revision === l.receipt.decision.offerRevision ? l.receipt.offer.cancellation : null;
+  const facts: Fact<unknown>[] = [];
   for (const k of CANCEL_FACTS) {
-    const f = l.receipt.cancellation[k];
-    if (f.kind !== 'observed' && f.kind !== 'derived' && f.kind !== 'not_applicable') continue;
+    const f = k === 'accessEnd' ? snap?.accessEnd : l.receipt.cancellation[k];
+    if (f !== undefined) facts.push(f as Fact<unknown>);
+  }
+  for (const f of facts) {
+    const out = f.kind === 'conflict' ? disagreeing : f.kind === 'observed' || f.kind === 'derived' || f.kind === 'not_applicable' ? stated : null;
+    if (!out || !('refs' in f)) continue;
     for (const r of f.refs) {
       const ev = registry.get(r.evidenceId);
       if (!ev || ev.visibility !== 'visible' || ev.revision !== l.receipt.decision.offerRevision) continue;
@@ -119,7 +133,7 @@ export function receiptCancellationQuotes(l: Pick<LoadedReceipt, 'receipt' | 'ev
       if (!out.includes(q)) out.push(q);
     }
   }
-  return out.slice(0, 6);
+  return { stated: stated.slice(0, 6), disagreeing: disagreeing.filter((q) => !stated.includes(q)).slice(0, 6) };
 }
 type ReadState = { kind: 'idle' } | { kind: 'busy' } | { kind: 'failed'; message: string } | { kind: 'changed' } | Done;
 
@@ -160,7 +174,7 @@ export function sitesMatch(readSite: string, receiptSite: string): boolean {
 }
 
 /** The saved record's site, as recorded at save time (offer scope merchant key = host). */
-type ReceiptSite = { kind: 'loading' } | { kind: 'ok'; site: string; cancelQuotes: string[] } | { kind: 'failed' };
+type ReceiptSite = { kind: 'loading' } | { kind: 'ok'; site: string; cancelQuotes: CheckoutCancelQuotes } | { kind: 'failed' };
 type N7State = { seq: number; s: { kind: 'running' } | N7Suggestion };
 
 export function EscapeHatch({ reader, records, receiptId, clock, localClassify = null }: EscapeHatchProps): ReactNode {
@@ -218,7 +232,7 @@ export function EscapeHatch({ reader, records, receiptId, clock, localClassify =
   const done = st.kind === 'done' ? st : null;
   const offer = done ? offerFor(done.result, answer) : null;
   const sameSite = done !== null && receiptSite.kind === 'ok' && sitesMatch(done.site, receiptSite.site);
-  const checkoutSaid = done !== null && done.result.kind === 'unknown' && sameSite && receiptSite.kind === 'ok' ? receiptSite.cancelQuotes : [];
+  const checkoutSaid: CheckoutCancelQuotes = done !== null && done.result.kind === 'unknown' && sameSite && receiptSite.kind === 'ok' ? receiptSite.cancelQuotes : { stated: [], disagreeing: [] };
   const n7Now = done !== null && n7 !== null && n7.seq === done.seq ? n7.s : null;
   const useAnswer = (a: KnownCancelStep | 'none' | null): void => {
     setAnswer(a); setAdded(null);
@@ -277,11 +291,17 @@ export function EscapeHatch({ reader, records, receiptId, clock, localClassify =
                 </div>
               ) : null}
               {n7Now?.kind === 'unavailable' || n7Now?.kind === 'refused' ? <p className="sd-muted">{N7_UNAVAILABLE}</p> : null}
-              {checkoutSaid.length > 0 ? (
+              {checkoutSaid.stated.length > 0 || checkoutSaid.disagreeing.length > 0 ? (
                 <section aria-labelledby={`${id}-cs`}>
                   <h4 className="sd-receipt__h" id={`${id}-cs`}>{CHECKOUT_SAID_HEADING}</h4>
                   <p className="sd-muted">From the record you saved; the merchant may have changed its terms since.</p>
-                  <ul className="sd-list">{checkoutSaid.map((q) => <li key={q}><q>{q}</q></li>)}</ul>
+                  {checkoutSaid.stated.length > 0 ? <ul className="sd-list">{checkoutSaid.stated.map((q) => <li key={q}><q>{q}</q></li>)}</ul> : null}
+                  {checkoutSaid.disagreeing.length > 0 ? (
+                    <>
+                      <p className="sd-muted">{CHECKOUT_DISAGREED}</p>
+                      <ul className="sd-list sd-list--disagreeing">{checkoutSaid.disagreeing.map((q) => <li key={q}><q>{q}</q></li>)}</ul>
+                    </>
+                  ) : null}
                 </section>
               ) : null}
               {done.result.cues.length > 0 ? (

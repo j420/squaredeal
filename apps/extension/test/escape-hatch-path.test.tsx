@@ -12,10 +12,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { CaptureResultSchema, normalizeText, type CaptureResult, type Evidence, type InferenceOutcome, type Snippet } from '@sd/domain';
 import { EphemeralRecordStore } from '@sd/records';
 import {
-  ASK_TEXT, CHECKOUT_SAID_HEADING, EscapeHatch, N7_HEADING, N7_UNAVAILABLE, SEEN_HEADING, SEEN_NOTE, addSeen, receiptCancellationQuotes,
+  ASK_TEXT, CHECKOUT_DISAGREED, CHECKOUT_SAID_HEADING, EscapeHatch, N7_HEADING, N7_UNAVAILABLE, SEEN_HEADING, SEEN_NOTE, addSeen, receiptCancellationQuotes,
   type EscapeHatchReader, type SeenScreen,
 } from '../src/panel/EscapeHatch.js';
-import { receiptFor, RID } from '../../../packages/records/test/fixtures.js';
+import { obs, receiptFor, RID, unk } from '../../../packages/records/test/fixtures.js';
 
 const NOW = '2026-12-01T00:00:00Z';
 type Sn = { id: string; role?: Snippet['role']; text: string; vis?: 'visible' | 'suspicious' };
@@ -162,8 +162,48 @@ describe('F36: unknown screen → what the checkout page said about cancelling (
   });
 
   it('receiptCancellationQuotes is pure and re-validates every ref', () => {
-    expect(receiptCancellationQuotes({ receipt: receiptFor('intro'), evidence: [evidence()] })).toEqual(EXPECTED_QUOTES);
-    expect(receiptCancellationQuotes({ receipt: receiptFor('intro'), evidence: [evidence({ id: 'ev_other' })] })).toEqual([]);
+    expect(receiptCancellationQuotes({ receipt: receiptFor('intro'), evidence: [evidence()] })).toEqual({ stated: EXPECTED_QUOTES, disagreeing: [] });
+    expect(receiptCancellationQuotes({ receipt: receiptFor('intro'), evidence: [evidence({ id: 'ev_other' })] })).toEqual({ stated: [], disagreeing: [] });
+  });
+
+  // Review (WP8b): access end is a cancellation fact too (kept in the record's offer snapshot).
+  const ACCESS = 'You keep access until the end of your billing period';
+  const ACCESS_TEXT = `${CHECKOUT_TEXT} ${ACCESS}.`;
+  const onlyAccess = () => receiptFor('intro', { cancel: {
+    effectiveOn: unk(), processing: unk(), cutoff: unk(), inclusivity: unk(), accessEnd: obs('at_period_end' as const, ACCESS),
+  } });
+  it('access end only: its saved wording is shown (exactly validated, same revision)', async () => {
+    const r = onlyAccess();
+    expect(receiptCancellationQuotes({ receipt: r, evidence: [evidence({ normalizedText: normalizeText(ACCESS_TEXT) })] })).toEqual({ stated: [ACCESS], disagreeing: [] });
+    // Same filters: other revision, hidden, or text without the quote → nothing.
+    expect(receiptCancellationQuotes({ receipt: r, evidence: [evidence({ normalizedText: normalizeText(ACCESS_TEXT), revision: 'rev_other' })] }).stated).toEqual([]);
+    expect(receiptCancellationQuotes({ receipt: r, evidence: [evidence({ normalizedText: normalizeText(ACCESS_TEXT), visibility: 'suspicious' })] }).stated).toEqual([]);
+    expect(receiptCancellationQuotes({ receipt: r, evidence: [evidence()] }).stated).toEqual([]);
+  });
+
+  it('a conflicting cancellation fact is shown labelled as disagreeing, never as a statement of the terms', async () => {
+    const A = 'Cancellation takes effect when you request it';
+    const B = 'Cancellation takes effect once processing is complete';
+    const text = normalizeText(`${A}. ${B}.`);
+    const r = receiptFor('intro', { cancel: {
+      effectiveOn: { kind: 'conflict', refs: [{ evidenceId: 'ev_checkout', quote: A }, { evidenceId: 'ev_checkout', quote: B }], reason: 'captured text states different values' },
+      processing: unk(), cutoff: unk(), inclusivity: unk(), accessEnd: unk(),
+    } });
+    expect(receiptCancellationQuotes({ receipt: r, evidence: [evidence({ normalizedText: text })] })).toEqual({ stated: [], disagreeing: [A, B] });
+    expect(receiptCancellationQuotes({ receipt: r, evidence: [evidence({ normalizedText: text, revision: 'rev_other' })] }).disagreeing).toEqual([]);
+    // Rendered: under the fixed 'disagreed' line, not as plain stated wording.
+    const records = new EphemeralRecordStore('real');
+    await records.saveReceipt(r, [evidence({ normalizedText: text })]);
+    const reader: EscapeHatchReader = { read: vi.fn(async () => UNCLEAR()), onRevisionChanged: () => () => {} };
+    host = document.createElement('main'); document.body.append(host);
+    const rt = createRoot(host); root = rt;
+    act(() => rt.render(<EscapeHatch reader={reader} records={records} receiptId={RID} clock={() => NOW} />));
+    await flush();
+    await readScreen(host);
+    const sec = section(host, CHECKOUT_SAID_HEADING);
+    expect(sec?.textContent).toContain(CHECKOUT_DISAGREED);
+    expect([...(sec?.querySelectorAll('.sd-list--disagreeing q') ?? [])].map((q) => q.textContent)).toEqual([A, B]);
+    expect(sec?.querySelectorAll('ul.sd-list:not(.sd-list--disagreeing)').length).toBe(0);
   });
 });
 

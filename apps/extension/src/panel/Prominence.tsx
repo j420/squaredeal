@@ -48,7 +48,9 @@ export const PICTURE_UNAVAILABLE = 'Picture check unavailable on this device';
 export const PICTURE_NOT_BUILT = 'Picture check: not part of this version';
 const pictureWords = (p: PictureCheck): string =>
   p === 'checking' ? 'Picture check: checking whether this device supports it…'
-    : p === 'available' ? `${PICTURE_NOT_BUILT}. Only the measurements above are shown.`
+    // 'downloadable'/'downloading': the device may support it once a model is fetched, so "unavailable
+    // on this device" would be untrue; what is true in every non-refused state is that it isn't built.
+    : p === 'available' || p === 'downloadable' || p === 'downloading' ? `${PICTURE_NOT_BUILT}. Only the measurements above are shown.`
       : `${PICTURE_UNAVAILABLE}. Only the measurements above are shown.`;
 
 const vpWords = (t: Tri): string => (t === 'yes' ? 'on the first screen of the page' : t === 'no' ? 'outside the first screen of the page' : 'not measured');

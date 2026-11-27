@@ -118,3 +118,53 @@ test('F19: once no extension page receives its notices (panel closed), observati
   await raw.waitForFunction((n) => globalThis.__sdRawNotices!.length > n, before, { timeout: 5000 });
   expect(page.url().startsWith(SHOP)).toBe(true);
 });
+
+type ObsLog = { observe: number; disconnect: number; add: string[]; remove: string[] };
+/**
+ * Review (WP8b): prove the observer is really torn down, not just that notices stop. A recorder runs
+ * in the content script's ISOLATED world before content.js is injected and wraps the prototype
+ * methods content.js calls at call time (MutationObserver observe/disconnect, EventTarget
+ * add/removeEventListener). Test-only instrumentation; the page's MAIN world is untouched.
+ */
+async function installRecorder(tabId: number): Promise<void> {
+  await e.sw.evaluate(async (t) => {
+    await chrome.scripting.executeScript({ target: { tabId: t, frameIds: [0] }, world: 'ISOLATED', func: () => {
+      const g = globalThis as { __sdObsLog?: ObsLogT };
+      type ObsLogT = { observe: number; disconnect: number; add: string[]; remove: string[] };
+      if (g.__sdObsLog) return;
+      const log: ObsLogT = { observe: 0, disconnect: 0, add: [], remove: [] };
+      g.__sdObsLog = log;
+      const mo = MutationObserver.prototype;
+      const obs = mo.observe, disc = mo.disconnect;
+      mo.observe = function (this: MutationObserver, ...a: Parameters<MutationObserver['observe']>) { log.observe++; return obs.apply(this, a); };
+      mo.disconnect = function (this: MutationObserver) { log.disconnect++; return disc.call(this); };
+      const et = EventTarget.prototype;
+      const add = et.addEventListener, rem = et.removeEventListener;
+      et.addEventListener = function (this: EventTarget, type: string, ...r: [EventListenerOrEventListenerObject | null, (boolean | AddEventListenerOptions)?]) { log.add.push(type); return add.call(this, type, ...r); };
+      et.removeEventListener = function (this: EventTarget, type: string, ...r: [EventListenerOrEventListenerObject | null, (boolean | EventListenerOptions)?]) { log.remove.push(type); return rem.call(this, type, ...r); };
+    } });
+  }, tabId);
+}
+const readRecorder = (tabId: number): Promise<ObsLog> => e.sw.evaluate(async (t) => {
+  const [r] = await chrome.scripting.executeScript({ target: { tabId: t, frameIds: [0] }, world: 'ISOLATED', func: () => (globalThis as { __sdObsLog?: unknown }).__sdObsLog ?? null });
+  return r?.result as ObsLog;
+}, tabId);
+
+test('F19 (review): after an unheard notice the MutationObserver is disconnected and the change/popstate/navigatesuccess listeners are removed', async () => {
+  const { page, tabId } = await openFixture(e, 'mutating-total.html?manual=1');
+  await installRecorder(tabId);
+  await capture(e, tabId);
+  const started = await readRecorder(tabId);
+  expect(started.observe).toBeGreaterThanOrEqual(1);
+  for (const t of ['change', 'popstate', 'navigatesuccess']) expect(started.add, `listener ${t} added on capture`).toContain(t);
+  const disc0 = started.disconnect;
+  const rem0 = started.remove.length;
+
+  await e.harness.close(); // no extension page left: the next notice is rejected
+  await mutate(page);
+  await page.waitForTimeout(2500);
+  const after = await readRecorder(tabId);
+  expect(after.disconnect, 'observer disconnected after the rejected send').toBeGreaterThan(disc0);
+  const removed = after.remove.slice(rem0);
+  for (const t of ['change', 'popstate', 'navigatesuccess']) expect(removed, `listener ${t} removed after the rejected send`).toContain(t);
+});
