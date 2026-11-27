@@ -46,12 +46,15 @@ const PAGE_ACTING_PROPS = [
   ...['dispatchEvent', 'click', 'submit', 'requestSubmit', 'focus', 'blur', 'reset', 'showPicker', 'setRangeText', 'execCommand',
     'appendChild', 'insertBefore', 'removeChild', 'replaceChild', 'replaceWith', 'prepend', 'append', 'setAttribute', 'removeAttribute', 'toggleAttribute',
     // F25: selection/scroll page effects; only content/show-on-page.ts, via inline, justified eslint-disable lines.
-    'scrollIntoView', 'scrollIntoViewIfNeeded', 'scrollTo', 'scrollBy', 'addRange', 'removeAllRanges', 'removeRange', 'selectAllChildren', 'setBaseAndExtent', 'collapseToStart', 'collapseToEnd', 'deleteFromDocument', 'insertCSS', 'adoptedStyleSheets']
+    'scrollIntoView', 'scrollIntoViewIfNeeded', 'scrollTo', 'scrollBy', 'scroll', 'addRange', 'removeAllRanges', 'removeRange', 'selectAllChildren', 'setBaseAndExtent', 'collapseToStart', 'collapseToEnd', 'deleteFromDocument', 'insertCSS', 'adoptedStyleSheets',
+    // Review N2: caret/selection/range writes.
+    'select', 'setSelectionRange', 'collapse', 'extend', 'modify', 'setPosition', 'empty', 'surroundContents', 'insertNode', 'deleteContents', 'extractContents']
     .map((property) => ({ property, message: `Page-acting DOM method "${property}" (or its prototype extraction) is banned in content scripts except content/action.ts (F32).` })),
 ];
 const PAGE_ACTING_SYNTAX = [
   { selector: "MemberExpression[property.name='set'][object.type='CallExpression'][object.callee.property.name='getOwnPropertyDescriptor']", message: 'Extracting a DOM property setter is banned in content scripts except content/action.ts (F32).' },
   { selector: "AssignmentExpression > MemberExpression.left[property.name=/^(checked|value|selected|selectedIndex|indeterminate|textContent|innerText|outerText|nodeValue|data|disabled|hidden)$/]", message: 'DOM state writes are banned in content scripts except content/action.ts (F32).' },
+  { selector: "AssignmentExpression > MemberExpression.left[property.name=/^(scrollTop|scrollLeft|contentEditable|designMode|hash)$/]", message: 'Scroll, editing-mode and fragment writes are banned in content scripts (review N2).' },
 ];
 
 const CONTENT_PROPS = [...NETWORK_PROPS,

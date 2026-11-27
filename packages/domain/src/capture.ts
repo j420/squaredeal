@@ -105,8 +105,9 @@ export type SelectionRequest = z.infer<typeof SelectionRequestSchema>;
  *  not_page_text  the selection touches form fields, editable text (or a designMode page) or excluded demo controls
  *  embedded       the selection is inside an embedded component (shadow DOM) Square Deal does not read
  *  context_only   `want: 'page_context'` — no selection was read
+ *  square_deal_selection  the selection is exactly the text F25 "Show on page" selected, not the user's own
  */
-export const SelectionStatusSchema = z.enum(['ok', 'no_selection', 'too_long', 'not_visible', 'not_page_text', 'embedded', 'context_only']);
+export const SelectionStatusSchema = z.enum(['ok', 'no_selection', 'too_long', 'not_visible', 'not_page_text', 'embedded', 'context_only', 'square_deal_selection']);
 export type SelectionStatus = z.infer<typeof SelectionStatusSchema>;
 
 export const SelectedTextSchema = z.strictObject({
@@ -167,10 +168,12 @@ export type ShowOnPageRequest = z.infer<typeof ShowOnPageRequestSchema>;
 /**
  *  shown         exactly one occurrence was found, selected and scrolled to
  *  page_changed  the page's semantic revision is no longer the saved one (nothing done)
- *  not_found     the quote is not (any more) in the visible page text, or not in that evidence's text
+ *  not_found     the quote is not (any more) in the visible page text, not exactly once in that evidence's
+ *                text, or its range would cover text Square Deal did not read as visible
  *  ambiguous     the quote occurs more than once in the visible page text (nothing selected)
+ *  focus_in_field  the user's focus is in an editable field on the page (nothing selected: the caret is theirs)
  */
-export const ShowOnPageStatusSchema = z.enum(['shown', 'page_changed', 'not_found', 'ambiguous']);
+export const ShowOnPageStatusSchema = z.enum(['shown', 'page_changed', 'not_found', 'ambiguous', 'focus_in_field']);
 export type ShowOnPageStatus = z.infer<typeof ShowOnPageStatusSchema>;
 /** Content → panel reply. Status only: never page text, never browser error text. */
 export const ShowOnPageResultSchema = z.strictObject({ status: ShowOnPageStatusSchema });

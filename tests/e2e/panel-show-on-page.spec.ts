@@ -173,6 +173,9 @@ test('F25 Show on page: selects the exact unique quote on the store, ambiguous q
   await store.evaluate(() => document.getSelection()?.removeAllRanges());
   expect(await force(oldRevision!)).toEqual({ status: 'shown' });
   expect(await pageSelection(store)).toBe(RENEWAL);
+  // F08 never reads Square Deal's own selection back as the user's answer.
+  const selReply = await panel.evaluate(async ([t]) => chrome.tabs.sendMessage(t, { type: 'sd.captureSelection', requestId: 'req_f25own0001', want: 'selection' }, { frameId: 0 }), [tabId] as const) as { status: string; selection: unknown };
+  expect([selReply.status, selReply.selection]).toEqual(['square_deal_selection', null]);
   // Malformed requests get no reply at all.
   expect(await panel.evaluate(async ([t]) => { try { const r = await chrome.tabs.sendMessage(t, { type: 'sd.showOnPage', revision: 'x', evidenceId: 'ev_x', quote: 'x', selector: 'body' }, { frameId: 0 }); return r === undefined ? 'no-reply' : r; } catch (err) { return `rejected:${String(err).slice(0, 40)}`; } }, [tabId] as const)).toBe('no-reply');
 

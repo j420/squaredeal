@@ -21,6 +21,7 @@ const NO_TEXT_COPY: Readonly<Record<Exclude<SelectionStatus, 'ok'>, string>> = {
   not_page_text: 'The selection includes form fields, editable text or the demo store’s own controls. Select only the merchant’s terms.',
   embedded: 'The selection is inside an embedded part of the page that Square Deal doesn’t read. Select text in the main page instead.',
   context_only: 'No selection was read.',
+  square_deal_selection: 'That’s the text Square Deal highlighted — select the answer yourself.',
 };
 const FROM_COPY = { checkout: 'this checkout page', policy: 'another page on this site' } as const;
 

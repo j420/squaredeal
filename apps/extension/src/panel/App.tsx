@@ -39,6 +39,7 @@ export const SHOW_ON_PAGE_COPY: Record<ShowOnPageOutcome, string> = {
   not_found: 'This quote is no longer on the page.',
   ambiguous: 'This text appears more than once, so we can’t point to one place.',
   unreachable: 'Square Deal couldn’t reach the page to show this quote. Check the page again.',
+  focus_in_field: 'Click outside the form field on the page, then try again.',
 };
 
 export type LocalAi = {

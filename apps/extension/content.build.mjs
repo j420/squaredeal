@@ -32,6 +32,14 @@ export const CONTENT_FORBIDDEN = [
   /\.dispatchEvent\s*\(/, /\.focus\s*\(/, /\bscrollTo\b/, /\bscrollBy\b/, /\.scrollIntoView\s*\(/, /\bscrollIntoViewIfNeeded\b/,
   // F25: the only selection change is removeAllRanges + addRange (CONTENT_SINGLE_SITE); no other selection writes.
   /\bselectAllChildren\b/, /\bsetBaseAndExtent\b/, /\bdeleteFromDocument\b/, /\.collapseToStart\b/, /\.collapseToEnd\b/,
+  // Review N2: no other scroll, selection, caret, range-write, editing-mode, fragment or focus constructs.
+  /\.scroll\s*\(/, /\.scrollTo\s*\(/, /\.scroll(Top|Left)\s*=[^=]/, /\.select\s*\(\s*\)/, /\bsetSelectionRange\b/,
+  /\.(collapse|modify|setPosition)\s*\(/, /\bremoveRange\b/,
+  // Selection#extend by receiver (zod's own `.extend(` on schemas is not a Selection call): prototype
+  // extraction, or a call on getSelection()'s result.
+  /Selection\.prototype\.(collapse|extend|modify|removeRange|setPosition|empty)\b/, /getSelection\(\)\??\.(extend|empty)\s*\(/,
+  /\b(surroundContents|insertNode|deleteContents|extractContents)\b/,
+  /\.contentEditable\s*=[^=]/, /\.designMode\s*=[^=]/, /\.hash\s*=[^=]/, /\.blur\s*\(/, /\bfocus\.call\b/, /\bprototype\.(focus|blur)\b/,
   // F32 (action.ts may dispatch only plain `input`/`change` Events on one checkbox): no synthetic
   // pointer/keyboard/submit events, no form/selection APIs, no unload hooks.
   /\b(Mouse|Pointer|Keyboard|Submit|Touch|Wheel|Drag|Focus|Composition)Event\b/, /\.reset\s*\(/, /\.showPicker\s*\(/,

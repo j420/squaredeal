@@ -16,6 +16,7 @@
  */
 import { MAX_SELECTION_CHARS, MAX_SELECTION_CONTEXT_CHARS, MAX_SELECTION_HEADING_CHARS, SelectionResultSchema, type SelectionRequest, type SelectionResult } from '@sd/domain';
 import { DEMO_CONTROLS_ATTR, snapshot, type SnapshotOptions } from './collect.js';
+import { isShownRange } from './own-selection.js';
 import {
   anyShadowRoot, attr, clientWidth, rectOf, closest, hasChildren, rootNode, contains, docBody, docElement, docURL, firstLineRect, hasAttr, isContentEditable, isDisplayed, isRendered,
   nodeType, parentElement, qsaDoc, scrollHeight, scrollOffsets, scrollWidth, style, tagName, textAssignedSlot, textData, textRect, treeWalker,
@@ -383,7 +384,9 @@ export function readSelection(doc: Document, req: SelectionRequest, opts: Snapsh
     let read: Read = { status: 'no_selection' };
     if (sel && selRangeCount(sel) > 0) {
       const range = selGetRangeAt.call(sel, 0);
-      if (!rangeCollapsed(range)) read = readRange(doc, range, excluded);
+      // F25: the text Square Deal itself selected ("Show on page") is never the user's own answer.
+      if (isShownRange(range)) read = { status: 'square_deal_selection' };
+      else if (!rangeCollapsed(range)) read = readRange(doc, range, excluded);
     }
     out = read.status === 'ok'
       ? { ...base, status: 'ok', selection: {
