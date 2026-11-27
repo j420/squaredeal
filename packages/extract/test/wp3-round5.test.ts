@@ -149,3 +149,13 @@ describe('B1 on REAL store captures (wp3-round5-real.ts): honest pages keep the 
     }
   }
 });
+
+describe('F28 re-read: a step-up intro schedule is not called a contradiction', () => {
+  it('"$9.99/month for 3 months, then $14.99/month" → renewal not a conflict (unknown, as on main), never observed', async () => {
+    const c = storeMinTerm('There is no minimum term.', 'There is no cancellation fee.');
+    const page = { ...c, snippets: c.snippets.map((s) => (s.evidenceId === 'ev_monthly_price' ? { ...s, text: '$9.99/month for 3 months, then $14.99/month' } : s)) };
+    const rec = (await compile(page)).options[0]?.recurring;
+    expect(rec?.kind).not.toBe('conflict');
+    expect(rec?.kind).not.toBe('observed');
+  });
+});

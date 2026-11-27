@@ -799,8 +799,11 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     // propose one value. The deterministic rules re-read of the SAME capture keeps disagreements: two
     // different stated renewal amounts or periods for this option (price line vs a terms clause) make
     // the renewal a conflict, never one definite value and never "not stated".
+    // Round 5: only when the renewal would otherwise be ONE definite value. An already-unknown renewal
+    // (e.g. "$9.99/month for 3 months, then $14.99/month", a step-up schedule) is not relabelled a
+    // contradiction.
     const ro = ruleOptions.find((r) => r.labelCite.evidenceId === o.labelCite.evidenceId);
-    if (ro) {
+    if (ro && isDeterminate(option.recurring)) {
       const amounts = distinctValues(ro.recurringAmount);
       const periods = distinctValues(ro.recurringPeriod.filter((c) => c.value !== 'one_time'));
       if (amounts.length > 1 || periods.length > 1) {
