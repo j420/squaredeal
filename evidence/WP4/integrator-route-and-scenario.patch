@@ -1,0 +1,54 @@
+diff --git a/apps/web/store/src/main.tsx b/apps/web/store/src/main.tsx
+index 5e10fc1..bb43d6b 100644
+--- a/apps/web/store/src/main.tsx
++++ b/apps/web/store/src/main.tsx
+@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
+ import { App } from './App';
+ import { AccountApp } from './Account';
+ import { isAccountHash, toAccountHash } from './account-flow';
++import { InvoiceApp } from './Invoice';
++import { isInvoiceHash } from './invoice';
+ import './store.css';
+ 
+ /** Checkout (default) or the fictional account page, chosen by the URL fragment (never sent). */
+@@ -13,6 +15,7 @@ function Root(): ReactElement {
+     window.addEventListener('hashchange', onHash);
+     return () => window.removeEventListener('hashchange', onHash);
+   }, []);
++  if (isInvoiceHash(window.location.hash)) return <InvoiceApp />;
+   if (account) {
+     return <AccountApp onOpenCheckout={() => { window.history.replaceState(null, '', '#'); setAccount(false); }} />;
+   }
+diff --git a/apps/web/store/src/scenarios.ts b/apps/web/store/src/scenarios.ts
+index 7791ec6..6b7e0e7 100644
+--- a/apps/web/store/src/scenarios.ts
++++ b/apps/web/store/src/scenarios.ts
+@@ -10,6 +10,7 @@
+  */
+ import type { Cents } from './money';
+ import { addDays, addMonths, formatUtc } from './clock';
++import { EXTRA_SCENARIOS } from './scenarios-extra';
+ 
+ export type MutationId = 'none' | 'paraphrase' | 'effective-time' | 'access-clause' | 'remove-price' | 'change-total';
+ 
+@@ -420,6 +421,7 @@ export const SCENARIOS: readonly ScenarioDef[] = [
+   },
+   streamTrial('B', 'w2'),
+   streamTrial('C', 'w1'),
++  ...EXTRA_SCENARIOS,
+ ];
+ export const DEFAULT_SCENARIO_ID = 'trial-annual-a';
+ export const scenarioById = (id: string): ScenarioDef | undefined => SCENARIOS.find((s) => s.id === id);
+diff --git a/tests/e2e/store-server.ts b/tests/e2e/store-server.ts
+index f3bd51f..8f2b0d3 100644
+--- a/tests/e2e/store-server.ts
++++ b/tests/e2e/store-server.ts
+@@ -67,7 +67,7 @@ export async function startStoreServer(): Promise<StaticServer> {
+ export const SCENARIO_IDS = [
+   'trial-annual-a', 'trial-annual-b', 'trial-annual-c', 'trial-annual-d', 'trial-annual-e', 'trial-annual-f',
+   'trial-annual-g', 'trial-annual-h', 'trial-annual-i', 'mealkit-intro-a', 'mealkit-intro-b', 'stream-monthly-a',
+-  'stream-monthly-b', 'stream-monthly-c',
++  'stream-monthly-b', 'stream-monthly-c', 'member-monthly-a',
+ ] as const;
+ 
+ /** Every fictional account/cancellation-flow screen id the page offers (F36; neutral ids, kept in sync by escape-hatch.spec.ts). */

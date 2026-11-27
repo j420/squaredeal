@@ -4,6 +4,7 @@
  * says), hand-derived; weekdays were checked independently with GNU `date`. No engine outcomes.
  */
 import { test, expect, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { ensureStoreBuilt, startStoreServer, SCENARIO_IDS, type StaticServer } from './store-server';
 
 let srv: StaticServer;
@@ -175,4 +176,76 @@ test('Buy/Start only shows the demo notice; no navigation', async ({ page }) => 
   await page.getByRole('button', { name: 'Start free trial' }).click();
   await expect(page.getByTestId('order-status')).toHaveText('Demo: no order is placed. This fictional store takes no payments.');
   expect(page.url()).toBe(before);
+});
+
+// ── WP4 (F43): fictional invoice page; (F10) the minimum-term membership page ──────────────────
+// Both pages are new files (apps/web/store/src/Invoice.tsx, scenarios-extra.ts). Until the
+// integrator registers them (after the hosted-route work lands), these blocks are skipped and
+// say why; they run unchanged once main.tsx routes #v=invoice and SCENARIOS includes EXTRA_SCENARIOS.
+const INVOICE_ROUTED = readFileSync('apps/web/store/src/main.tsx', 'utf8').includes('InvoiceApp');
+const EXTRA_REGISTERED = readFileSync('apps/web/store/src/scenarios.ts', 'utf8').includes('EXTRA_SCENARIOS');
+/** "$1,234.56" → 123456n (parsed from the rendered page, independently of the page's own code). */
+const cents = (s: string): bigint => {
+  const m = /^\$(\d{1,3}(?:,\d{3})*|\d+)\.(\d{2})$/.exec(s.trim());
+  if (!m) throw new Error(`not a USD amount: ${s}`);
+  return BigInt(m[1]!.replace(/,/g, '')) * 100n + BigInt(m[2]!);
+};
+
+test.describe('F43 fictional invoice (WP4)', () => {
+  test.skip(!INVOICE_ROUTED, 'NOT RUN: #v=invoice is not routed in apps/web/store/src/main.tsx yet (integrator change after D1)');
+
+  test('invoice: dated lines in exact cents; subtotal, stated tax rounding and total add up; read-only', async ({ page }) => {
+    await page.goto(`${srv.storeUrl}#v=invoice&t=2026-12-01T00:00Z`);
+    await expect(page.getByRole('note')).toContainText(BANNER);
+    await expect(page.locator('h1')).toHaveText('Invoice FSB-DEMO-0001');
+    const meta = page.getByTestId('invoice-meta');
+    await expect(meta).toContainText('Invoice dateTue 1 Dec 2026, 00:00 UTC');
+    await expect(meta).toContainText('Billing periodTue 1 Dec 2026, 00:00 UTC to Fri 1 Jan 2027, 00:00 UTC');
+    const rows = await page.locator('[data-testid="invoice-lines"] tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.children].map((c) => (c.textContent ?? '').trim())));
+    expect(rows).toEqual([['Stream Box Monthly', 'Plan, 1 month', '$9.99'], ['HD streaming', 'Add-on, 1 month', '$2.00']]);
+    const foot = await page.locator('[data-testid="invoice-lines"] tfoot tr').evaluateAll((trs) => trs.map((tr) => [...tr.children].map((c) => (c.textContent ?? '').trim())));
+    expect(foot).toEqual([['Subtotal', '$11.99'], ['Sales tax (8.25%)', '$0.99'], ['Total charged', '$12.98']]);
+    // Independent arithmetic on the rendered text: lines sum to the subtotal; 8.25% of 1199 = 98.9175 → 99 half up.
+    const sub = rows.reduce((a, r) => a + cents(r[2]!), 0n);
+    expect(sub).toBe(cents(foot[0]![1]!));
+    expect((sub * 825n * 2n + 10_000n) / 20_000n).toBe(cents(foot[1]![1]!));
+    expect(sub + cents(foot[1]![1]!)).toBe(cents(foot[2]![1]!));
+    await expect(page.getByText('Sales tax is 8.25% of the subtotal, rounded half up to the cent.')).toBeVisible();
+    await expect(page.getByText('This is a fictional invoice on a demo page. No real products, payments or accounts exist.')).toBeVisible();
+    // Read-only: no form, no link, no enabled text field on the invoice itself.
+    await expect(page.locator('form, a[href], iframe, img')).toHaveCount(0);
+    await expect(page.locator('main input, main textarea, main select, main button')).toHaveCount(0);
+  });
+
+  test('invoice: the demo clock moves the invoice date and billing month (UTC, month-end clamped) and the fragment', async ({ page }) => {
+    await page.goto(`${srv.storeUrl}#v=invoice&t=2027-01-31T09:30Z`);
+    await expect(page.getByTestId('invoice-meta')).toContainText('Billing periodSun 31 Jan 2027, 09:30 UTC to Sun 28 Feb 2027, 09:30 UTC');
+    await page.getByRole('button', { name: '+ 1 day' }).click();
+    await expect(page.getByTestId('invoice-meta')).toContainText('Invoice dateMon 1 Feb 2027, 09:30 UTC');
+    await expect(page.getByTestId('invoice-meta')).toContainText('to Mon 1 Mar 2027, 09:30 UTC');
+    expect(new URL(page.url()).hash).toBe('#v=invoice&t=2027-02-01T09%3A30Z');
+    await expect(page.getByTestId('invoice-total')).toHaveText('$12.98'); // amounts never depend on the clock
+  });
+
+  test('invoice: an invalid clock value falls back to the current time and says so', async ({ page }) => {
+    await page.goto(`${srv.storeUrl}#v=invoice&t=2026-02-30T00:00Z`);
+    await expect(page.getByRole('status').filter({ hasText: 'This link had an unknown clock value, so the default was used.' })).toBeVisible();
+    await expect(page.getByTestId('invoice-meta')).toContainText('Invoice dateTue 1 Dec 2026, 00:00 UTC'); // pinned browser clock, minute floor
+  });
+});
+
+test.describe('F10 page: monthly membership with a minimum term (WP4)', () => {
+  test.skip(!EXTRA_REGISTERED, 'NOT RUN: EXTRA_SCENARIOS is not merged into SCENARIOS in apps/web/store/src/scenarios.ts yet (integrator change after D1)');
+
+  test('member-monthly-a: $20.00/month in advance, 12-month minimum term, 50% of remaining payments, exact dates', async ({ page }) => {
+    await open(page, 'member-monthly-a');
+    await expect(page.getByText('$20.00/month, 12-month minimum term')).toBeVisible();
+    await expect(total(page)).toHaveText('Due today $20.00');
+    await expect(finePrint(page)).toContainText('The Monthly membership costs $20.00 per month, billed in advance: the first payment of $20.00 is charged today (Tue 1 Dec 2026, 00:00 UTC) and then on the same day each month (next: Fri 1 Jan 2027, 00:00 UTC).');
+    await expect(finePrint(page)).toContainText('The Monthly membership has a minimum term of 12 months.');
+    await expect(finePrint(page)).toContainText('If you cancel before the end of the minimum term, an early cancellation fee of 50% of the remaining monthly payments in the minimum term is charged.');
+    await expect(finePrint(page)).toContainText('Cancel before your next billing date to avoid the next payment. Cancellation takes effect at the time we receive your request. You keep access until the end of the month you have paid for. There are no other charges. All times and dates are in UTC.');
+    await expect(finePrint(page)).not.toContainText('There is no minimum term');
+    await expect(finePrint(page)).not.toContainText('There is no cancellation fee');
+  });
 });

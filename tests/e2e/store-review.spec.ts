@@ -151,7 +151,8 @@ test.describe('(9) explicit statements: no other charges / no minimum term / no 
   const NC = 'There are no other charges.', NM = 'There is no minimum term.', NF = 'There is no cancellation fee.';
   const ALL = [NC, NM, NF];
   /** Which statements each scenario's page makes (page content, not an engine outcome). */
-  const SHOWN: Record<(typeof SCENARIO_IDS)[number], string[]> = {
+  // Keyed by string so a scenario added to the page (e.g. member-monthly-a once merged) must be declared here.
+  const SHOWN: Record<string, string[]> = {
     'trial-annual-a': ALL, 'trial-annual-b': ALL, 'trial-annual-c': ALL,
     'trial-annual-d': [],          // renewal price not stated
     'trial-annual-e': [],          // processing bound not stated
@@ -160,6 +161,7 @@ test.describe('(9) explicit statements: no other charges / no minimum term / no 
     'mealkit-intro-b': [],         // shipping not stated
     'stream-monthly-a': ALL,
     'stream-monthly-b': ALL, 'stream-monthly-c': ALL,
+    'member-monthly-a': [NC],     // states a 12-month minimum term and an early cancellation fee (WP4, F10 page)
   };
   for (const id of SCENARIO_IDS) {
     test(`${id}: statements present/absent in fine print and terms, every plan`, async ({ page }) => {
@@ -169,7 +171,9 @@ test.describe('(9) explicit statements: no other charges / no minimum term / no 
       for (const plan of plans) {
         await page.locator(`#plan-${plan}`).check();
         for (const sentence of ALL) {
-          const expectIn = SHOWN[id].includes(sentence);
+          const shown = SHOWN[id];
+          expect(shown, `${id}: declare which statements this page makes`).toBeDefined();
+          const expectIn = shown!.includes(sentence);
           for (const where of [finePrint(page), page.locator('#terms')]) {
             if (expectIn) await expect(where, `${id}/${plan}: ${sentence}`).toContainText(sentence);
             else await expect(where, `${id}/${plan}: ${sentence}`).not.toContainText(sentence);

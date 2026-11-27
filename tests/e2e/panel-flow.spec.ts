@@ -79,6 +79,11 @@ test('capture → rules-only extraction → confirmed intent → real engine dec
   await confirmIntent(panel);
   // Real engine verdict for the honest annual trial with a $0 budget and no renewal charge wanted.
   await expect(panel.getByText('Conflicts with what you asked for').first()).toBeVisible();
+  // F35 (WP4): the live "Before you pay" card — three statements, a cost, no stale notice.
+  const before = panel.locator('.sd-before');
+  await expect(before.locator('.sd-statements > li')).toHaveCount(3);
+  await expect(before.locator('.sd-cost')).toHaveCount(1);
+  await expect(before.getByRole('status')).toHaveText('');
   const decisionText = await panel.locator('.sd-crash').first().innerText();
   console.log(`[observation] engine decision card: ${decisionText.split('\n').slice(0, 4).join(' | ')}`);
 
@@ -94,12 +99,25 @@ test('capture → rules-only extraction → confirmed intent → real engine dec
   await page.evaluate(() => { document.getElementById('total')!.textContent = 'Due today: $1.00'; });
   await expect(panel.getByText('Page changed — check again').first()).toBeVisible({ timeout: 10_000 });
   await expect(panel.getByRole('button', { name: 'Save a record on this device' })).toBeDisabled();
+  // F35 (WP4): the card itself says the page changed, and shows no statements and no cost from the old page.
+  await expect(before.getByRole('status')).toHaveText('↻The page changed since this summary was made. Check the page again before paying.');
+  await expect(before.locator('.sd-statements, .sd-cost, .sd-unknowns')).toHaveCount(0);
+  await expect(before).not.toContainText('Today you pay');
+  await expect(before).not.toContainText('Total:');
+  // Its page quotes stay available as saved excerpts, each marked as from the changed page.
+  const q = before.locator('.sd-quote');
+  expect(await q.count()).toBeGreaterThan(0);
+  await expect(before.locator('.sd-quote:not(:has(.sd-badge--stale))')).toHaveCount(0);
   if (shots) await panel.screenshot({ path: `${shots}/panel-stale.png`, fullPage: true });
 
   // Re-check reads the new revision and the decision is live again.
   await panel.getByRole('button', { name: 'Check this page' }).click();
   await expect(panel.getByText(`Read: ${TITLE}`)).toBeVisible({ timeout: 15_000 });
   await expect(panel.getByRole('button', { name: 'Save a record on this device' })).toBeEnabled();
+  // F35 (WP4): live again — statements and cost return, the stale notice is gone.
+  await expect(before.locator('.sd-statements > li')).toHaveCount(3);
+  await expect(before.locator('.sd-cost')).toHaveCount(1);
+  await expect(before.getByRole('status')).toHaveText('');
 
   await panel.waitForTimeout(1500);
   expect(errors, 'zero console errors under the strict CSP + Trusted Types').toEqual([]);
