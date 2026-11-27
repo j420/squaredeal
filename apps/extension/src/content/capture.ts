@@ -121,9 +121,18 @@ function install(): void {
   // panel holds for it. Sent synchronously in the handler; no new permission. After this the
   // document reports nothing until it is captured again (a bfcache restore needs a new check).
   const onPageHide = (): void => {
+    // Review fix (#4): a change still inside the debounce / work-cap window (timer pending, or
+    // mutation records not yet delivered) is flushed now, synchronously and read-only. If the page
+    // really changed, the REAL revision is sent; the panel forwards real changes in every phase, so
+    // a shown result goes stale. Otherwise the page-left revision is sent as before.
+    const pending = timer !== null || (observer?.takeRecords().some((r) => !isExcludedDemoNode(document, r.target, SNAPSHOT_OPTS)) ?? false);
     stopObserving();
     if (lastRevision === null) return;
-    const msg = RevisionChangedSchema.safeParse({ type: 'sd.revisionChanged', revision: pageLeftRevision(lastRevision) });
+    let revision = pageLeftRevision(lastRevision);
+    if (pending) {
+      try { const now = snapshot(document, SNAPSHOT_OPTS).revision; if (now !== lastRevision) revision = now; } catch { /* fail closed: page-left notice */ }
+    }
+    const msg = RevisionChangedSchema.safeParse({ type: 'sd.revisionChanged', revision });
     lastRevision = null;
     if (msg.success) chrome.runtime.sendMessage(msg.data).catch(() => undefined); // no listener → ignore
   };

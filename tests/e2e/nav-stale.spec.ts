@@ -57,6 +57,23 @@ test('F19 × F08: navigating the checked tab after a FINISHED check keeps the re
   await panel.close();
 });
 
+test('F19 (review #4): the total changes and the user navigates 50 ms later (inside the debounce) → the shown result goes STALE', async () => {
+  const { page } = await openFixture(e, FIXTURE);
+  const { panel, errors } = await openPanel();
+  await pickFixtureTab(panel);
+  await panel.getByRole('button', { name: 'Check this page' }).click();
+  await expect(panel.getByText(`Read: ${TITLE}`)).toBeVisible({ timeout: 15_000 });
+  await expect(panel.getByText(STALE)).toHaveCount(0);
+  // A real change the 300 ms debounce has not reported yet, then navigation before it fires.
+  await page.evaluate(() => { document.getElementById('total')!.textContent = 'Due today: $1.00'; });
+  await page.waitForTimeout(50);
+  await page.goto(`${SHOP}/honest-trial.html`);
+  await expect(panel.getByText(STALE)).toBeVisible({ timeout: 10_000 });
+  await expect(panel.getByRole('button', { name: 'Save a record on this device' })).toBeDisabled();
+  expect(errors).toEqual([]);
+  await panel.close();
+});
+
 test('F19 fake adapter, not real inference: navigating while a check is in flight discards it, and the late result never lands', async () => {
   const { page } = await openFixture(e, FIXTURE);
   const { panel, errors } = await openPanel('?sdFakeLocal=in_cloud&sdFakeDelayMs=3000');
