@@ -15,10 +15,10 @@ export function PrivacyMeter({ events, onClear }: { events: readonly PrivacyEven
     <section className="sd-card sd-privacy" aria-labelledby={`${id}-t`}>
       <h3 className="sd-card__title" id={`${id}-t`}>Private mode — this session</h3>
       <ul className="sd-list" aria-live="polite">{v.lines.map((l) => <li key={l}>{l}</li>)}</ul>
-      {v.lastDurationMs !== null ? <p className="sd-muted">Last on-device run took {Math.round(v.lastDurationMs)} ms.</p> : null}
+      {v.lastDurationMs !== null ? <p className="sd-muted">The last on-device AI check took {Math.round(v.lastDurationMs)} ms.</p> : null}
       {v.runs.length ? (
         <>
-          <h4 className="sd-card__title" id={`${id}-r`}>Recent model calls (sizes only)</h4>
+          <h4 className="sd-card__title" id={`${id}-r`}>Recent AI checks (sizes only)</h4>
           <ol className="sd-list sd-privacy__runs" aria-labelledby={`${id}-r`}>{v.runs.map((r, i) => <li key={i}>{r.text}</li>)}</ol>
         </>
       ) : null}

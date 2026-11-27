@@ -66,15 +66,18 @@ test('fixture shop: pack tests list (0 new shown), save → My subscriptions →
   const crash = panel.locator('.sd-crash');
   await expect(crash.getByText('Conflicts with what you asked for').first()).toBeVisible();
   const pack = crash.locator('.sd-pack-tests');
-  await expect(pack.getByRole('heading', { name: 'Extra tests from a bundled test pack (not yet reviewed by the owner)' })).toBeVisible();
-  await expect(pack.getByText('From pk_sd-fixture-shop-brightline v1.2.0', { exact: false })).toBeVisible();
-  await expect(pack.getByText('The pack says it is a synthetic test pack written by the project’s developers with an AI coding assistant, not produced by Square Deal’s runtime AI or by a cloud model (not reviewed by the owner). It does not come from your page.', { exact: false })).toBeVisible();
+  await expect(pack.getByRole('heading', { name: 'Extra tests from a pack: Bundled, not yet reviewed' })).toBeVisible();
+  // The raw pack id sits behind the Details disclosure, not in the main text.
+  await expect(pack.locator('details').getByText('pk_sd-fixture-shop-brightline v1.2.0')).toBeHidden();
+  await pack.locator('details summary').click();
+  await expect(pack.locator('details').getByText('pk_sd-fixture-shop-brightline v1.2.0')).toBeVisible();
+  await expect(pack.getByText('The pack says it is a synthetic test pack written by the project’s developers with an AI coding assistant, not produced by Square Deal’s runtime AI or by a cloud model (not yet reviewed). It does not come from your page.', { exact: false })).toBeVisible();
   await expect(pack.getByText('No result from this pack is definite.', { exact: false })).toBeVisible();
   await expect(pack.getByText('in every reading of this test', { exact: false })).toHaveCount(0);
   await expect(pack.getByText('they do not change the result above', { exact: false })).toBeVisible();
   await expect(pack.locator('.sd-pack-tests__count')).toHaveText(/New conflicts the standard check did not already find: 0\./);
   await expect(pack.locator('li.sd-pack-test')).toHaveCount(3);
-  await expect(panel.getByText('Bundled test pack (synthetic; not yet reviewed by the owner)', { exact: false }).first()).toBeVisible();
+  await expect(panel.getByText('Bundled, not yet reviewed: a synthetic test pack that can add test cases, not facts', { exact: false }).first()).toBeVisible();
   const body = await panel.locator('body').innerText();
   expect(body).not.toMatch(/Bundled and reviewed|reviewed pack|Firebase AI Logic|proposed by a cloud model/i);
   const packText = (await pack.innerText()) + (await panel.locator('.sd-provenance .sd-lane').nth(1).innerText());
@@ -122,7 +125,7 @@ test('demo store trial scenario (same fictional merchant): pack tests listed wit
   const { panel, errors } = await openPanel();
   await checkAndConfirm(panel, `${STORE_TITLE} — ${SHOP}`, { accessUntil: utcMinute(T + 6 * 86_400_000) });
   const pack = panel.locator('.sd-crash .sd-pack-tests');
-  await expect(pack.getByRole('heading', { name: 'Extra tests from a bundled test pack (not yet reviewed by the owner)' })).toBeVisible();
+  await expect(pack.getByRole('heading', { name: 'Extra tests from a pack: Bundled, not yet reviewed' })).toBeVisible();
   await expect(pack.getByText('in every reading of this test', { exact: false })).toHaveCount(0);
   await expect(pack.locator('.sd-pack-tests__count')).toHaveText(/New conflicts the standard check did not already find: \d+\./);
   await expect(pack.locator('li.sd-pack-test')).toHaveCount(3);

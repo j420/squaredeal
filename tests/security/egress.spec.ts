@@ -215,7 +215,7 @@ test.describe('panel under the strict CSP', () => {
       await expect(page.getByRole('heading', { name: 'Square Deal' })).toBeVisible();
       // Observed availability in this container is 'unavailable' (no GPU); the copy must say rules only.
       await expect(page.getByText(/rules only/)).toBeVisible();
-      await expect(page.getByText(/0 on-device AI runs/)).toBeVisible();
+      await expect(page.getByText(/0 AI checks ran on this device/)).toBeVisible();
       await page.waitForTimeout(1000);
       expect(errors).toEqual([]);
       expect(canaryHits(e)).toEqual([]);
@@ -250,7 +250,7 @@ test.describe('F39 privacy meter records CSP-blocked attempts (test build)', () 
       await page.goto(`chrome-extension://${e.id}/panel.html`);
       await expect(page.getByRole('heading', { name: 'Square Deal' })).toBeVisible();
       await expect(page.getByText('0 blocked network attempts')).toBeVisible();
-      await expect(page.getByText('0 discarded non-local results')).toBeVisible();
+      await expect(page.getByText('0 answers thrown away because they didn’t come from this device')).toBeVisible();
       // Egress probes from the panel document itself (CSP connect-src / img-src 'none' for foreign hosts).
       const r = await page.evaluate(async (b) => {
         const out: string[] = [];
@@ -271,7 +271,7 @@ test.describe('F39 privacy meter records CSP-blocked attempts (test build)', () 
       expect(w).toBe('threw:SecurityError');
       await expect.poll(count).toBe(n + 1);
       // Kinds are not merged: nothing here is a discarded model result.
-      await expect(page.getByText('0 discarded non-local results')).toBeVisible();
+      await expect(page.getByText('0 answers thrown away because they didn’t come from this device')).toBeVisible();
       // The rendered panel never shows the blocked URL or canary.
       const body = await page.locator('body').innerText();
       expect(body).not.toContain('sd-canary');

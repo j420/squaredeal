@@ -18,7 +18,13 @@ export function ProvenanceStrip({ local, pack }: { local: LocalLaneInput | null 
         <p className="sd-lane__title">Public pack</p>
         <p className="sd-lane__label">{k.label}</p>
         <p className="sd-lane__detail">{k.detail}</p>
-        {k.fingerprint ? <p className="sd-lane__detail">Fingerprint <code>{k.fingerprint}</code> identifies this pack version; it doesn&rsquo;t prove who wrote it.</p> : null}
+        {k.identity ? (
+          <details className="sd-lane__details">
+            <summary>Details</summary>
+            <p className="sd-lane__detail">Pack <code>{k.identity}</code></p>
+            <p className="sd-lane__detail">Fingerprint <code>{k.fingerprint}</code> identifies this pack version; it doesn&rsquo;t prove who wrote it.</p>
+          </details>
+        ) : null}
       </div>
     </section>
   );

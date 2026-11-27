@@ -63,7 +63,7 @@ test('capture → rules-only extraction → confirmed intent → real engine dec
   // Before any check: nothing read, no engine output, honest capability copy.
   await expect(panel.getByText('Nothing read yet', { exact: false })).toBeVisible();
   await expect(panel.getByText('Check a page and confirm what you want to see the crash test.')).toBeVisible();
-  await expect(panel.getByText('0 on-device AI runs')).toBeVisible();
+  await expect(panel.getByText('0 AI checks ran on this device')).toBeVisible();
 
   await pickTab(panel, TITLE);
   await panel.getByRole('button', { name: 'Check this page' }).click();
@@ -72,7 +72,7 @@ test('capture → rules-only extraction → confirmed intent → real engine dec
   // Provenance from the actual outcome: the guard refused (no model here) → rules only, never "on this device".
   await expect(panel.getByText('Rules only', { exact: true })).toBeVisible();
   await expect(panel.getByText('Gemini Nano on this device')).toHaveCount(0);
-  await expect(panel.getByText(/run refused before the model started|runs refused before the model started/)).toBeVisible();
+  await expect(panel.getByText(/^\d+ checks? stopped before any AI ran$/)).toBeVisible();
   // No intent confirmed yet → no engine decision shown.
   await expect(panel.getByText('Check a page and confirm what you want to see the crash test.')).toBeVisible();
 

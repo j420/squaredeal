@@ -4,7 +4,6 @@
  * contradictory metadata renders "Unknown source", and a cloud source can never get the device label.
  */
 import { SnippetRoleSchema, Temporal, validToReached, type Instant, type InferenceFailure, type InferenceOutcome, type PackTrust, type ResultSource } from '@sd/domain';
-import { shortDigest } from './format.js';
 
 export type LocalLaneInput =
   /** A local inference outcome as returned by the guarded adapter. */
@@ -69,13 +68,31 @@ export type PackInput = {
 export type PackProvider = 'firebase-ai-logic' | 'developer-authored';
 /** age: null when builtAt/now are not supplied (never a guessed age). */
 export type PackAge = { text: string; stale: boolean; ageDays: number | null };
-export type PackLaneView = { label: string; detail: string; tone: LaneTone; fingerprint: string | null; age: PackAge | null };
+/**
+ * `label` is the plain main line (the trust state in PACK_TRUST_LABEL words). The raw pack id,
+ * version and fingerprint are kept out of it: they go in `identity`, shown behind a "Details" disclosure.
+ */
+export type PackLaneView = { label: string; detail: string; tone: LaneTone; fingerprint: string | null; identity: string | null; age: PackAge | null };
 
+/**
+ * THE pack-trust vocabulary (one set of words on every surface; never the raw enum value).
+ * PACK_TRUST_LABEL is the short state; PACK_TRUST_TEXT adds what that state allows.
+ */
+export const PACK_TRUST_LABEL: Readonly<Record<PackTrust, string>> = {
+  'bundled-reviewed': 'Bundled and reviewed',
+  'bundled-unreviewed': 'Bundled, not yet reviewed',
+  'imported-candidate': 'Unreviewed (candidate)',
+};
 export const PACK_TRUST_TEXT: Readonly<Record<PackTrust, string>> = {
   'bundled-reviewed': 'Bundled and reviewed',
-  'bundled-unreviewed': 'Bundled test pack (synthetic; not yet reviewed by the owner) — candidate only (can add test cases, not facts)',
-  'imported-candidate': 'Imported — candidate only (can add test cases, not facts)',
+  'bundled-unreviewed': 'Bundled, not yet reviewed: a synthetic test pack that can add test cases, not facts',
+  'imported-candidate': 'Unreviewed (candidate): an imported pack that can add test cases, not facts',
 };
+/** Short pack fingerprint for display (first 8 hex characters). Identifies a version; never proves authorship. */
+export function packFingerprint(d: string): string {
+  const m = /^sha256:([0-9a-f]{64})$/.exec(d);
+  return m?.[1] ? m[1].slice(0, 8) : 'invalid';
+}
 /** The tooling note discloses an AI coding assistant (fixed list of words; the note is never shown). */
 const AI_TOOLING = /\b(ai|assistant|claude|copilot|codex|gpt|gemini|cursor|llm)\b/i;
 
@@ -89,12 +106,12 @@ export function packOriginText(provider: PackProvider | undefined, trust: PackTr
     // Authorship is the pack's own statement unless the owner reviewed it (ADR-0007): never state it as fact.
     return trust === 'bundled-reviewed'
       ? `A synthetic test pack written by the project’s developers${how}. It was not produced by Square Deal’s runtime AI or by a cloud model, and it does not come from your page`
-      : `The pack says it is a synthetic test pack written by the project’s developers${how}, not produced by Square Deal’s runtime AI or by a cloud model (not reviewed by the owner). It does not come from your page`;
+      : `The pack says it is a synthetic test pack written by the project’s developers${how}, not produced by Square Deal’s runtime AI or by a cloud model (not yet reviewed). It does not come from your page`;
   }
   if (provider === 'firebase-ai-logic') {
     return trust === 'bundled-reviewed'
       ? 'Proposed by a cloud model from public policy text (checked against that text), not from your page'
-      : 'The pack says it was proposed by a cloud model from public policy text (checked against that text, not reviewed), not from your page';
+      : 'The pack says it was proposed by a cloud model from public policy text (checked against that text; not yet reviewed), not from your page';
   }
   return 'Built from public policy text, not from your page';
 }
@@ -130,16 +147,17 @@ export function packAge(builtAt: Instant | undefined, validTo: Instant | undefin
 }
 
 export function packLaneView(p: PackInput): PackLaneView {
-  if (!p) return { label: 'No public pack', detail: 'Only the page itself was used.', tone: 'neutral', fingerprint: null, age: null };
+  if (!p) return { label: 'No public pack', detail: 'Only the page itself was used.', tone: 'neutral', fingerprint: null, identity: null, age: null };
   const age = packAge(p.builtAt, p.validTo, p.now, p.notUsed);
   return {
-    label: `${p.packId} v${p.version}`,
+    label: p.notUsed ? `${PACK_TRUST_LABEL[p.trust]} — out of date, not used` : PACK_TRUST_LABEL[p.trust],
     // Not used (out of date): that comes first, so it is never read as a pack whose tests ran.
     detail: p.notUsed
       ? `${age ? age.text : 'Out of date and not used: none of its tests were applied.'} ${PACK_TRUST_TEXT[p.trust]}. ${packOriginText(p.provider, p.trust, p.tooling)}.`
       : `${PACK_TRUST_TEXT[p.trust]}. ${packOriginText(p.provider, p.trust, p.tooling)}.${age ? ` ${age.text}` : ''}`,
     tone: p.trust === 'bundled-reviewed' && !age?.stale && !p.notUsed ? 'neutral' : 'warning',
-    fingerprint: shortDigest(p.digest),
+    fingerprint: packFingerprint(p.digest),
+    identity: `${p.packId} v${p.version}`,
     age,
   };
 }
@@ -197,10 +215,10 @@ export type PrivacyMeterView = PrivacyCounts & { lines: string[]; runs: PrivacyR
 export const PRIVACY_RECENT_RUNS = 5;
 const RUN_SOURCE_TEXT = (source: string, ok: boolean): string => {
   switch (source) {
-    case 'on_device': return ok ? 'On this device' : 'On this device (answer not usable)';
-    case 'in_cloud': return 'Cloud — not expected here; discarded';
-    case 'unavailable': return 'Not run — on-device AI unavailable';
-    default: return 'Unknown source; discarded';
+    case 'on_device': return ok ? 'Ran on this device' : 'Ran on this device (answer not usable)';
+    case 'in_cloud': return 'Answer said it came from the cloud, so it was thrown away';
+    case 'unavailable': return 'Not run (on-device AI unavailable)';
+    default: return 'Answer didn’t say where it came from, so it was thrown away';
   }
 };
 const isPayloadField = (k: string): k is PayloadField => (PAYLOAD_FIELDS as readonly string[]).includes(k);
@@ -214,12 +232,12 @@ function runView(e: Extract<PrivacyEvent, { type: 'local_request' }>): PrivacyRu
   // 'unavailable' = the guard refused before any model call: nothing was handed to a model.
   const handedToModel = e.source !== 'unavailable';
   const sourceLabel = RUN_SOURCE_TEXT(e.source, e.ok);
-  const sizes = fields.map((f) => `${f.label} ${f.bytes} B`).join(', ');
+  const sizes = fields.map((f) => `${f.label} ${f.bytes} ${f.bytes === 1 ? 'byte' : 'bytes'}`).join(', ');
   // Never a "0 bytes sent" style claim (the meter only knows what this panel handed over).
   const amount = totalBytes === 0 ? 'no page text' : `${totalBytes} ${totalBytes === 1 ? 'byte' : 'bytes'} of page text`;
   const text = handedToModel
-    ? `${sourceLabel}: ${amount} handed to the model call${sizes ? ` (${sizes})` : ''}.`
-    : `${sourceLabel}: nothing was handed to a model (${amount} prepared, then not used).`;
+    ? `${sourceLabel}: ${amount} given to the AI${sizes ? ` (${sizes})` : ''}.`
+    : `${sourceLabel}: nothing was given to an AI (${amount} prepared, then not used).`;
   return { source: e.source, sourceLabel, handedToModel, totalBytes, fields, text };
 }
 
@@ -231,12 +249,12 @@ export function privacyMeterView(events: readonly PrivacyEvent[]): PrivacyMeterV
     ...c,
     // One line per kind; kinds are never merged into one figure.
     lines: [
-      plural(c.onDeviceRuns, 'on-device AI run', 'on-device AI runs'),
-      plural(c.guardRefusals, 'run refused before the model started', 'runs refused before the model started'),
+      plural(c.onDeviceRuns, 'AI check ran on this device', 'AI checks ran on this device'),
+      plural(c.guardRefusals, 'check stopped before any AI ran', 'checks stopped before any AI ran'),
       plural(c.blockedNetwork, 'blocked network attempt', 'blocked network attempts'),
-      plural(c.discardedNonLocal, 'discarded non-local result', 'discarded non-local results'),
+      `${plural(c.discardedNonLocal, 'answer', 'answers')} thrown away because ${c.discardedNonLocal === 1 ? 'it' : 'they'} didn’t come from this device`,
     ],
     runs,
-    scope: 'Counts cover this panel only (this panel page, since it was opened or its log was last cleared), from its own log, which keeps sizes and fixed labels, never page text or web addresses. The service worker and content script are protected by their own policy but not counted here. Chrome itself may download or update its built-in model.',
+    scope: 'These counts cover this panel only (not the page you are checking, and not the extension’s background), since the panel was opened or its log was last cleared. The log keeps sizes and fixed labels, never page text or web addresses. Chrome itself may download or update its built-in AI model.',
   };
 }

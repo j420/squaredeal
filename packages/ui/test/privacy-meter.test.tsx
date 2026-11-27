@@ -20,10 +20,10 @@ describe('privacyMeterView: per-run source and field sizes (F39)', () => {
       req('unavailable', false, { terms: 300 }),
     ]);
     expect(v.runs.map((r) => r.text)).toEqual([
-      'On this device: 374 bytes of page text handed to the model call (headings 40 B, prices 24 B, terms 310 B).',
-      'Cloud — not expected here; discarded: 18 bytes of page text handed to the model call (totals 18 B).',
-      'Unknown source; discarded: 7 bytes of page text handed to the model call (terms 7 B).',
-      'Not run — on-device AI unavailable: nothing was handed to a model (300 bytes of page text prepared, then not used).',
+      'Ran on this device: 374 bytes of page text given to the AI (headings 40 bytes, prices 24 bytes, terms 310 bytes).',
+      'Answer said it came from the cloud, so it was thrown away: 18 bytes of page text given to the AI (totals 18 bytes).',
+      'Answer didn’t say where it came from, so it was thrown away: 7 bytes of page text given to the AI (terms 7 bytes).',
+      'Not run (on-device AI unavailable): nothing was given to an AI (300 bytes of page text prepared, then not used).',
     ]);
     expect(v.runs.map((r) => r.handedToModel)).toEqual([true, true, true, false]);
   });
@@ -34,7 +34,7 @@ describe('privacyMeterView: per-run source and field sizes (F39)', () => {
     expect(v.runs).toHaveLength(PRIVACY_RECENT_RUNS);
     expect(v.runs[0]?.totalBytes).toBe(4);
     expect(v.onDeviceRuns).toBe(0); // runs are counted from the adapter's own 'run' events only
-    expect(privacyMeterView([req('on_device', true, {})]).runs[0]?.text).toBe('On this device: no page text handed to the model call.');
+    expect(privacyMeterView([req('on_device', true, {})]).runs[0]?.text).toBe('Ran on this device: no page text given to the AI.');
     expect(privacyMeterView([req('on_device', true, {})]).runs[0]?.text).not.toMatch(/\b0 bytes/);
   });
 
@@ -53,7 +53,8 @@ describe('privacyMeterView: per-run source and field sizes (F39)', () => {
 
   it('scope says this panel only and says what the log keeps', () => {
     const v = privacyMeterView([]);
-    expect(v.scope).toContain('Counts cover this panel only');
+    expect(v.scope).toContain('These counts cover this panel only (not the page you are checking, and not the extension’s background)');
+    expect(v.scope).not.toMatch(/service worker|content script/);
     expect(v.scope).toContain('last cleared');
     expect(v.scope).toContain('never page text or web addresses');
   });
@@ -63,8 +64,8 @@ describe('PrivacyMeter component (F39)', () => {
   it('renders recent calls and a Clear log control with honest copy', () => {
     const onClear = vi.fn();
     render(<PrivacyMeter events={[req('in_cloud', false, { total: 18 })]} onClear={onClear} />);
-    expect(screen.getByText('Recent model calls (sizes only)')).toBeTruthy();
-    expect(screen.getByText(/Cloud — not expected here; discarded: 18 bytes/)).toBeTruthy();
+    expect(screen.getByText('Recent AI checks (sizes only)')).toBeTruthy();
+    expect(screen.getByText(/^Answer said it came from the cloud, so it was thrown away: 18 bytes/)).toBeTruthy();
     expect(screen.getByRole('status').textContent).toBe('Clears this panel’s log only; nothing is sent.');
     fireEvent.click(screen.getByRole('button', { name: 'Clear log' }));
     expect(onClear).toHaveBeenCalledTimes(1);
@@ -74,6 +75,6 @@ describe('PrivacyMeter component (F39)', () => {
   it('no Clear log control unless the host provides one; no runs list without calls', () => {
     render(<PrivacyMeter events={[]} />);
     expect(screen.queryByRole('button', { name: 'Clear log' })).toBeNull();
-    expect(screen.queryByText('Recent model calls (sizes only)')).toBeNull();
+    expect(screen.queryByText('Recent AI checks (sizes only)')).toBeNull();
   });
 });
