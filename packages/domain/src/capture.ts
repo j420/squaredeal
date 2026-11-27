@@ -11,6 +11,44 @@ export const MAX_SNIPPETS = 200;
 export const MAX_SNIPPET_CHARS = 600;
 
 export const SnippetRoleSchema = z.enum(['heading', 'price', 'total', 'terms', 'control_label', 'button_label', 'policy_link', 'notice', 'other']);
+
+/** Bounds for F41 style metrics (CSS px). Anything outside is not a plausible rendered page. */
+export const MAX_METRIC_FONT_PX = 2000;
+export const MAX_METRIC_COORD_PX = 1_000_000;
+/** An opaque sRGB colour, 8 bits per channel. */
+export const MetricColorSchema = z.strictObject({
+  r: z.number().int().min(0).max(255),
+  g: z.number().int().min(0).max(255),
+  b: z.number().int().min(0).max(255),
+});
+export type MetricColor = z.infer<typeof MetricColorSchema>;
+/**
+ * F41 measured-only style metrics of one snippet, read during the same read-only capture walk
+ * (no extra DOM writes, listeners or layout passes). Every field is OPTIONAL: a metric the
+ * capture could not establish is ABSENT, never 0. NOT part of the semantic revision (F19):
+ * layout and styling may change without the page's meaning changing. Measurements only; no score.
+ */
+export const SnippetMetricsSchema = z.strictObject({
+  /** Computed font-size (px) of the snippet's longest text run. */
+  fontPx: z.number().positive().max(MAX_METRIC_FONT_PX).optional(),
+  /** Text colour of that run composited over `background` (opaque sRGB). */
+  color: MetricColorSchema.optional(),
+  /** Opaque composited background behind that run; absent when an image/gradient/unparseable colour intervenes. */
+  background: MetricColorSchema.optional(),
+  /** Effective opacity (product over the flattened ancestor chain) of that run, 0..1. */
+  opacity: z.number().min(0).max(1).optional(),
+  /** Union of the snippet's text boxes in DOCUMENT coordinates (CSS px, integer, width/height ≥ 1). */
+  box: z.strictObject({
+    left: z.number().int().min(-MAX_METRIC_COORD_PX).max(MAX_METRIC_COORD_PX),
+    top: z.number().int().min(-MAX_METRIC_COORD_PX).max(MAX_METRIC_COORD_PX),
+    width: z.number().int().min(1).max(MAX_METRIC_COORD_PX),
+    height: z.number().int().min(1).max(MAX_METRIC_COORD_PX),
+  }).optional(),
+  /** Does the box overlap the page's first screen (document top-left, the viewport size at capture)? */
+  inInitialViewport: z.boolean().optional(),
+});
+export type SnippetMetrics = z.infer<typeof SnippetMetricsSchema>;
+
 export const SnippetSchema = z.strictObject({
   evidenceId: EvidenceIdSchema,
   role: SnippetRoleSchema,
@@ -26,6 +64,8 @@ export const SnippetSchema = z.strictObject({
    * (review H5/H4). Structural evidence only; never inferred from wording.
    */
   controlId: z.string().regex(/^ctl_[a-z0-9_-]{1,48}$/).optional(),
+  /** F41 measured style metrics (optional, additive; excluded from the revision). */
+  metrics: SnippetMetricsSchema.optional(),
 });
 export type Snippet = z.infer<typeof SnippetSchema>;
 
@@ -52,7 +92,7 @@ export const CaptureResultSchema = z.strictObject({
   requestId: z.string().regex(/^req_[a-z0-9]{8,32}$/),
   /** origin + pathname only; no query, fragment or userinfo. */
   sanitizedUrl: z.string().max(300),
-  /** SHA-256 over the canonical JSON of snippets+controls: the semantic revision (F19). */
+  /** SHA-256 over the canonical JSON of snippets (WITHOUT `metrics`) + controls: the semantic revision (F19). */
   revision: z.string().regex(/^sha256:[0-9a-f]{64}$/),
   capturedAt: InstantSchema,
   language: z.string().min(2).max(16),

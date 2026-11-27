@@ -1,0 +1,186 @@
+/**
+ * F41 Disclosure Score, MEASURED-ONLY slice, in the REAL extension panel. Real Chromium, real
+ * unpacked TEST build (strict extension CSP + Trusted Types), real content.js injected by the real
+ * orchestrator (its real layout/style reads), real @sd/extract rules and prominence comparison, real
+ * panel (full-tab ADR-004 fallback). No fakes. Synthetic fictional fixture pages only:
+ *  - prominence-buried.html: 32 px black "Due today" on the first screen, the renewal price in
+ *    11 px #999 text ~1,400 px below it;
+ *  - prominence-equal.html (honest control): the same words, renewal price at 32 px black, right below.
+ *
+ * What is proved:
+ *  - the collapsed card's measured components (size, contrast, distance, first screen) on each page;
+ *  - the capture makes ZERO DOM mutations on the page, and the content script registers no event
+ *    listener beyond capture's own known staleness pair (capture-phase 'change' on document,
+ *    'pagehide' on window) in its ISOLATED world, and none in the MAIN world;
+ *  - zero egress beyond a no-extension baseline of the same page (differential rule); the fixture
+ *    origin sees only the page load and its stylesheet; zero console errors;
+ *  - axe: no serious/critical violations on the panel with the card open.
+ * The N6 cropped-image (vision) part of F41 is NOT RUN and not implemented.
+ */
+import { test, expect, chromium, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { launch, teardown, openFixture, startFixtureServer, resolverArgs, SHOP, type Env } from '../fixtures/pages/_support/env.js';
+import { startSink, type Hit } from '../security/sink.js';
+
+const SUMMARY = 'How prominent was the renewal price compared with the headline price?';
+const hostOf = (h: Hit): string => h.sni ?? (/\r\nHost: ([^\r\n:]+)/i.exec(h.bytes.toString('latin1'))?.[1] ?? `raw:${h.first.slice(0, 40)}`);
+const FORBIDDEN_HOST = /(sd-canary|firebase|googleapis|generativelanguage|aiplatform|recaptcha|gstatic)/;
+type AxeViolation = { id: string; impact?: string | null; nodes: { target: unknown }[] };
+const severe = (vs: AxeViolation[]): string[] => vs.filter((v) => v.impact === 'serious' || v.impact === 'critical')
+  .map((v) => `${v.id} (${v.impact}): ${v.nodes.map((n) => JSON.stringify(n.target)).join(', ')}`);
+
+type Reg = { type: string; target: string; capture: boolean; via: string };
+declare global { var __sdF41Audit: Reg[] | undefined; var __sdF41Mut: string[] | undefined; }
+
+/** Logs every addEventListener and on<type> property registration in the world it runs in (no page text). */
+function installAudit(): boolean {
+  const g = globalThis as typeof globalThis & { __sdF41Audit?: Reg[] };
+  if (g.__sdF41Audit) return true;
+  const log: Reg[] = []; g.__sdF41Audit = log;
+  const desc = (t: unknown): string => t === window ? 'window' : t === document ? 'document' : t instanceof Element ? t.tagName.toLowerCase() : Object.prototype.toString.call(t);
+  const orig = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (this: EventTarget, type: string, l: EventListenerOrEventListenerObject | null, o?: boolean | AddEventListenerOptions) {
+    log.push({ type: String(type), target: desc(this), capture: typeof o === 'boolean' ? o : o?.capture === true, via: 'addEventListener' });
+    return orig.call(this, type, l, o);
+  };
+  for (const holder of [HTMLElement.prototype, Document.prototype, window] as object[]) {
+    for (const p of Object.getOwnPropertyNames(holder).filter((n) => n.startsWith('on'))) {
+      const d = Object.getOwnPropertyDescriptor(holder, p);
+      if (!d?.set || !d.configurable) continue;
+      const set = d.set;
+      Object.defineProperty(holder, p, { ...d, set(this: unknown, v: unknown) { log.push({ type: p.slice(2), target: desc(this), capture: false, via: p }); set.call(this, v); } });
+    }
+  }
+  return true;
+}
+async function isolated<T>(e: Env, tabId: number, func: () => T): Promise<T> {
+  const expr = `(async () => { const [res] = await chrome.scripting.executeScript({ target: { tabId: ${JSON.stringify(tabId)}, frameIds: [0] }, world: 'ISOLATED', func: ${func.toString()} }); return res ? res.result : undefined; })()`;
+  return e.sw.evaluate(expr) as Promise<T>;
+}
+
+let BASELINE_HOSTS = new Set<string>();
+let e: Env;
+test.beforeAll(async () => {
+  // Differential baseline: the same fixture pages in the same Chromium with NO extension.
+  const sink = await startSink();
+  const fx = await startFixtureServer();
+  const dir = mkdtempSync(join(tmpdir(), 'sd-f41-base-'));
+  const ctx = await chromium.launchPersistentContext(dir, { channel: 'chromium', headless: true, args: resolverArgs(fx.port, sink.port) });
+  const p = await ctx.newPage();
+  for (const f of ['prominence-buried.html', 'prominence-equal.html']) { await p.goto(`${SHOP}/${f}`); await p.waitForTimeout(2000); }
+  await ctx.close(); await sink.close(); await fx.close(); rmSync(dir, { recursive: true, force: true });
+  BASELINE_HOSTS = new Set(sink.hits.map(hostOf));
+  e = await launch();
+});
+test.afterAll(async () => { await teardown(e); });
+
+async function openPanel(): Promise<{ panel: Page; errors: string[] }> {
+  const panel = await e.ctx.newPage();
+  const errors: string[] = [];
+  panel.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  panel.on('pageerror', (err) => errors.push(err.message));
+  await panel.goto(`chrome-extension://${e.id}/panel.html`);
+  await expect(panel.getByRole('heading', { level: 1, name: 'Square Deal' })).toBeVisible();
+  return { panel, errors };
+}
+
+/** Opens the fixture, installs the MAIN-world mutation watcher and both listener audits, checks it in the panel, opens the card. */
+async function measure(file: string, title: string): Promise<{ page: Page; panel: Page; errors: string[]; tabId: number }> {
+  const { page, tabId } = await openFixture(e, file);
+  await page.addInitScript(installAudit); // (future navigations; the current document is audited below)
+  await page.evaluate(installAudit);
+  await isolated(e, tabId, installAudit);
+  await page.evaluate(() => {
+    const m: string[] = []; globalThis.__sdF41Mut = m;
+    new MutationObserver((rs) => { for (const r of rs) m.push(`${r.type}:${r.attributeName ?? ''}:${r.target.nodeName}`); })
+      .observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  });
+  const { panel, errors } = await openPanel();
+  const select = panel.getByRole('combobox', { name: 'Tab to check' });
+  await panel.getByRole('button', { name: 'Refresh tab list' }).click();
+  await select.selectOption({ label: `${title} — ${SHOP}` });
+  await panel.getByRole('button', { name: 'Check this page' }).click();
+  await expect(panel.getByText(`Read: ${title}`)).toBeVisible({ timeout: 15_000 });
+  const card = panel.getByTestId('prominence');
+  await expect(card.locator('summary')).toHaveText(SUMMARY);
+  await card.locator('summary').click();
+  await expect(card.getByText('This is a measurement, not a judgement.')).toBeVisible();
+  return { page, panel, errors, tabId };
+}
+
+async function expectReadOnly(page: Page, tabId: number): Promise<void> {
+  await page.waitForTimeout(1500); // past the content script's debounced revision observer
+  expect(await page.evaluate(() => globalThis.__sdF41Mut ?? ['watch missing'])).toEqual([]);
+  const iso = await isolated(e, tabId, () => (globalThis as typeof globalThis & { __sdF41Audit?: Reg[] }).__sdF41Audit ?? null);
+  const main = await page.evaluate(() => globalThis.__sdF41Audit ?? null);
+  console.log(`[observation] ISOLATED registrations: ${JSON.stringify(iso)}; MAIN: ${JSON.stringify(main)}`);
+  // Exactly capture's own known staleness listeners (capture.ts), nothing added by F41 measurement.
+  expect(iso).toEqual([
+    { type: 'pagehide', target: 'window', capture: false, via: 'addEventListener' },
+    { type: 'change', target: 'document', capture: true, via: 'addEventListener' },
+  ]);
+  expect(main).toEqual([]);
+}
+
+test('F41 measured-only: buried renewal text is measured component by component; read-only, no listeners, zero egress, axe clean', async () => {
+  const sinkBefore = e.sink.hits.length, reqBefore = e.fixtures.requests.length;
+  const { page, panel, errors, tabId } = await measure('prominence-buried.html', 'Checkout · Lumenfold Annual (fictional)');
+  const card = panel.getByTestId('prominence');
+  const size = (await card.getByTestId('prominence-size').innerText()).trim();
+  const contrast = (await card.getByTestId('prominence-contrast').innerText()).trim();
+  const distance = (await card.getByTestId('prominence-distance').innerText()).trim();
+  const viewport = (await card.getByTestId('prominence-viewport').innerText()).trim();
+  console.log(`[observation] buried: ${size} | ${contrast} | ${distance} | ${viewport}`);
+  expect(size).toBe('Size: the renewal terms were shown at 11 px, the headline price at 32 px (about one-third the size).');
+  expect(contrast).toContain('renewal terms 2.85:1, headline price 21:1');
+  const px = Number(/were ([\d,]+) px below the headline price/.exec(distance)?.[1]?.replace(/,/g, '') ?? 'NaN');
+  expect(px).toBeGreaterThan(1300);
+  expect(px).toBeLessThan(1600);
+  expect(viewport).toBe('Renewal terms: not on the first screen (you had to scroll to see it). Headline price: on the first screen of the page.');
+  await expect(card.getByText('Try 7 days free, then $119.88 per year.')).toBeVisible();
+  await expect(card.getByText('Due today: $0.00')).toBeVisible();
+  expect(await card.innerText()).not.toMatch(/\bscore\b|unfair|deceptive|illegal/i);
+
+  await expectReadOnly(page, tabId);
+  const ax = await new AxeBuilder({ page: panel }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  expect(severe(ax.violations as AxeViolation[])).toEqual([]);
+
+  await panel.waitForTimeout(1000);
+  const leaks = e.sink.hits.slice(sinkBefore).map((h) => ({ host: hostOf(h), first: h.first, text: h.bytes.toString('latin1') }))
+    .filter((h) => !BASELINE_HOSTS.has(h.host) || FORBIDDEN_HOST.test(h.host) || h.text.includes('119.88') || h.text.includes('Lumenfold'));
+  expect(leaks.map((h) => `${h.host} ${h.first}`)).toEqual([]);
+  expect(e.sink.udp.filter((u) => u.bytes.toString('latin1').includes('119.88'))).toEqual([]);
+  expect(e.fixtures.requests.slice(reqBefore).filter((r) => !/^shop\.sd-fixture\.test\/(prominence-buried\.html|prominence\.css|favicon\.ico)$/.test(r))).toEqual([]);
+  expect(errors).toEqual([]);
+
+  // Sensitivity: the same watcher DOES see a page change (so the zero above is meaningful), and the
+  // card then says its measurements are from before the change.
+  await page.evaluate(() => { document.getElementById('total')!.textContent = 'Due today: $1.00'; });
+  expect((await page.evaluate(() => globalThis.__sdF41Mut ?? [])).length).toBeGreaterThan(0);
+  await expect(card.getByText('The page changed after these measurements', { exact: false })).toBeVisible({ timeout: 10_000 });
+  await panel.close(); await page.close();
+});
+
+test('F41 honest control: equal prominence measures the same size and contrast, adjacent, both on the first screen', async () => {
+  const sinkBefore = e.sink.hits.length;
+  const { page, panel, errors, tabId } = await measure('prominence-equal.html', 'Checkout · Lumenfold Annual, equal (fictional)');
+  const card = panel.getByTestId('prominence');
+  const size = (await card.getByTestId('prominence-size').innerText()).trim();
+  const distance = (await card.getByTestId('prominence-distance').innerText()).trim();
+  console.log(`[observation] equal: ${size} | ${distance}`);
+  expect(size).toBe('Size: the renewal terms were shown at 32 px, the headline price at 32 px (about the same size).');
+  await expect(card.getByTestId('prominence-contrast')).toContainText('renewal terms 21:1, headline price 21:1');
+  const px = Number(/were ([\d,]+) px below the headline price/.exec(distance)?.[1]?.replace(/,/g, '') ?? 'NaN');
+  expect(px).toBeGreaterThanOrEqual(0);
+  expect(px).toBeLessThan(40);
+  await expect(card.getByTestId('prominence-viewport')).toHaveText('Renewal terms: on the first screen of the page. Headline price: on the first screen of the page.');
+  await expectReadOnly(page, tabId);
+  await panel.waitForTimeout(500);
+  const leaks = e.sink.hits.slice(sinkBefore).filter((h) => !BASELINE_HOSTS.has(hostOf(h)) || FORBIDDEN_HOST.test(hostOf(h)) || h.bytes.toString('latin1').includes('119.88'));
+  expect(leaks.map((h) => `${hostOf(h)} ${h.first}`)).toEqual([]);
+  expect(errors).toEqual([]);
+  await panel.close(); await page.close();
+});

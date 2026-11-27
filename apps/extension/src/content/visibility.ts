@@ -144,6 +144,27 @@ export class VisibilityOracle {
     return hides;
   }
 
+  /**
+   * F41 measurement (read-only, memoised with the verdict's own reads): the text colour composited
+   * over its opaque background, and that background. null = not establishable (image/gradient
+   * background, unparseable colour). Never throws.
+   */
+  textColours(el: Element): { fg: Rgba; bg: Rgba } | null {
+    try {
+      const cs = style(el);
+      const fill = cs.getPropertyValue('-webkit-text-fill-color');
+      const fg = parseColor(fill && fill !== cs.color ? fill : cs.color);
+      const bg = this.background(el);
+      if (!fg || bg === UNKNOWN) return null;
+      return { fg: over(fg, bg), bg };
+    } catch { return null; }
+  }
+
+  /** F41 measurement: effective opacity over the flattened chain; null when it cannot be read. Never throws. */
+  opacity(el: Element): number | null {
+    try { const v = this.effectiveOpacity(el); return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null; } catch { return null; }
+  }
+
   /** Element-level checks shared by all text runs whose style parent is `el`. true = passes. */
   private elementPasses(el: Element): boolean {
     const hit = this.elementMemo.get(el);

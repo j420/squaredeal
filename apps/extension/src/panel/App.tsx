@@ -24,6 +24,7 @@ import { ReceiptPanel } from './ReceiptPanel.js';
 import { DisarmCard, type DisarmApi } from './DisarmCard.js';
 import { EvidenceHunter } from './EvidenceHunter.js';
 import { EscapeHatch, escapeHatchReader } from './EscapeHatch.js';
+import { Prominence } from './Prominence.js';
 import type { ShowOnPageInput, ShowOnPageOutcome } from '../capture/show-on-page-orchestrator.js';
 
 /**
@@ -337,6 +338,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
       {result && hasExitTerms(result.offer) ? (
         <ReversibilityMap offer={result.offer} intent={result.intent} now={result.verify?.computedAt ?? clock()} stale={s.phase === 'stale'} />
       ) : null}
+      {result ? <Prominence capture={result.capture} offer={result.offer} stale={s.phase === 'stale'} /> : null}
       {disarm && result ? <DisarmCard capture={result.capture} currentRevision={controller.currentRevision} api={disarm} /> : null}
       {result && result.verify ? <EvidenceHunter result={result} onUse={() => { void controller.previewSelection(); }} onConfirm={() => { void controller.applySelection(); }} onCancel={() => controller.cancelSelection()} /> : null}
       <section className="sd-card sd-panel__records" aria-label="Saved records">
