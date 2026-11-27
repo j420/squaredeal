@@ -119,6 +119,11 @@ export type PanelState =
        * (by the page's read time or by the controller clock). Identity only; packTests is then null.
        */
       packNotUsed: PackNotUsed | null;
+      /**
+       * The engine could not check this offer with the confirmed requirements (fail closed): no
+       * decision, total, plan or pack tests exist. null when a check ran (or no intent yet).
+       */
+      unavailable: EngineUnavailable | null;
       /** F03: one engine testPromise result per extracted promise sentence (max 3); [] = none found; null = not run. */
       promiseTests: PromiseTest[] | null;
       hunt: HuntState;
@@ -163,7 +168,14 @@ export type PackImportOutcome =
   }
   | { ok: false; reasons: string[] };
 
-type Computed = { verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null; packTests: PackTests | null; packNotUsed: PackNotUsed | null; cancelAt: Instant | null; promiseTests: PromiseTest[] | null };
+/**
+ * Why the engine refused to check (fixed reasons, never error text): 'horizon_ended' — the period
+ * the user asked to check has ended by the controller clock; 'input_rejected' — any other input the
+ * engine does not accept.
+ */
+export type EngineUnavailable = { reason: 'horizon_ended' | 'input_rejected' };
+
+type Computed = { verify: EngineDecision | null; plan: EngineDecision | null; total: TrueTotal | null; packTests: PackTests | null; packNotUsed: PackNotUsed | null; cancelAt: Instant | null; promiseTests: PromiseTest[] | null; unavailable: EngineUnavailable | null };
 
 /** Most promise sentences tested per page (each runs three engine plans); same as the web preview. */
 export const MAX_PROMISES = 3;
@@ -264,7 +276,7 @@ export class PanelController {
     const s = this.#state;
     if (s.phase === 'capturing' || s.phase === 'extracting') { this.#set({ phase: 'interrupted' }); return; }
     if ((s.phase === 'ready' || s.phase === 'stale') && s.capture.revision !== rev) {
-      this.#set({ ...s, phase: 'stale', verify: s.verify ? evaluateStale(s, this.#deps.now()) : null, plan: null, packTests: null, packNotUsed: null, promiseTests: null });
+      this.#set({ ...s, phase: 'stale', verify: s.verify ? evaluateStale(s, this.#deps.now()) : null, plan: null, packTests: null, packNotUsed: null, promiseTests: null, unavailable: null });
     }
   }
 
@@ -531,20 +543,26 @@ export class PanelController {
    * that made the whole check UNAVAILABLE). `cancelAt` returned is the request actually modeled.
    */
   #compute(offer: Offer, intent: Intent | null, capture: CaptureResult, evidence: readonly Evidence[]): Computed {
-    if (!intent) return { verify: null, plan: null, total: null, packTests: null, packNotUsed: null, cancelAt: this.#cancelAt, promiseTests: null };
+    if (!intent) return { verify: null, plan: null, total: null, packTests: null, packNotUsed: null, cancelAt: this.#cancelAt, promiseTests: null, unavailable: null };
     const now = this.#deps.now();
     const input = { offer, intent, now };
     const cancelAt = this.#cancelAt !== null && epochSec(this.#cancelAt) < epochSec(now) ? now : this.#cancelAt;
     const plan = { optionId: offer.selectedOptionId, addOnIds: offer.addOns.filter((a) => a.initiallySelected).map((a) => a.id), purchaseAt: now, cancelRequestAt: cancelAt };
-    let base: Omit<Computed, 'packTests' | 'packNotUsed' | 'promiseTests'>;
+    let base: Omit<Computed, 'packTests' | 'packNotUsed' | 'promiseTests' | 'unavailable'>;
     try {
       base = { verify: evaluate({ ...input, plans: [plan] }), plan: exitPlanFor(input), total: trueTotal(input), cancelAt };
     } catch {
       // EngineInputError: the compiled offer/intent is outside what the engine accepts. Fail closed (no pack tests either).
-      try { return { verify: evaluate({ ...input, unavailable: true }), plan: null, total: null, packTests: null, packNotUsed: null, cancelAt, promiseTests: null }; } catch { return { verify: null, plan: null, total: null, packTests: null, packNotUsed: null, cancelAt, promiseTests: null }; }
+      // The UNAVAILABLE decision itself goes through the same input validation, so it can throw too
+      // (e.g. the checked period has ended): then there is no decision at all, and `unavailable` says
+      // why. Either way nothing is computed: no total, plan, pack tests or promise tests.
+      const unavailable: EngineUnavailable = { reason: epochSec(intent.horizonEnd) <= epochSec(now) ? 'horizon_ended' : 'input_rejected' };
+      let verify: EngineDecision | null;
+      try { verify = evaluate({ ...input, unavailable: true }); } catch { verify = null; }
+      return { verify, plan: null, total: null, packTests: null, packNotUsed: null, cancelAt, promiseTests: null, unavailable };
     }
     const notUsed = this.#packNotUsed(offer, now);
-    return { ...base, packTests: notUsed ? null : this.#packTests(offer, intent, now), packNotUsed: notUsed, promiseTests: promiseTestsFor(offer, intent, now, capture, evidence) };
+    return { ...base, packTests: notUsed ? null : this.#packTests(offer, intent, now), packNotUsed: notUsed, promiseTests: promiseTestsFor(offer, intent, now, capture, evidence), unavailable: null };
   }
 
   /**
@@ -610,7 +628,8 @@ function promiseTestsFor(offer: Offer, intent: Intent, now: Instant, capture: Ca
 
 function evaluateStale(s: Extract<PanelState, { phase: 'ready' | 'stale' }>, now: Instant): EngineDecision | null {
   if (!s.intent) return null;
-  return evaluate({ offer: s.offer, intent: s.intent, now, zone: 'UTC', stale: true });
+  // Same validation as any engine call (e.g. the checked period may have ended since): fail closed.
+  try { return evaluate({ offer: s.offer, intent: s.intent, now, zone: 'UTC', stale: true }); } catch { return null; }
 }
 
 async function sha256(text: string): Promise<string> {

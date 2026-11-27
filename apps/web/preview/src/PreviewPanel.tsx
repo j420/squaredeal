@@ -198,6 +198,7 @@ export function PreviewPanel({ controller, clock, demoPack = { pack: null, check
         onIntentConfirmed={(i) => { setIntent(i); controller.setIntent(i); }}
         promiseTests={promiseTests}
         consentReplay
+        unavailable={result?.unavailable ?? null}
         onShowOnPage={result?.phase === 'ready' ? onShowOnPage : undefined}
       />
       {result ? (

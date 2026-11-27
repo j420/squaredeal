@@ -315,6 +315,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
         onSaveRecord={onSaveRecord}
         promiseTests={result?.promiseTests ?? null}
         consentReplay
+        unavailable={result?.unavailable ?? null}
       />
       {/* F29 (step 1 notes) and F10 (step 3) render after the flow: DecisionFlow has no slot for them yet. */}
       {result ? (
