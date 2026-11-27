@@ -51,6 +51,8 @@ async function openRecords(): Promise<RecordStore> {
  */
 async function testBuildFakeLocal(onEvent: PrivacyLog['push']): Promise<LocalModelPort | null> {
   if (typeof __SD_TEST_FAKE_LOCAL__ === 'undefined' || !__SD_TEST_FAKE_LOCAL__) return null;
+  // No switch on the page → no import at all (the panel mounts as fast as without this hook).
+  if (!new URL(document.URL).searchParams.has('sdFakeLocal')) return null; // read-only
   const fake = await import('../../test-pages/fake-local-port.js');
   const cfg = fake.parseFakeLocal(new URL(document.URL).search) // read-only; no navigation;
   if (!cfg) return null;
