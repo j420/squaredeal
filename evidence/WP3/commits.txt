@@ -1,0 +1,14 @@
+4319efd fix(extract): a quote may not cut through a number; F10 reads WP4 member-monthly-a wording
+35a23f7 fix(ui): F31 the plan's due-now row never reads as today's total when that total is unknown
+6124f2f feat(extract): F10 no-trial monthly plan — 'billing starts today' schedule and 'cancelling early' fee
+921ae53 fix(extract): F28 renewal amount in a terms clause is read; disagreeing with the price line → conflict
+a35cc05 feat(ui): F30 add-on terms in the plain-language view (restated fail closed, else shown as written)
+431e6da fix(extract): F03 neutral list — 'of/at/by/here/below' and a bare 1–3 digit number are not qualifiers
+c7cf595 test(extract): F03 property — any non-neutral token in the promise sentence yields no promise
+961a210 feat(extract): F03 reviewed cancel-anytime variants; fail closed on unknown qualifier tokens
+703d16a feat(ui): F10 Reversibility Map refund, retained-access and cannot-be-undone columns
+5afc4dd feat(extract): F10 scoped rules for a stated minimum term and a remaining-charges exit fee
+6bb1d67 feat(ui,engine): F31 direct trueTotal currency-mix test and a specific currency-mix label
+fba565e feat(extract): F13 finite option-list completeness signal; discount wording → unknown dependency
+8731cd5 feat(engine): F04 budget and quantity breakpoints (exact ±1 ticks, monotone only)
+f834100 feat(engine,domain): F13 typed option-to-discount dependency (additive, optional)
