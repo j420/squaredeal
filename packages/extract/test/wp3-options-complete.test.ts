@@ -63,10 +63,14 @@ describe('F13 optionsComplete signal', () => {
     expect((await compileOffer(one, c, CTX)).offer.optionsComplete).toBe(false);
   });
 
-  it('trial page: its price list sentence names two plans and an add-on at once (not one option\'s own text) → fail closed, not complete', async () => {
+  it('trial page: one group, both plans read; its price list only restates amounts the options and add-on state → complete', async () => {
     const offer = await compile(full(storeTrial()));
     expect(offer.options).toHaveLength(2);
-    expect(offer.optionsComplete).toBe(false);
+    expect(offer.optionsComplete).toBe(true);
+    // The same list naming a third, unpriced-elsewhere plan ($7.99) → not complete.
+    const c = full(storeTrial());
+    const extra: CaptureResult = { ...c, snippets: c.snippets.map((s) => (s.evidenceId === 'ev_terms_prices' ? { ...s, text: `${s.text} Lite $7.99 per month.` } : s)) };
+    expect((await compile(extra)).optionsComplete).toBe(false);
   });
 });
 
@@ -119,6 +123,10 @@ describe('WP3 review blocking 2: priced plan-like text outside the radio group �
     expect((await compile(withSnip(full(mealKit()), 'Boxes arrive in insulated packaging.'))).optionsComplete).toBe(true);
     expect((await compile(withSnip(full(storeMeal()), 'The One-time box costs $26.99.'))).optionsComplete).toBe(true);
     expect((await compile(withSnip(full(storeMeal()), 'Starter box $14.99'))).optionsComplete).toBe(false);
+    // An order-summary line restating the selected plan's own amounts is not another option…
+    expect((await compile(withSnip(full(storeMeal()), 'Then 2 boxes at $29.99 each', 'other'))).optionsComplete).toBe(true);
+    // …but the same line with an amount no option states is.
+    expect((await compile(withSnip(full(storeMeal()), 'Then 2 boxes at $24.99 each', 'other'))).optionsComplete).toBe(false);
     expect((await compile(full(mealKit()))).optionsComplete).toBe(true);
   });
   it('non-blocking: possibly-hidden text on the page → not complete', async () => {

@@ -262,7 +262,7 @@ const escRe = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * exactly one radio option and is not cited by a compiled fact may be another option (a plan card
  * without a radio, "Also available …"): the list is then not evidenced complete.
  */
-export function uncoveredPriceText(capture: CaptureResult, idx: CaptureIndex, addOnText: ReadonlySet<string>, cited: ReadonlySet<string>): string[] {
+export function uncoveredPriceText(capture: CaptureResult, idx: CaptureIndex, addOnText: ReadonlySet<string>, cited: ReadonlySet<string>, knownMinor: ReadonlySet<string> = new Set()): string[] {
   const radios = capture.controls.filter((c) => c.kind === 'radio');
   const radioLabels = new Set(radios.map((r) => r.labelEvidenceId));
   const radioIds = new Set(radios.map((r) => r.controlId));
@@ -278,11 +278,27 @@ export function uncoveredPriceText(capture: CaptureResult, idx: CaptureIndex, ad
       if (!MONEY_IN_TEXT_RE.test(sentence)) continue;
       const named = names.filter((re) => re.test(lc(sentence))).length;
       if (named === 1) continue;
+      // A sentence whose every amount is one a compiled option or add-on already states (an order
+      // summary restating the selected plan) is not another option; any other or unreadable amount is.
+      const m = moneyTokens(sentence);
+      if (!m.invalid && m.amounts.length > 0 && m.amounts.every((a) => knownMinor.has(a.minor))) continue;
       if ([...cited].some((k) => { const [ev, q] = k.split('\u0000'); return ev === s.evidenceId && q !== undefined && sentence.includes(q); })) continue;
       out.push(s.evidenceId);
       break;
     }
   }
+  return out;
+}
+
+/** Minor-unit amounts stated by compiled option / add-on facts (all USD in H). */
+function knownAmounts(options: readonly OfferOption[], addOns: readonly OfferAddOn[]): Set<string> {
+  const out = new Set<string>();
+  const add = (f: Fact<unknown>, pick: (v: never) => Money | null): void => { if (isDeterminate(f)) { const m = pick(f.value as never); if (m) out.add(m.minor); } };
+  for (const o of options) {
+    add(o.dueNow, (v: Money) => v); add(o.extraFees, (v: Money) => v);
+    add(o.fixedCharges, (v: ChargeSeries) => v.amount); add(o.recurring, (v: Recurrence) => v.amount);
+  }
+  for (const a of addOns) add(a.amount, (v: Money) => v);
   return out;
 }
 
@@ -872,7 +888,7 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     selectedOptionId,
     optionsComplete: optionsCompleteSignal(capture, idx, uniqueOptions.map((o) => o.labelCite.evidenceId), {
       optionClaims: src.options.length, optionClaimsDropped,
-      uncoveredPrice: uncoveredPriceText(capture, idx, addOnText, citedKeys(built.map((b) => b.option), addOns)),
+      uncoveredPrice: uncoveredPriceText(capture, idx, addOnText, citedKeys(built.map((b) => b.option), addOns), knownAmounts(built.map((b) => b.option), addOns)),
     }).length === 0
       // WP3 review: possibly-hidden text may itself be an option, so the list is never complete then.
       && !unsupported.has('selected_option_not_observed') && !hiddenOnPage,
