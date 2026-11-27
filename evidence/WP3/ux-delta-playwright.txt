@@ -1,0 +1,27 @@
+    Error: expect(locator).toContainText(expected) failed
+  1) [e2e] › tests/e2e/promise-store.spec.ts:125:1 › paraphrased terms ("Cancel whenever you like") are not tested 
+  2) [e2e] › tests/e2e/store-pipeline.spec.ts:428:5 › F13 option search on the real store (WP-C) › F13 mealkit-intro-a [budget $25.00]: the exit plan shows what the option search decides; nothing is switched for you 
+  3) [e2e] › tests/e2e/store-pipeline.spec.ts:428:5 › F13 option search on the real store (WP-C) › F13 mealkit-intro-a [budget $30.00]: the exit plan shows what the option search decides; nothing is switched for you 
+  4) [e2e] › tests/e2e/store-pipeline.spec.ts:428:5 › F13 option search on the real store (WP-C) › F13 mealkit-intro-a [plan one-time, budget $30.00]: the exit plan shows what the option search decides; nothing is switched for you 
+  409 passed (4.5m)
+  5 failed
+  5) [e2e] › tests/e2e/store-pipeline.spec.ts:479:3 › F13 option search on the real store (WP-C) › F13 trial-annual-a: options not compared (cap) → scoped "for the option shown" wording and the note 
+  ✓   36 [e2e] › tests/e2e/capture-orchestrator.spec.ts:48:1 › typed failures: inject_failed, no_response, invalid_response, request_mismatch (4ms)
+[axe] 1280px: 29 rules passed, 0 violations of lower impact: none
+[axe] 390px: 29 rules passed, 0 violations of lower impact: none
+[axe] F02 FutureLab after keyboard use: 27 passed, lower-impact: none
+[axe] mealkit-intro-a: 36 rules passed, 0 need manual review, 0 violations
+[axe] mealkit-intro-b: 36 rules passed, 0 need manual review, 0 violations
+[axe] stream-monthly-a: 36 rules passed, 0 need manual review, 0 violations
+[axe] stream-monthly-b: 36 rules passed, 0 need manual review, 0 violations
+[axe] stream-monthly-c: 36 rules passed, 0 need manual review, 0 violations
+[axe] trial-annual-a: 36 rules passed, 0 need manual review, 0 violations
+[axe] trial-annual-b: 36 rules passed, 0 need manual review, 0 violations
+[axe] trial-annual-c: 36 rules passed, 0 need manual review, 0 violations
+[axe] trial-annual-d: 36 rules passed, 0 need manual review, 0 violations
+[axe] trial-annual-e: 36 rules passed, 0 need manual review, 0 violations
+[axe] trial-annual-f: 36 rules passed, 0 need manual review, 0 violations
+[axe] trial-annual-g: 36 rules passed, 0 need manual review, 0 violations
+[axe] trial-annual-h: 36 rules passed, 0 need manual review, 0 violations
+[axe] trial-annual-i: 36 rules passed, 0 need manual review, 0 violations
+[records] tamper {"phase":"tamper","baseline":"accepted","modifiedCiphertext":"decrypt_failed","wrongKey":"decrypt_failed","rightKeyDirect":"accepted","aadSwap":"decrypt_failed","truncatedChain":"integrity","restored":"accepted"}
