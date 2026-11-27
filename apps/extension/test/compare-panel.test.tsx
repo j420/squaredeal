@@ -151,6 +151,16 @@ describe('ComparePanel (F45)', () => {
     expect(text(el)).toContain('Only one offer is comparable; there is nothing to rank it against.');
   });
 
+  it('when nothing is comparable for other reasons, no billing claim is made', async () => {
+    const el = await render(await store(recs.fees(), { ...recs.fees(), receiptId: 'rcpt_cmpfees000002' }));
+    for (const b of [...el.querySelectorAll('input[type="checkbox"]')] as HTMLInputElement[]) await click(b);
+    await click(button(el, 'Compare selected'));
+    expect(el.querySelectorAll('li.sd-compare__ranked')).toHaveLength(0);
+    expect(el.querySelectorAll('li.sd-compare__not')).toHaveLength(2);
+    expect(text(el)).toContain('nothing is ranked');
+    expect(text(el)).not.toContain('bill differently');
+  });
+
   it('fewer than two saved offers: no compare button; changing the selection clears an old result', async () => {
     const one = await render(await store(recs.cheap()));
     expect(text(one)).toContain('Save at least two offers to compare them.');

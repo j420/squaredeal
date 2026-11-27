@@ -43,7 +43,7 @@ async function buildVariant(variant) {
   if (!config) { console.error('[build] release: BLOCKED — apps/extension/firebase.web-config.local.json not present (owner action).'); return false; }
   rmSync(out, { recursive: true, force: true });
   const input = { panel: join(here, 'panel.html'), sw: join(here, 'src/sw.ts') };
-  if (variant !== 'release') { input['sdk-probe'] = join(here, 'test-pages/sdk-probe.html'); input['nano-harness'] = join(here, 'test-pages/nano-harness.html'); input['records-harness'] = join(here, 'test-pages/records-harness.html'); }
+  if (variant !== 'release') { input['sdk-probe'] = join(here, 'test-pages/sdk-probe.html'); input['nano-harness'] = join(here, 'test-pages/nano-harness.html'); input['records-harness'] = join(here, 'test-pages/records-harness.html'); input['ledger-harness'] = join(here, 'test-pages/ledger-harness.html'); }
   await build({
     root: here, logLevel: 'warn', configFile: false,
     resolve: { conditions: ['browser', 'import', 'module', 'default'] },
