@@ -3,62 +3,35 @@
  * payload from a fixed, FICTIONAL case (no personal data, no page text), shows it verbatim, freezes
  * it with `approveDraft` (SHA-256 over the canonical JSON) and only then allows Send. Any edit to a
  * fact invalidates the approval (`isApprovalCurrent`) and disables Send until approved again.
- * Every returned draft goes through `validateC3Draft` and `checkDraftGrounded` before display;
- * anything ungrounded is shown as rejected with its reasons, never as a draft. Output is
+ * The model never writes text: it only picks a code-owned template and points each slot at a fact
+ * id. `validateC3Choice` checks the template applies and every slot has a fact of exactly the
+ * declared role, then the draft is rendered in code and re-checked by `checkDraftGrounded`.
+ * Anything else is shown as rejected with its reasons. Output is
  * copy/export only (clipboard, own-origin blob .txt); nothing is sent to a merchant.
  * With no Firebase config there is no generator and no request is made.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { InferenceOutcome, Instant } from '@sd/domain';
 import {
-  C3_REVIEW_CASE_FILE, c3Document, c3DraftFacts, checkC3Payload, validateC3Draft, type C3Output, type C3Payload,
+  C3_REVIEW_CASE_FILE, C3_SYNTHETIC_CASES, c3Document, c3DraftFacts, checkC3Payload, validateC3Choice, type C3Output, type C3Payload,
 } from '@sd/ai-cloud';
 import { approveDraft, checkDraftGrounded, isApprovalCurrent, type DraftApproval } from '../../../../packages/records/src/draft.js';
 import type { CloudStatus } from './firebase.js';
 import { toInstant, type Generator } from './logic.js';
 
-/** Fixed, fictional cases. Every value is invented for this demo; none comes from a real page or person. */
-export const SYNTHETIC_CASES: readonly { title: string; payload: C3Payload }[] = [
-  {
-    title: 'Synthetic: disclosed annual renewal charged as stated (Fictional Fitness Plus)',
-    payload: {
-      schema: 'sd.c3.payload/1', synthetic: true, caseId: 'syn_fitness_renewal', kind: 'consistent',
-      facts: [
-        { id: 'f_purchase', role: 'purchase_date', text: '20 Nov 2026 (UTC)' },
-        { id: 'f_charge_amount', role: 'charge_amount', text: '$119.88' },
-        { id: 'f_charge_date', role: 'charge_date', text: '27 Nov 2026 (UTC)' },
-        { id: 'f_saved_amount', role: 'saved_recurring_amount', text: '$119.88' },
-        { id: 'f_renewal', role: 'renewal_terms', text: 'renews automatically, disclosed at purchase' },
-      ],
-      labels: [{ role: 'merchant', text: 'Fictional Fitness Plus' }, { role: 'plan', text: 'annual membership' }],
-    },
-  },
-  {
-    title: 'Synthetic: charge differs from the saved amount (Fictional Meal Box)',
-    payload: {
-      schema: 'sd.c3.payload/1', synthetic: true, caseId: 'syn_mealbox_charge', kind: 'discrepancy',
-      facts: [
-        { id: 'f_purchase', role: 'purchase_date', text: '2 Nov 2026 (UTC)' },
-        { id: 'f_charge_amount', role: 'charge_amount', text: '$34.99' },
-        { id: 'f_charge_date', role: 'charge_date', text: '16 Nov 2026 (UTC)' },
-        { id: 'f_saved_amount', role: 'saved_recurring_amount', text: '$29.99' },
-        { id: 'f_renewal', role: 'renewal_terms', text: 'no renewal terms saved' },
-      ],
-      labels: [{ role: 'merchant', text: 'Fictional Meal Box' }, { role: 'plan', text: 'introductory offer' }],
-    },
-  },
-];
+/** Fixed, fictional cases (defined beside the C3 schema, which only accepts their labels). */
+export const SYNTHETIC_CASES = C3_SYNTHETIC_CASES;
 
 const FIRST_CASE: C3Payload = SYNTHETIC_CASES[0]?.payload ?? (() => { throw new Error('no synthetic case'); })();
 
 const ROLE_TEXT: Record<C3Payload['facts'][number]['role'], string> = {
   purchase_date: 'Purchase date', charge_amount: 'Charge amount', charge_date: 'Charge date',
-  saved_recurring_amount: 'Saved recurring amount', saved_next_charge_date: 'Saved next charge date', renewal_terms: 'Renewal terms',
+  saved_recurring_amount: 'Saved recurring amount', saved_next_charge_date: 'Saved next charge date', cancel_request_date: 'Cancellation request date', renewal_terms: 'Renewal terms',
 };
 export const TEST_GENERATOR_LABEL = 'Test generator (not a real model)';
 export const DRAFT_FILENAME = 'case-file-draft-synthetic.txt';
 
-export type C3Verdict = { ok: true; text: string; cited: string[] } | { ok: false; reasons: string[] };
+export type C3Verdict = { ok: true; templateId: string; text: string; cited: string[] } | { ok: false; reasons: string[] };
 export type C3Review = {
   caseId: string; promptId: string; promptVersion: string; receivedAt: Instant;
   outcome: InferenceOutcome<C3Output>;
@@ -83,11 +56,12 @@ export async function reviewCaseFile(gen: Generator, approval: Approval, json: s
 }
 
 /** Both filters, always: the C3 validator and the records grounding filter (cited facts only). */
-export function groundDraft(out: C3Output, payload: C3Payload): C3Verdict {
-  const v = validateC3Draft(out, payload);
-  const g = checkDraftGrounded(out.draftText, c3DraftFacts(payload, out.citedFactIds));
-  const reasons = [...(v.ok ? [] : v.reasons), ...(g.ok ? [] : [`grounding: ${g.reason}`])];
-  return reasons.length > 0 ? { ok: false, reasons } : { ok: true, text: out.draftText, cited: [...out.citedFactIds] };
+export function groundDraft(out: unknown, payload: C3Payload): C3Verdict {
+  const v = validateC3Choice(out, payload);
+  if (!v.ok) return v;
+  // Belt and braces: the code-rendered text must also pass the records grounding filter.
+  const g = checkDraftGrounded(v.text, c3DraftFacts(payload, v.cited));
+  return g.ok ? { ok: true, templateId: v.templateId, text: v.text, cited: v.cited } : { ok: false, reasons: [`grounding: ${g.reason}`] };
 }
 
 type Props = {
@@ -186,9 +160,10 @@ export function CaseFile({ cloud, clock, testGenerator }: Props) {
               <label key={c.payload.caseId} className="radio"><input type="radio" name="case" checked={i === caseIdx} disabled={busy} onChange={() => pickCase(i)} /> {c.title}</label>
             ))}
           </fieldset>
-          <p className="muted">Only these typed fields are sent: dates, amounts, a renewal-terms enum and two display labels. No page text, quotes or free text.</p>
+          <p className="muted">Only these typed fields are sent: dates, amounts, a renewal-terms enum and two fixed fictional labels. No page text, quotes or free text.</p>
           <ul className="cards" aria-label="Semantic fields">
-            {candidate.labels.map((l) => <li key={l.role} className="card">{l.role === 'merchant' ? 'Merchant label' : 'Plan label'}: <strong>{l.text}</strong></li>)}
+            <li className="card">Merchant label: <strong>{candidate.labels.merchant}</strong></li>
+            <li className="card">Plan label: <strong>{candidate.labels.plan}</strong></li>
             <li className="card">Case kind: <strong>{candidate.kind}</strong></li>
             {candidate.facts.map((f, i) => (
               <li key={f.id} className="card">
@@ -232,13 +207,13 @@ export function CaseFile({ cloud, clock, testGenerator }: Props) {
                 <p className="fail" role="status">✗ No usable output: <code>{review.outcome.reason}</code> ({review.outcome.detail}). Nothing is shown in its place.</p>
               ) : verdict && !verdict.ok ? (
                 <div className="card rejected" role="alert">
-                  <span className="verdict">✗ Draft rejected</span> — it is not shown because it is not grounded in the approved facts.
+                  <span className="verdict">✗ Draft rejected</span> — the reply did not choose a valid template filled with approved facts of the right roles, so no draft is shown.
                   <p className="reason">Reasons: <code>{verdict.reasons.join(', ')}</code></p>
                 </div>
               ) : verdict && verdict.ok ? (
                 <div className="card ok">
-                  <span className="verdict">✓ Draft passed the grounding checks</span>{isTest ? <> ({TEST_GENERATOR_LABEL})</> : null}
-                  <p className="muted">Cites: {verdict.cited.map((id) => <code key={id}>{id} </code>)}. A model-written draft is not a merchant statement or legal advice.</p>
+                  <span className="verdict">✓ Template draft rendered by this page</span>{isTest ? <> ({TEST_GENERATOR_LABEL} chose the template)</> : null}
+                  <p className="muted">Template <code>{verdict.templateId}</code> · facts: {verdict.cited.map((id) => <code key={id}>{id} </code>)}. The reply only chose the template and fact ids; every word is fixed template text or an approved fact. Not a merchant statement or legal advice.</p>
                   <label htmlFor="cf-draft">Draft (read-only)</label>
                   <textarea id="cf-draft" ref={draftRef} readOnly rows={10} cols={40} value={verdict.text} />
                   <p>
@@ -252,7 +227,7 @@ export function CaseFile({ cloud, clock, testGenerator }: Props) {
           ) : null}
         </section>
       </main>
-      <footer className="muted">Synthetic, fictional data only. Copy or download only: nothing is sent to any merchant. Drafts are checked lexically for ungrounded numbers, dates, amounts, legal and accusatory wording; that cannot prove every sentence true.</footer>
+      <footer className="muted">Synthetic, fictional data only. Copy or download only: nothing is sent to any merchant. No model-written text is ever shown: drafts are fixed templates filled with approved facts.</footer>
     </div>
   );
 }
