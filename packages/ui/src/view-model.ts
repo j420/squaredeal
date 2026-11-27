@@ -670,7 +670,12 @@ export type ExitPlanView = {
   ties: PlanLine[];
   latest: LatestRequest | null;
   reasons: string[];
-  candidates: { key: string; text: string; result: string; worst: string }[];
+  /**
+   * F13: every plan checked, minimal change first — fewest edits from what the page shows, then a plan
+   * that works in every modeled case, then the lower known worst total (unknown never ranks as 0:
+   * after every known one), then the earlier cancellation request, then the plan id (stable ties).
+   */
+  candidates: { key: string; text: string; result: string; worst: string; changes: number }[];
   note: string;
   /**
    * F13: set when the search compared other options inspected on the page. States the limits of the
@@ -750,11 +755,27 @@ export function exitPlanView(d: EngineDecision, offer?: Offer, registry?: Readon
     ties: (ps?.ties ?? []).map((p) => planLine(p, offer)),
     latest: latestRequestOf(d, ps?.recommended ?? undefined),
     reasons,
-    candidates: (ps?.candidates ?? []).map((c) => ({ key: c.planId, text: planLine(c.plan, offer).text, result: resultWord(c), worst: fmtMoney(c.worstTotal) })),
+    candidates: [...(ps?.candidates ?? [])].sort(minimalChangeOrder)
+      .map((c) => ({ key: c.planId, text: planLine(c.plan, offer).text, result: resultWord(c), worst: fmtMoney(c.worstTotal), changes: c.edits })),
     note: 'Square Deal never cancels, buys or changes anything for you. Your requirements, including your budget, are kept exactly as you set them.',
     optionsNote: optionSearch ? OPTIONS_NOTE : null,
     userReportChip: userReport ? USER_REPORT_CHIP : null,
   };
+}
+
+/** F13 minimal-change order of the plans checked (a strict total order: input order never matters). */
+export function minimalChangeOrder(a: PlanCandidate, b: PlanCandidate): number {
+  if (a.edits !== b.edits) return a.edits - b.edits;
+  if (a.robust !== b.robust) return a.robust ? -1 : 1;
+  if (a.worstTotal === null || b.worstTotal === null) { if (a.worstTotal !== b.worstTotal) return a.worstTotal === null ? 1 : -1; }
+  else if (a.worstTotal.currency === b.worstTotal.currency) {
+    const d = BigInt(a.worstTotal.minor) - BigInt(b.worstTotal.minor);
+    if (d !== 0n) return d < 0n ? -1 : 1;
+  } else if (a.worstTotal.currency !== b.worstTotal.currency) return a.worstTotal.currency < b.worstTotal.currency ? -1 : 1;
+  const ka = a.plan.cancelRequestAt === null ? null : epochSec(a.plan.cancelRequestAt);
+  const kb = b.plan.cancelRequestAt === null ? null : epochSec(b.plan.cancelRequestAt);
+  if (ka !== kb) { if (ka === null) return 1; if (kb === null) return -1; return ka < kb ? -1 : 1; }
+  return a.planId < b.planId ? -1 : a.planId > b.planId ? 1 : 0;
 }
 
 /** planSearch.message set by the panel (apps/extension/src/panel/exit-plan.ts) when the option shown has no plan and other options were not compared. */
