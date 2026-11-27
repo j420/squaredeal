@@ -32,7 +32,9 @@ export const SECURITY_REPORT_FILE = `${SECURITY_REPORT_DIR}/report.json`;
 export const SECURITY_STAMP_FILE = `${SECURITY_REPORT_DIR}/stamp.json`;
 export const SECURITY_SPEC_DIR = 'tests/security';
 /** Inputs to the security run beyond the extension sources that sourceHash() already covers. */
-const SECURITY_ROOTS = ['tests/security', 'tests/fixtures', 'playwright.config.ts', 'package.json'];
+const SECURITY_ROOTS = ['tests/security', 'tests/fixtures', 'playwright.config.ts', 'package.json', 'scripts/security-required.json'];
+/** Reviewed manifest of the security spec files and tests a release requires (follow-up review #1). */
+export const SECURITY_REQUIRED_FILE = 'scripts/security-required.json';
 
 function filesUnder(p) {
   const abs = join(repo, p);
@@ -113,6 +115,43 @@ export function currentDistState() {
   return Object.fromEntries(SECURITY_DIST_VARIANTS.map((v) => [v, { treeHash: distTreeHash(v), buildSourceHash: distBuildSourceHash(v) }]));
 }
 
+/** "file|describe › … › title" for every spec in a Playwright JSON report (file suite title excluded). */
+export function titledResults(report) {
+  const out = new Map();
+  const walk = (suite, path) => {
+    for (const sp of suite.specs ?? []) {
+      const passed = (sp.tests ?? []).length > 0 && sp.tests.every((t) => t.status === 'expected' && (t.results ?? []).some((x) => x.status === 'passed'));
+      out.set(`${String(sp.file).split('\\').join('/')}|${[...path, sp.title].join(' › ')}`, passed);
+    }
+    for (const c of suite.suites ?? []) walk(c, [...path, c.title]);
+  };
+  for (const s of report?.suites ?? []) walk(s, []);
+  return out;
+}
+
+/**
+ * Follow-up review #1: the required set is PINNED by a reviewed manifest, so deleting or renaming a
+ * security spec (which shrinks the listing AND the report alike) cannot pass the gate.
+ * @param {unknown} report  @param {unknown} manifest
+ */
+export function requiredTestViolations(report, manifest) {
+  const m = /** @type {{ files?: unknown, tests?: unknown }} */ (manifest);
+  if (!m || !Array.isArray(m.files) || !Array.isArray(m.tests) || m.files.length === 0 || m.tests.length === 0) return ['required-tests manifest missing or malformed (fail closed)'];
+  const results = titledResults(report);
+  const files = new Set([...results.keys()].map((k) => k.slice(0, k.indexOf('|'))));
+  const problems = [];
+  const missingFiles = m.files.filter((f) => !files.has(String(f)));
+  if (missingFiles.length) problems.push(`required security spec file(s) missing from the report: ${missingFiles.join(', ')}`);
+  const missing = []; const notPassed = [];
+  for (const t of m.tests) {
+    const key = `${String(t?.file)}|${String(t?.title)}`;
+    if (!results.has(key)) missing.push(key); else if (!results.get(key)) notPassed.push(key);
+  }
+  if (missing.length) problems.push(`${missing.length} required security test(s) missing from the report (e.g. ${missing[0]})`);
+  if (notPassed.length) problems.push(`${notPassed.length} required security test(s) did not pass (e.g. ${notPassed[0]})`);
+  return problems;
+}
+
 function collectSpecs(suite, out) {
   for (const s of suite.specs ?? []) out.push({ id: s.id, file: s.file ?? suite.file, tests: s.tests ?? [] });
   for (const c of suite.suites ?? []) collectSpecs(c, out);
@@ -128,7 +167,7 @@ function collectSpecs(suite, out) {
  *   each built from the current extension sources.
  * @returns {{ ok: boolean, problems: string[], summary: string }}
  */
-export function evaluateSecurityReport({ stampText, reportText, currentHash, specFiles, expectedTests, extensionSourceHash, dist }) {
+export function evaluateSecurityReport({ stampText, reportText, currentHash, specFiles, expectedTests, extensionSourceHash, dist, required }) {
   const fail = (...problems) => ({ ok: false, problems, summary: problems[0] });
   if (stampText === null || reportText === null) return fail('security report missing: run `pnpm test:security` (writes .reports/security/) before verify:release');
   let stamp, report;
@@ -166,6 +205,8 @@ export function evaluateSecurityReport({ stampText, reportText, currentHash, spe
   const covered = new Set(specs.map((s) => String(s.file).split('\\').join('/')));
   const missing = specFiles.filter((f) => !covered.has(f));
   if (missing.length) problems.push(`security report is partial: no results for ${missing.join(', ')}`);
+  // The reviewed manifest pins the required files and tests (a deleted spec shrinks the listing too).
+  problems.push(...requiredTestViolations(report, required));
   // Every listed test ran (and nothing else): a --grep-invert of one test is caught here.
   if (expectedTests === null || !Array.isArray(expectedTests) || expectedTests.length === 0) problems.push('could not list the security project to compare against (fail closed)');
   else {
@@ -188,6 +229,7 @@ export function checkSecurityReport() {
   return evaluateSecurityReport({
     stampText: read(SECURITY_STAMP_FILE), reportText: read(SECURITY_REPORT_FILE), currentHash: securitySourceHash(), specFiles: securitySpecFiles(),
     expectedTests: listSecurityTests(), extensionSourceHash: sourceHash(), dist: currentDistState(),
+    required: (() => { try { return JSON.parse(readFileSync(join(repo, SECURITY_REQUIRED_FILE), 'utf8')); } catch { return null; } })(),
   });
 }
 

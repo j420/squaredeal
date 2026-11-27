@@ -18,6 +18,8 @@ const SPECS = ['tests/security/content-egress.spec.ts', 'tests/security/egress.s
 /** Two specs per file, like a real security spec file. */
 const ALL = SPECS.flatMap((f) => [`${f}#1`, `${f}#2`]);
 const KEYS = ALL.map((id) => `security|${id}`).sort();
+/** The reviewed manifest for this fixture: every file and test (titles include the describe path). */
+const REQUIRED = { files: SPECS, tests: ALL.map((id) => ({ file: id.slice(0, id.indexOf('#')), title: `d › ${id}` })) };
 const DIST = { test: { treeHash: 't'.repeat(64), buildSourceHash: SRC }, control: { treeHash: 'c'.repeat(64), buildSourceHash: SRC } };
 
 function report(opts: { expected?: number; unexpected?: number; flaky?: number; skipped?: number; files?: string[]; project?: string; errors?: unknown[]; drop?: string[]; testStatus?: string; resultStatus?: string } = {}): string {
@@ -33,10 +35,10 @@ function report(opts: { expected?: number; unexpected?: number; flaky?: number; 
 }
 const stamp = (reportText: string, o: { hash?: string; exitCode?: number; sha?: string; argv?: unknown; dist?: unknown } = {}): string =>
   JSON.stringify({ securitySourceHash: o.hash ?? HASH, reportSha256: o.sha ?? sha256(reportText), exitCode: o.exitCode ?? 0, argv: 'argv' in o ? o.argv : ['--workers=2'], dist: o.dist ?? DIST, finishedAt: '2026-11-27T00:00:00.000Z' });
-type GateOpts = { currentHash?: string; specFiles?: string[]; expectedTests?: string[] | null; dist?: typeof DIST };
+type GateOpts = { currentHash?: string; specFiles?: string[]; expectedTests?: string[] | null; dist?: typeof DIST; required?: unknown };
 const gate = (reportText: string | null, stampText: string | null, o: GateOpts | string = {}) => {
   const g: GateOpts = typeof o === 'string' ? { currentHash: o } : o;
-  return evaluateSecurityReport({ reportText, stampText, currentHash: g.currentHash ?? HASH, specFiles: g.specFiles ?? SPECS, expectedTests: g.expectedTests === undefined ? KEYS : g.expectedTests, extensionSourceHash: SRC, dist: g.dist ?? DIST });
+  return evaluateSecurityReport({ reportText, stampText, currentHash: g.currentHash ?? HASH, specFiles: g.specFiles ?? SPECS, expectedTests: g.expectedTests === undefined ? KEYS : g.expectedTests, extensionSourceHash: SRC, dist: g.dist ?? DIST, required: 'required' in g ? g.required : REQUIRED });
 };
 
 describe('F27 security-report release gate', () => {
@@ -78,7 +80,12 @@ describe('F27 security-report release gate', () => {
 
   it('partial (a filtered run that skipped a spec file) → FAIL', () => {
     const r = report({ files: ['tests/security/egress.spec.ts'] });
-    expect(gate(r, stamp(r)).problems).toEqual(['security report is partial: no results for tests/security/content-egress.spec.ts', 'security report is partial: 2 listed test(s) did not run']);
+    expect(gate(r, stamp(r)).problems).toEqual([
+      'security report is partial: no results for tests/security/content-egress.spec.ts',
+      'required security spec file(s) missing from the report: tests/security/content-egress.spec.ts',
+      '2 required security test(s) missing from the report (e.g. tests/security/content-egress.spec.ts|d › tests/security/content-egress.spec.ts#1)',
+      'security report is partial: 2 listed test(s) did not run',
+    ]);
   });
 
   it('a report from another project, or one altered after stamping → FAIL', () => {
@@ -91,7 +98,10 @@ describe('F27 security-report release gate', () => {
 
   it('BLOCKING review fix: a --grep-invert run that drops ONE test (its file still has results) → FAIL', () => {
     const r = report({ drop: ['tests/security/egress.spec.ts#2'] });
-    expect(gate(r, stamp(r, { argv: ['--workers=2'] })).problems).toEqual(['security report is partial: 1 listed test(s) did not run']);
+    expect(gate(r, stamp(r, { argv: ['--workers=2'] })).problems).toEqual([
+      '1 required security test(s) missing from the report (e.g. tests/security/egress.spec.ts|d › tests/security/egress.spec.ts#2)',
+      'security report is partial: 1 listed test(s) did not run',
+    ]);
     // And the run's own argv is refused too.
     const full = report();
     expect(gate(full, stamp(full, { argv: ['--grep-invert', 'CSP'] })).problems.join('\n')).toMatch(/filtered or altered \(--grep-invert CSP\)/);
@@ -125,6 +135,35 @@ describe('F27 security-report release gate', () => {
     expect(gate(r, stamp(r), { dist: { ...DIST, control: { treeHash: 'c'.repeat(64), buildSourceHash: 'e'.repeat(64) } } }).problems).toEqual(['control build is stale (built from other sources): run pnpm build, then pnpm test:security']);
     expect(gate(r, stamp(r), { dist: { ...DIST, test: { treeHash: 'x'.repeat(64), buildSourceHash: SRC } } }).problems).toEqual(['security report was not produced against the current test build (dist changed or rebuilt since the run)']);
     expect(gate(r, stamp(r, { dist: {} })).problems).toHaveLength(2); // an old stamp without dist hashes
+  });
+
+  it('follow-up #1: a DELETED security spec (listing and report both shrink) still fails against the reviewed manifest', () => {
+    // listener-audit-like deletion: the file is gone from disk, from the listing and from the report.
+    const kept = ['tests/security/content-egress.spec.ts'];
+    const r = report({ files: kept });
+    const listed = KEYS.filter((k) => k.includes('content-egress'));
+    const g = gate(r, stamp(r), { specFiles: kept, expectedTests: listed });
+    expect(g.ok).toBe(false);
+    expect(g.problems).toEqual([
+      'required security spec file(s) missing from the report: tests/security/egress.spec.ts',
+      '2 required security test(s) missing from the report (e.g. tests/security/egress.spec.ts|d › tests/security/egress.spec.ts#1)',
+    ]);
+  });
+
+  it('follow-up #1: a renamed required test, a required test that did not pass, or a missing/malformed manifest → FAIL', () => {
+    const r = report();
+    const renamed = { ...REQUIRED, tests: [...REQUIRED.tests.slice(1), { file: SPECS[0], title: 'd › a test that was renamed away' }] };
+    expect(gate(r, stamp(r), { required: renamed }).problems).toEqual(['1 required security test(s) missing from the report (e.g. tests/security/content-egress.spec.ts|d › a test that was renamed away)']);
+    const failed = report({ resultStatus: 'failed' });
+    expect(gate(failed, stamp(failed)).problems.join('\n')).toMatch(/4 required security test\(s\) did not pass/);
+    for (const bad of [null, {}, { files: [], tests: [] }, { files: SPECS }]) expect(gate(r, stamp(r), { required: bad }).problems).toContain('required-tests manifest missing or malformed (fail closed)');
+  });
+
+  it('the checked-in manifest matches the real security project exactly (no stale or missing entry)', () => {
+    const manifest = JSON.parse(readFileSync('scripts/security-required.json', 'utf8')) as { files: string[]; tests: { file: string; title: string }[] };
+    expect([...manifest.files].sort()).toEqual(securitySpecFiles());
+    expect(manifest.tests.length).toBe(listSecurityTests()?.length);
+    expect(new Set(manifest.tests.map((t) => `${t.file}|${t.title}`)).size).toBe(manifest.tests.length);
   });
 
   it('the real listing is the full security project', () => {
