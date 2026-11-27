@@ -33,8 +33,8 @@
  * Claims are re-checked here (cite + re-derivation); anything failing is dropped, never trusted.
  */
 import {
-  EvidenceSchema, addDuration, calendarDays, calendarMonths, epochSec, money, normalizeText,
-  type CaptureResult, type Cancellation, type ChargeSeries, type Duration, type Evidence, type EvidenceRef, type Fact,
+  EvidenceSchema, addDuration, calendarDays, calendarMonths, epochSec, isDeterminate, money, normalizeText, refsOf,
+  type CaptureResult, type Cancellation, type ChargeSeries, type ExitFee, type Duration, type Evidence, type EvidenceRef, type Fact,
   type Instant, type Offer, type OfferAddOn, type OfferOption, type OfferProposal, type Recurrence, type SourceScope, type TimeRef,
 } from '@sd/domain';
 import { asClaims, distinctValues, valueKey, type ClaimSet, type Claims, type OptionClaims } from './claims.js';
@@ -272,6 +272,94 @@ export function optionsCompleteSignal(
   if (opt.size !== optionLabelIds.length || opt.size !== new Set(labels).size || labels.some((l) => !opt.has(l))) why.push('options_not_one_to_one_with_radios');
   if (opts.optionClaimsDropped || opts.optionClaims !== optionLabelIds.length) why.push('option_claim_dropped');
   return why;
+}
+
+/**
+ * F10 scoped, evidenced rules for a stated minimum term and an "X% of the remaining charges" exit
+ * fee (finite wording, digits only, option scope only, hedged / negated / scoped / other-conditional
+ * wording skipped):
+ *  - "12-month minimum term", "minimum term of 12 months", "Minimum term: 12 months" (also years).
+ *    Converted to billing periods only when the option's recurrence is determinate and the units
+ *    divide exactly (months ↔ monthly, years ↔ yearly, 12·k months ↔ yearly); else unknown.
+ *  - "… an exit fee of 50% of the remaining monthly charges" → remaining_fraction 50/100 (reduced),
+ *    rounding not evidenced (the engine then uses a floor..ceil range). The fee is observed only
+ *    when the same sentence ties it to the minimum term ("if you cancel before the minimum term
+ *    ends", "during the minimum term"); a fee with any other or no stated trigger stays unknown.
+ *  - several sentences stating different values → conflict.
+ */
+const TERM_RES: readonly [RegExp, 'month' | 'year'][] = [
+  [/\b(\d{1,2})[- ]month minimum (?:term|commitment|contract)\b/, 'month'],
+  [/\bminimum (?:term|commitment|contract)(?: of|:| is)? (\d{1,2}) months?\b/, 'month'],
+  [/\b(\d)[- ]year minimum (?:term|commitment|contract)\b/, 'year'],
+  [/\bminimum (?:term|commitment|contract)(?: of|:| is)? (\d) years?\b/, 'year'],
+];
+const FEE_RE = /\b(?:exit|cancellation|early[- ](?:exit|termination|cancellation)|termination) fee (?:of|equal to|is) (\d{1,3})% of (?:the |your )?remaining (?:monthly |yearly |annual )?(?:charges|payments)\b/;
+export const MIN_TERM_TRIGGER_RE = /\b(?:if|when) you cancel (?:before|during|within) (?:the end of )?(?:the|your) minimum (?:term|commitment|contract)(?: ends)?\b|\b(?:before|during|within) (?:the end of )?(?:the|your) minimum (?:term|commitment|contract)(?: ends)?\b/;
+const HEDGE_RE = /\b(?:may|might|could|up to|at our discretion|typically|usually|generally|approximately|about)\b/;
+const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+
+type TermClaim = { value: string; cite: { evidenceId: string; quote: string } };
+function shortestPerValue(xs: { ev: string; q: string; v: string }[]): TermClaim[] {
+  const best = new Map<string, { ev: string; q: string; v: string }>();
+  for (const x of xs) { const k = `${x.ev}\u0000${x.v}`; const cur = best.get(k); if (!cur || x.q.length < cur.q.length) best.set(k, x); }
+  return [...best.values()].map((b) => ({ value: b.v, cite: { evidenceId: b.ev, quote: b.q } }));
+}
+
+/** `untiedFee`: fee wording that is hedged, qualified or not tied to the minimum term (it may apply outside it). */
+export type TermFacts = { minimumTermPeriods: Fact<number> | null; exitFee: Fact<ExitFee> | null; untiedFee: boolean };
+
+/** Minimum-term and exit-fee facts from the option's own scope (null = no such wording found). */
+export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recurring: Fact<Recurrence>): TermFacts {
+  const terms: { ev: string; q: string; v: string }[] = [];
+  const fees: { ev: string; q: string; v: string }[] = [];
+  let untiedFee = false;
+  for (const sq of scope) {
+    const t = lc(sq.quote);
+    const f = FEE_RE.exec(t);
+    if (f) {
+      const pct = Number(f[1]);
+      const ctx = clauseContext(sq.norm, sq.quote);
+      const around = ctx ? lc(`${ctx.prefix} ${sq.quote} ${ctx.suffix}`) : t;
+      // Anything but a clean, unhedged fee tied to the minimum term is an open fee (never dropped silently).
+      if (pct < 1 || pct > 100 || HEDGE_RE.test(around) || !MIN_TERM_TRIGGER_RE.test(around)
+        || qualifierReason(sq.norm, sq.quote, false, false, false, MIN_TERM_TRIGGER_RE)) untiedFee = true;
+      else { const g = gcd(pct, 100); fees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); }
+    }
+    if (HEDGE_RE.test(t) || /\bno minimum\b|\bwithout (?:a )?minimum\b/.test(t)) continue;
+    for (const [re, unit] of TERM_RES) {
+      const m = re.exec(t);
+      if (!m || qualifierReason(sq.norm, sq.quote, false)) continue;
+      const n = Number(m[1]);
+      if (n >= 1) terms.push({ ev: sq.evidenceId, q: sq.quote, v: `${n}:${unit}` });
+    }
+  }
+  const termClaims = shortestPerValue(terms);
+  const feeClaims = shortestPerValue(fees);
+  const refs = (cs: TermClaim[]): EvidenceRef[] => cs.map((c) => refOf(c.cite, idx)).slice(0, MAX_REFS);
+
+  let minimumTermPeriods: Fact<number> | null = null;
+  const tv = [...new Set(termClaims.map((c) => c.value))];
+  if (tv.length > 1) minimumTermPeriods = conflictF(refs(termClaims), 'the page states different minimum terms');
+  else if (tv.length === 1) {
+    const [nStr, unit] = (tv[0] as string).split(':') as [string, 'month' | 'year'];
+    const n = Number(nStr);
+    const per = isDeterminate(recurring) ? recurring.value.period : null;
+    let periods: number | null = null;
+    if (per && per.unit === 'calendar_month' && per.n === 1) periods = unit === 'month' ? n : n * 12;
+    else if (per && per.unit === 'calendar_year' && per.n === 1) periods = unit === 'year' ? n : n % 12 === 0 ? n / 12 : null;
+    minimumTermPeriods = periods === null
+      ? unknownF('minimumTermPeriods', 'the minimum term is not stated in whole billing periods of a known recurrence')
+      : { kind: 'observed', value: periods, refs: refs(termClaims) };
+  }
+
+  let exitFee: Fact<ExitFee> | null = null;
+  const fv = [...new Set(feeClaims.map((c) => c.value))];
+  if (fv.length > 1) exitFee = conflictF(refs(feeClaims), 'the page states different exit fees');
+  else if (fv.length === 1) {
+    const [num, den] = (fv[0] as string).split('/').map(Number) as [number, number];
+    exitFee = { kind: 'observed', value: { kind: 'remaining_fraction', num, den }, refs: refs(feeClaims) };
+  } else if (untiedFee) exitFee = unknownF('exitFee', 'an exit fee is stated without a definite trigger tied to the minimum term');
+  return { minimumTermPeriods, exitFee, untiedFee };
 }
 
 /**
@@ -530,7 +618,19 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     const ids = sc.radios.length === 0 ? allIds : [...(own ?? []), ...pageIds];
     const b = buildOption(o, idx, unsupported, recurrenceUnparsed, absenceCites(new Set(ids), idx), series, trialEnd, scope);
     const dep = discountDependencyOf(scope, pageIds.map((ev) => idx.byId.get(ev)?.norm ?? ''));
-    return dep ? { ...b, option: { ...b.option, discountDependency: dep } } : b;
+    let option = dep ? { ...b.option, discountDependency: dep } : b.option;
+    // F10: stated minimum term / remaining-charges exit fee. Disagreeing with an evidenced absence → conflict.
+    const tf = termFacts(scope, idx, option.recurring);
+    // An exit fee with another (or no) trigger may apply even after the minimum term: not modelled,
+    // so totals are never exact while it is on the page (a fee is never assumed to end with the term).
+    if (tf.untiedFee) unsupported.add(`exit_fee_trigger_not_modelled:${o.optionKey}`);
+    const merge = <T>(cur: Fact<T>, found: Fact<T> | null): Fact<T> => {
+      if (found === null) return cur;
+      if (cur.kind === 'not_applicable') return conflictF([...cur.refs, ...refsOf(found)].slice(0, MAX_REFS), 'the page states both a term/fee and its absence');
+      return found;
+    };
+    option = { ...option, minimumTermPeriods: merge(option.minimumTermPeriods, tf.minimumTermPeriods), exitFee: merge(option.exitFee, tf.exitFee) };
+    return { ...b, option };
   });
 
   // selected option: the checked radio whose label is the option's label evidence.

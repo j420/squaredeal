@@ -168,11 +168,14 @@ export function clauseContext(norm: string, quote: string): { prefix: string; su
  * to the field's deriver only where the negation is part of the value (`negationInValue`).
  * Returns a rejection reason, or null when the quote stands on its own.
  */
-export function qualifierReason(norm: string, quote: string, negationInValue: boolean, deadline = false, upperBound = false): string | null {
+export function qualifierReason(norm: string, quote: string, negationInValue: boolean, deadline = false, upperBound = false, strip?: RegExp): string | null {
   const ctx = clauseContext(norm, quote);
   if (!ctx) return 'quote_not_found';
   let around = `${ctx.prefix} ${ctx.suffix}`.toLowerCase();
   let q = quote.toLowerCase();
+  // A caller-named phrase that IS the fact's own condition (F10: "if you cancel before the minimum
+  // term ends" is the exit fee's trigger) is not a qualifier; every other qualifier still rejects.
+  if (strip) { const S = new RegExp(strip.source, 'g'); q = q.replace(S, ' '); around = around.replace(S, ' '); }
   // For an upper bound ("in no more than 72 hours", "no later than 48 hours") the "no" is the bound
   // itself, not a negation of the fact (SP-3). Only for fields whose value IS an upper bound; amounts
   // never get this ("no more than $10" is not the price), and any other negation still rejects.
