@@ -17,7 +17,7 @@ import type { CaptureResult, EvidenceRef, Instant, Intent, LocalCapability } fro
 import { scanPatterns } from '@sd/extract';
 import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
 import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
-import type { LocalModelPort, PanelController, PanelState } from './controller.js';
+import type { LocalModelPort, PanelController, PanelState, SelectionCheck } from './controller.js';
 import { observeRecords } from './observed-records.js';
 import { localLane } from './lane.js';
 import { packInput, packTestsInput } from './pack-view.js';
@@ -176,6 +176,29 @@ function LocalAiCard({ local }: { local: LocalAi | null }): ReactNode {
   );
 }
 
+/**
+ * F13/F32: what this check observed as selected — never what Square Deal did (it changes nothing on
+ * the page). A suggested switch counts as done only when the page shows it selected at a different
+ * revision than the one the suggestion was made at.
+ */
+export function selectionText(sel: SelectionCheck): string | null {
+  if (sel.status === 'confirmed' && sel.suggested) return `Selected on the page in this check: ${sel.suggested.label}, the option suggested before. Square Deal didn’t change anything; it only read the page.`;
+  if (sel.status === 'not_observed' && sel.suggested) {
+    return sel.observed
+      ? `The suggested option (${sel.suggested.label}) is not shown as selected on the page in this check; ${sel.observed.label} is.`
+      : `The suggested option (${sel.suggested.label}) is not shown as selected on the page in this check: no single selected option was seen.`;
+  }
+  if (sel.status === 'changed') {
+    return sel.observed ? `Selected on the page in this check: ${sel.observed.label}${sel.previous?.label ? ` (it was ${sel.previous.label} in the previous check)` : ''}.`
+      : 'No single selected option was seen on the page in this check.';
+  }
+  return null;
+}
+function SelectionNote({ sel }: { sel: SelectionCheck }): ReactNode {
+  const t = selectionText(sel);
+  return t ? <p className="sd-muted sd-panel__note" role="status" data-testid="selection-check" data-status={sel.status ?? ''}>{t}</p> : null;
+}
+
 function TabPicker({ target, onPick }: { target: TabTargetApi; onPick: () => void }): ReactNode {
   const [tabs, setTabs] = useState<TabChoice[] | null>(null);
   const [picked, setPicked] = useState<number | null>(target.picked);
@@ -299,6 +322,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
       {target.mode === 'full_tab' ? <TabPicker target={target} onPick={() => setPickTick((n) => n + 1)} /> : null}
       {modelNote ? <p className="sd-muted sd-panel__note">On-device AI: {modelNote}</p> : null}
       {showOnPage ? <p className="sd-muted sd-panel__note" role="status" data-testid="show-on-page-status">{showStatus ?? ''}</p> : null}
+      {result ? <SelectionNote sel={result.selection} /> : null}
       <DecisionFlow
         capture={captureStatus(s)}
         offer={result?.offer ?? null}

@@ -78,7 +78,7 @@ export async function collect(panel: Page): Promise<Omit<Observation, 'key' | 's
         latestText: cl.text, latestAt: cl.at,
         chips: all(crash, '.sd-chip'),
         breakpoint: t(crash?.querySelector('.sd-breakpoint')),
-        expectations: all(crash, '.sd-expectation'),
+        expectations: all(crash, '.sd-expectation > .sd-expectation__line'), // the row's own line (its quotes sit in a details below)
       },
       total: {
         present: total !== null,

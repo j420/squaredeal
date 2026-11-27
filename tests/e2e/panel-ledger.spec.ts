@@ -158,6 +158,11 @@ test.describe('ledger harness (test build only): the real My subscriptions over 
   test('compare saved offers: same-currency offers ranked; other currency and unknown fees listed separately; no invented price', async () => {
     const cmp = page.locator('section.sd-compare');
     for (const m of ['Fictional Streams', 'Fictional Cinema', 'Fictional Radio', 'Fictional Gym']) await cmp.getByLabel(new RegExp(`^${m} \\(Monthly\\), saved`)).check();
+    // F45: different merchants are not ranked until the user says the offers give them the same thing.
+    await cmp.getByRole('button', { name: 'Compare selected' }).click();
+    await expect(cmp.locator('li.sd-compare__ranked')).toHaveCount(0);
+    for (const rid of [IDS.streams, IDS.cinema]) await expect(cmp.locator(`li.sd-compare__not[data-entry="${rid}/plan"] [data-reason="entitlement_unconfirmed"]`)).toContainText('May not give you the same thing');
+    await cmp.getByLabel(/^I checked: the selected offers give me the same thing/).check();
     await cmp.getByRole('button', { name: 'Compare selected' }).click();
     const ranked = cmp.locator('li.sd-compare__ranked');
     await expect(ranked).toHaveCount(2);
@@ -231,7 +236,7 @@ test('real panel: save → report a charge → ledger row re-read → Refresh; t
   await checkAndSave(true);
   await expect(rows).toHaveCount(2);
   await expect(ledger.locator('section[data-currency="USD"] .sd-ledger__total').first()).toContainText('all records: $5.00'); // not double-counted
-  const boxes = cmp.getByRole('checkbox');
+  const boxes = cmp.getByRole('checkbox', { name: /, saved / });
   await expect(boxes).toHaveCount(2);
   await boxes.nth(0).check();
   await boxes.nth(1).check();

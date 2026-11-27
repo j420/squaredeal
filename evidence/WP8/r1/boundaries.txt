@@ -1,0 +1,8 @@
+
+> square-deal@0.1.0 check:boundaries /home/user/squaredeal
+> depcruise packages apps --config .dependency-cruiser.cjs
+
+
+✔ no dependency violations found (243 modules, 829 dependencies cruised)
+
+EXIT 0

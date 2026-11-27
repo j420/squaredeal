@@ -517,10 +517,9 @@ export function decisionView({ decision: d, offer, intent, exitPlan, registry }:
   const conditional = conditionalLines.map((l) => l.sentence);
 
   const worldById = new Map(d.worlds.map((w) => [w.worldId, w]));
-  const witnessSentences = (definite: boolean): string[] => uniq(d.witnesses.filter((x) => x.definite === definite).flatMap((x) => {
-    const w = worldById.get(x.worldId);
-    return w ? [conflictSentence(x.constraintId, w, offer, intent)] : [];
-  }));
+  // F01: summaries follow the same consequence ranking as the per-case rows.
+  const ranked = witnessRowsView(d, offer, intent).rows;
+  const witnessSentences = (definite: boolean): string[] => uniq(ranked.filter((x) => x.definite === definite).map((x) => x.consequence));
   const unknowns = uniq(unknownFields(d).map((f) => fieldLabel(f, offer)));
 
   let coverageNote: string;
@@ -671,7 +670,12 @@ export type ExitPlanView = {
   ties: PlanLine[];
   latest: LatestRequest | null;
   reasons: string[];
-  candidates: { key: string; text: string; result: string; worst: string }[];
+  /**
+   * F13: every plan checked, minimal change first — fewest edits from what the page shows, then a plan
+   * that works in every modeled case, then the lower known worst total (unknown never ranks as 0:
+   * after every known one), then the earlier cancellation request, then the plan id (stable ties).
+   */
+  candidates: { key: string; text: string; result: string; worst: string; changes: number }[];
   note: string;
   /**
    * F13: set when the search compared other options inspected on the page. States the limits of the
@@ -751,11 +755,27 @@ export function exitPlanView(d: EngineDecision, offer?: Offer, registry?: Readon
     ties: (ps?.ties ?? []).map((p) => planLine(p, offer)),
     latest: latestRequestOf(d, ps?.recommended ?? undefined),
     reasons,
-    candidates: (ps?.candidates ?? []).map((c) => ({ key: c.planId, text: planLine(c.plan, offer).text, result: resultWord(c), worst: fmtMoney(c.worstTotal) })),
+    candidates: [...(ps?.candidates ?? [])].sort(minimalChangeOrder)
+      .map((c) => ({ key: c.planId, text: planLine(c.plan, offer).text, result: resultWord(c), worst: fmtMoney(c.worstTotal), changes: c.edits })),
     note: 'Square Deal never cancels, buys or changes anything for you. Your requirements, including your budget, are kept exactly as you set them.',
     optionsNote: optionSearch ? OPTIONS_NOTE : null,
     userReportChip: userReport ? USER_REPORT_CHIP : null,
   };
+}
+
+/** F13 minimal-change order of the plans checked (a strict total order: input order never matters). */
+export function minimalChangeOrder(a: PlanCandidate, b: PlanCandidate): number {
+  if (a.edits !== b.edits) return a.edits - b.edits;
+  if (a.robust !== b.robust) return a.robust ? -1 : 1;
+  if (a.worstTotal === null || b.worstTotal === null) { if (a.worstTotal !== b.worstTotal) return a.worstTotal === null ? 1 : -1; }
+  else if (a.worstTotal.currency === b.worstTotal.currency) {
+    const d = BigInt(a.worstTotal.minor) - BigInt(b.worstTotal.minor);
+    if (d !== 0n) return d < 0n ? -1 : 1;
+  } else if (a.worstTotal.currency !== b.worstTotal.currency) return a.worstTotal.currency < b.worstTotal.currency ? -1 : 1;
+  const ka = a.plan.cancelRequestAt === null ? null : epochSec(a.plan.cancelRequestAt);
+  const kb = b.plan.cancelRequestAt === null ? null : epochSec(b.plan.cancelRequestAt);
+  if (ka !== kb) { if (ka === null) return 1; if (kb === null) return -1; return ka < kb ? -1 : 1; }
+  return a.planId < b.planId ? -1 : a.planId > b.planId ? 1 : 0;
 }
 
 /** planSearch.message set by the panel (apps/extension/src/panel/exit-plan.ts) when the option shown has no plan and other options were not compared. */
@@ -1374,10 +1394,44 @@ export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decisio
 
 // ── Expectations vs terms (F15) ───────────────────────────────────────────────────────────────
 
-export type ExpectationRow = { key: ConstraintId; requirement: string; status: 'consistent' | 'mismatch' | 'uncertain'; word: string; text: string };
+/**
+ * Where a row's evidence comes from (F15/F25): 'page' — every ref resolves to page/merchant evidence;
+ * 'user_report' — every ref is the user's own note; 'mixed' — both; 'unchecked' — some ref cannot be
+ * resolved in this capture (or no registry was given); 'none' — the row cites no evidence.
+ */
+export type ExpectationBasis = 'page' | 'user_report' | 'mixed' | 'unchecked' | 'none';
+export type ExpectationRow = {
+  key: ConstraintId; requirement: string; status: 'consistent' | 'mismatch' | 'uncertain'; word: string; text: string;
+  basis: ExpectationBasis;
+  /** The engine's exact refs for this row only (never invented); rendered through EvidenceQuote. */
+  quotes: QuoteRef[];
+};
 
-/** Only requirements the user actually set; never attributes intent to the merchant or the user. */
-export function expectationsView(checks: readonly ExpectationCheck[], intent: Intent, state: DecisionState): ExpectationRow[] {
+function basisOf(refs: readonly EvidenceRef[], registry?: ReadonlyMap<string, Evidence>): ExpectationBasis {
+  if (refs.length === 0) return 'none';
+  let page = 0, user = 0;
+  for (const r of refs) {
+    const ev = registry?.get(r.evidenceId);
+    if (!ev) return 'unchecked';
+    if (ev.sourceKind === 'user_report' || ev.captureMethod === 'user_report') user++; else page++;
+  }
+  return user === 0 ? 'page' : page === 0 ? 'user_report' : 'mixed';
+}
+
+const EXPECTATION_LEAD: Readonly<Record<ExpectationBasis, string>> = {
+  page: 'The terms',
+  user_report: 'Based on what you reported, the terms',
+  mixed: 'Based on the page and what you reported, the terms',
+  unchecked: 'We couldn’t check where some of the text behind this comes from. As modeled, the terms',
+  none: 'As modeled, the terms',
+};
+
+/**
+ * Only requirements the user actually set; never attributes intent to the merchant or the user.
+ * F15: each row carries its own evidence, and says whose words it rests on — "the terms" alone only
+ * when every ref resolves to the page; a user's own note is never presented as the merchant's.
+ */
+export function expectationsView(checks: readonly ExpectationCheck[], intent: Intent, state: DecisionState, registry?: ReadonlyMap<string, Evidence>): ExpectationRow[] {
   if (state === 'STALE' || state === 'UNAVAILABLE') return [];
   const set: Record<ConstraintId, boolean> = {
     currency: true, max_total: intent.maxTotal !== undefined, recurrence: true, quantity: intent.quantity !== undefined,
@@ -1386,9 +1440,182 @@ export function expectationsView(checks: readonly ExpectationCheck[], intent: In
   return checks.filter((c) => set[c.constraintId]).map((c) => {
     const label = CONSTRAINT_LABELS[c.constraintId];
     const word = c.status === 'consistent' ? 'Consistent' : c.status === 'mismatch' ? 'Mismatch' : 'Unclear';
-    const text = c.status === 'consistent' ? `The terms are consistent with ${label} in every modeled case.`
-      : c.status === 'mismatch' ? `The terms conflict with ${label}.`
-        : `Whether ${label} holds depends on terms that are unclear or unresolved.`;
-    return { key: c.constraintId, requirement: capitalise(label), status: c.status, word, text };
+    const refs = c.refs ?? [];
+    const basis = basisOf(refs, registry);
+    const lead = EXPECTATION_LEAD[basis];
+    const text = c.status === 'consistent' ? `${lead} are consistent with ${label} in every modeled case.`
+      : c.status === 'mismatch' ? `${lead} conflict with ${label}.`
+        : basis === 'page' || basis === 'none' ? `Whether ${label} holds depends on terms that are unclear or unresolved.`
+          : `${lead.replace(/,? the terms$/, '.').replace(/ As modeled\.$/, '')} Whether ${label} holds depends on terms that are unclear or unresolved.`;
+    return { key: c.constraintId, requirement: capitalise(label), status: c.status, word, text, basis, quotes: dedupeQuotes(refs.map((r) => ({ ...r, field: null, fieldLabel: null }))) };
   });
+}
+
+// ── Per-witness rows, ranked by consequence (F01) ─────────────────────────────────────────────
+
+/**
+ * The charge a witness's consequence involves, for ranking only: `unknown` is never 0 (it gates
+ * any assurance and ranks first among rows of the same certainty), `none` is a non-monetary
+ * conflict (quantity, currency, access, or no in-horizon charge).
+ */
+export type WitnessCharge = { kind: 'known'; money: Money } | { kind: 'unknown' } | { kind: 'none' };
+
+export type WitnessRow = {
+  key: string;
+  constraintId: ConstraintId;
+  definite: boolean;
+  /** "Conflicts" (definite) or "May conflict" (rests on a reading or an unknown). */
+  word: string;
+  requirement: string;
+  /** What differs from the user's plan in this case (plan edits and any modeled processing time). */
+  changed: string;
+  /** The consequence, from the same typed template as the conflict summary. */
+  consequence: string;
+  charge: WitnessCharge;
+  /** This case's own evidence only: the quotes behind its charges and the facts its conflict rests on. */
+  quotes: QuoteRef[];
+  /** Readings and processing times this case assumes — labelled, never presented as the merchant's terms. */
+  assumptions: string[];
+};
+
+export type WitnessRowsView = { rows: WitnessRow[]; note: string | null };
+
+/** The plain list of what differs between a witness world's plan and the user's plan. */
+function planChanges(p: Plan, base: Plan, offer?: Offer): string[] {
+  const out: string[] = [];
+  if (p.optionId !== base.optionId) out.push(`choosing ${optionLabel(offer, p.optionId)} instead of ${optionLabel(offer, base.optionId)}`);
+  const label = (id: string) => offer?.addOns.find((a) => a.id === id)?.label ?? 'an add-on';
+  for (const a of [...p.addOnIds].sort()) if (!base.addOnIds.includes(a)) out.push(`adding ${label(a)}`);
+  for (const a of [...base.addOnIds].sort()) if (!p.addOnIds.includes(a)) out.push(`removing ${label(a)}`);
+  if (p.purchaseAt !== base.purchaseAt) out.push(`buying at ${fmtInstantUTC(p.purchaseAt)}`);
+  if (p.cancelRequestAt !== base.cancelRequestAt) {
+    out.push(p.cancelRequestAt === null ? 'not cancelling' : base.cancelRequestAt === null ? `cancelling at ${fmtInstantUTC(p.cancelRequestAt)}`
+      : `cancelling at ${fmtInstantUTC(p.cancelRequestAt)} instead of ${fmtInstantUTC(base.cancelRequestAt)}`);
+  }
+  return out;
+}
+
+/** Refs of one field as this world reads it: an ambiguous field contributes only its chosen wording reading. */
+function worldFieldQuotes(field: string, w: EngineWorld, offer?: Offer): QuoteRef[] {
+  const f = factOf(field, offer);
+  if (!f) return [];
+  let refs: readonly EvidenceRef[];
+  if (f.kind === 'alternatives') {
+    const cand = f.candidates.find((c) => c.altId === w.interpretation[field]);
+    refs = cand && cand.source === 'wording' ? cand.refs : [];
+  } else refs = refsOf(f);
+  return refs.map((r) => ({ ...r, field, fieldLabel: fieldLabel(field, offer) }));
+}
+
+/** Which facts a conflict on `c` rests on, for this world's option. */
+function constraintFields(c: ConstraintId, w: EngineWorld): string[] {
+  const o = (k: string) => `option:${w.plan.optionId}.${k}`;
+  const timing = w.plan.cancelRequestAt === null ? [] : ['cancellation.effectiveOn', 'cancellation.processing', 'cancellation.cutoff', 'cancellation.inclusivity'];
+  switch (c) {
+    case 'quantity': return [o('quantity')];
+    case 'currency': return [o('dueNow'), o('recurring'), o('fixedCharges')];
+    case 'access': return ['cancellation.accessEnd', ...timing];
+    case 'recurrence': return [o('recurring'), ...timing];
+    case 'max_exit_fee': return [o('exitFee'), o('minimumTermPeriods'), ...timing];
+    case 'max_total': return [...Object.keys(w.interpretation), ...timing];
+  }
+}
+
+function witnessCharge(c: ConstraintId, w: EngineWorld): WitnessCharge {
+  const sum = (ids: (id: string) => boolean): WitnessCharge => {
+    const fs = w.cashflows.filter((x) => ids(x.id));
+    if (fs.length === 0) return { kind: 'none' };
+    const cur = fs[0]?.amount?.currency;
+    if (fs.some((x) => x.amount === null || x.amount.currency !== cur) || cur === undefined) return { kind: 'unknown' };
+    return { kind: 'known', money: { currency: cur, minor: fs.reduce((s, x) => s + BigInt(x.amount?.minor ?? '0'), 0n).toString() } };
+  };
+  switch (c) {
+    case 'max_total': return w.total ? { kind: 'known', money: w.total } : { kind: 'unknown' };
+    case 'recurrence': return w.uncertainCharges.some((u) => u.id.includes('recurring')) ? { kind: 'unknown' } : sum((id) => id.includes('/recurring#'));
+    case 'max_exit_fee':
+      return w.exitFee.kind === 'known' ? { kind: 'known', money: w.exitFee.amount } : w.exitFee.kind === 'range' ? { kind: 'known', money: w.exitFee.hi }
+        : w.exitFee.kind === 'unknown' ? { kind: 'unknown' } : { kind: 'none' };
+    default: return { kind: 'none' };
+  }
+}
+
+/**
+ * Deterministic consequence order (F01): definite before conditional; then the charge involved —
+ * unknown first (it is never 0 and could be any size), then known amounts in the intent's currency,
+ * largest first (BigInt minor units), then known amounts in another currency (never converted:
+ * grouped by currency code, largest first), then non-monetary conflicts; then the engine's
+ * minimality metric (fewest edits, then time distance); then constraint id; then world id.
+ */
+export function compareWitnessRows(a: WitnessRow & { metric: { edits: number; deltaSec: string } }, b: WitnessRow & { metric: { edits: number; deltaSec: string } }, currency: string): number {
+  if (a.definite !== b.definite) return a.definite ? -1 : 1;
+  const cls = (x: WitnessCharge) => (x.kind === 'unknown' ? 0 : x.kind === 'known' ? (x.money.currency === currency ? 1 : 2) : 3);
+  const ca = cls(a.charge), cb = cls(b.charge);
+  if (ca !== cb) return ca - cb;
+  if (a.charge.kind === 'known' && b.charge.kind === 'known') {
+    if (a.charge.money.currency !== b.charge.money.currency) return a.charge.money.currency < b.charge.money.currency ? -1 : 1;
+    const d = BigInt(b.charge.money.minor) - BigInt(a.charge.money.minor);
+    if (d !== 0n) return d > 0n ? 1 : -1;
+  }
+  if (a.metric.edits !== b.metric.edits) return a.metric.edits - b.metric.edits;
+  const dt = BigInt(a.metric.deltaSec) - BigInt(b.metric.deltaSec);
+  if (dt !== 0n) return dt < 0n ? -1 : 1;
+  if (a.constraintId !== b.constraintId) return a.constraintId < b.constraintId ? -1 : 1;
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+}
+
+export const WITNESS_NOTE_COMPLETE = 'Each case is the one nearest your plan for that requirement among the cases we modeled — not every possible case. Assumptions are ours, not the merchant’s terms.';
+export const WITNESS_NOTE_CAPPED = 'We stopped before modeling every case (a limit was reached), so other cases may differ from these. Assumptions are ours, not the merchant’s terms.';
+
+/**
+ * F01: one row per engine witness — the changed condition, the consequence, that case's own
+ * evidence and its labelled assumptions — ranked by consequence. Built only from the engine's
+ * witnesses and worlds (never invents a case); empty when the decision is stale or unavailable.
+ */
+export function witnessRowsView(d: EngineDecision, offer?: Offer, intent?: Intent): WitnessRowsView {
+  if (d.state === 'STALE' || d.state === 'UNAVAILABLE' || d.witnesses.length === 0) return { rows: [], note: null };
+  const byId = new Map(d.worlds.map((w) => [w.worldId, w]));
+  const rows: (WitnessRow & { metric: { edits: number; deltaSec: string } })[] = [];
+  for (const x of d.witnesses) {
+    const w = byId.get(x.worldId);
+    if (!w) continue; // never a row for a case the engine did not model
+    const base = d.planSearch?.baseline ?? w.plan;
+    const changes = planChanges(w.plan, base, offer);
+    const delay = w.processingSec !== null && w.processingSec !== '0' ? w.processingSec : null;
+    const plan = changes.length > 0 ? capitalise(joinAnd(changes)) : 'Your plan as entered';
+    const changed = delay ? `${plan}, if the merchant takes ${fmtSeconds(delay)} to process the cancellation.` : `${plan}.`;
+    const assumptions: string[] = [];
+    for (const k of Object.keys(w.interpretation).sort()) {
+      const alt = w.interpretation[k] ?? '';
+      const f = factOf(k, offer);
+      const src = f?.kind === 'alternatives' ? f.candidates.find((c) => c.altId === alt)?.source : undefined;
+      const how = src === 'wording' ? 'one way the page’s wording can be read' : 'a possibility the page doesn’t rule out';
+      assumptions.push(`Assumed: ${readingText(k, alt, offer)} (${how}).`);
+    }
+    if (delay) assumptions.push(`Assumed: processing takes ${fmtSeconds(delay)} — a modeled time within what the page allows, not a time the merchant promised.`);
+    const flowQuotes: QuoteRef[] = w.cashflows
+      .filter((c) => x.constraintId === 'max_total' || (x.constraintId === 'recurrence' && c.id.includes('/recurring#')) || (x.constraintId === 'max_exit_fee' && c.id.endsWith('/exit_fee')))
+      .flatMap((c) => c.refs.map((r) => ({ ...r, field: null, fieldLabel: c.label.toLowerCase() })));
+    const quotes = dedupeQuotes([...constraintFields(x.constraintId, w).flatMap((f) => worldFieldQuotes(f, w, offer)), ...flowQuotes]);
+    rows.push({
+      key: `${x.constraintId}|${x.worldId}`,
+      constraintId: x.constraintId,
+      definite: x.definite,
+      word: x.definite ? 'Conflicts' : 'May conflict',
+      requirement: capitalise(CONSTRAINT_LABELS[x.constraintId]),
+      changed,
+      consequence: conflictSentence(x.constraintId, w, offer, intent),
+      charge: witnessCharge(x.constraintId, w),
+      quotes,
+      assumptions,
+      metric: { edits: x.metric.edits, deltaSec: x.metric.deltaSec },
+    });
+  }
+  const currency = intent?.currency ?? '';
+  rows.sort((a, b) => compareWitnessRows(a, b, currency));
+  const capped = d.coverage.gaps.some((g) => g.kind === 'cap');
+  const strip = (r: (typeof rows)[number]): WitnessRow => ({
+    key: r.key, constraintId: r.constraintId, definite: r.definite, word: r.word, requirement: r.requirement, changed: r.changed,
+    consequence: r.consequence, charge: r.charge, quotes: r.quotes, assumptions: r.assumptions,
+  });
+  return { rows: rows.map(strip), note: capped ? WITNESS_NOTE_CAPPED : WITNESS_NOTE_COMPLETE };
 }

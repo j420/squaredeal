@@ -1,0 +1,14 @@
+
+> square-deal@0.1.0 test:property /home/user/squaredeal
+> vitest run --project property
+
+
+ RUN  v5.1.0 /home/user/squaredeal
+
+
+ Test Files  15 passed (15)
+      Tests  55 passed (55)
+   Start at  17:40:28
+   Duration  125.91s (tests 98%, import 2%)
+
+EXIT 0

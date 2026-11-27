@@ -136,9 +136,9 @@ class Sim {
   }
 
   gap(g: CoverageGap): void { this.gaps.set(gapKey(g), g); }
-  step(step: string, detail: string, refs: readonly EvidenceRef[] = []): void {
+  step(step: string, detail: string, refs: readonly EvidenceRef[] = [], field?: string): void {
     this.steps++;
-    this.trace.push(refs.length > 0 ? { step, detail, refs: canonicalRefs(refs) } : { step, detail });
+    this.trace.push({ step, detail, ...(refs.length > 0 ? { refs: canonicalRefs(refs) } : {}), ...(field !== undefined ? { field } : {}) });
   }
   /** Count one simulated event; false once the per-world event cap is exceeded. */
   event(): boolean {
@@ -209,21 +209,21 @@ class Sim {
           // The unlisted remainder of a non-exhaustive alternatives fact behaves as unknown.
           this.open.set(field, 'alternatives');
           this.gap({ kind: 'non_exhaustive', field });
-          this.step('interpretation', `${field}: an unlisted reading (alternatives are not exhaustive); treated as unknown`);
+          this.step('interpretation', `${field}: an unlisted reading (alternatives are not exhaustive); treated as unknown`, [], field);
           return { k: 'unk', field };
         }
         const cand = fact.candidates.find((c) => c.altId === choice);
         if (!cand) throw new Error(`internal: unknown alternative ${choice} for ${field}`);
         this.open.set(field, 'alternatives');
         if (!exhaustive) this.gap({ kind: 'non_exhaustive', field });
-        this.step('interpretation', `${field}: reading "${choice}" (${cand.source})`, cand.refs);
+        this.step('interpretation', `${field}: reading "${choice}" (${cand.source})`, cand.refs, field);
         return { k: 'val', value: cand.value, refs: cand.refs };
       }
       case 'unknown':
         if (!opt.soft) { this.open.set(field, 'unknown'); this.gap({ kind: 'missing_field', field }); this.step('unknown', `${field}: not evidenced (${fact.missing})`); }
         return { k: 'unk', field };
       case 'conflict':
-        if (!opt.soft) { this.open.set(field, 'conflict'); this.gap({ kind: 'conflict', field }); this.step('conflict', `${field}: conflicting evidence (${fact.reason})`, fact.refs); }
+        if (!opt.soft) { this.open.set(field, 'conflict'); this.gap({ kind: 'conflict', field }); this.step('conflict', `${field}: conflicting evidence (${fact.reason})`, fact.refs, field); }
         return { k: 'unk', field };
     }
   }
@@ -697,6 +697,8 @@ export function simulate(ctx: SimCtx, choices: Readonly<Record<string, string>>,
   let quantity: { kind: 'val'; value: number } | { kind: 'unk'; field: string } | null = null;
   if (intent.quantity !== undefined) {
     const q = s.read(f('quantity'), option.quantity, { naUnsupported: true });
+    // F15: the quantity verdict's own evidence (an interpretation step is emitted by read() for a reading).
+    if (q.k === 'val' && option.quantity.kind !== 'alternatives') s.step('quantity', `option quantity ${q.value}`, q.refs);
     quantity = q.k === 'val' ? { kind: 'val', value: q.value } : { kind: 'unk', field: f('quantity') };
   }
 

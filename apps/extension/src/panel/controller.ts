@@ -134,7 +134,56 @@ export type PanelState =
        * check() resets it; it survives intent changes and Evidence Hunter selections.
        */
       unobserved?: boolean;
+      /** F13/F32: what this check observed as selected, against the previous check of the same page. */
+      selection: SelectionCheck;
     };
+
+/**
+ * F13/F32 (no page action ever): the option this check OBSERVED as selected on the page (null when no
+ * single checked option was seen), compared with the previous user-initiated check of the same page.
+ * A "Switch to X" suggestion from that check is kept in memory only, with its revision; it counts as
+ * done only when X is observed selected at a different revision than the one the suggestion was made
+ * at (revisions are content hashes and have no order) — never inferred.
+ */
+export type SelectionCheck = {
+  observed: { optionId: string; label: string } | null;
+  previous: { optionId: string | null; label: string | null; revision: string } | null;
+  suggested: { optionId: string; label: string; revision: string } | null;
+  /**
+   * 'confirmed': the suggested option is observed selected at a different revision than the one the suggestion was made at; 'not_observed': a
+   * suggestion exists but this check does not observe it selected; 'changed': no suggestion, but the
+   * observed selection differs from the previous check; null: nothing to report.
+   */
+  status: 'confirmed' | 'not_observed' | 'changed' | null;
+};
+
+const SELECTED_NOT_OBSERVED = 'selected_option_not_observed';
+function observedSelection(offer: Offer): { optionId: string; label: string } | null {
+  if (offer.unsupported.includes(SELECTED_NOT_OBSERVED)) return null;
+  const o = offer.options.find((x) => x.id === offer.selectedOptionId);
+  return o ? { optionId: o.id, label: o.label } : null;
+}
+/** Pure: the selection check for a new capture, given the previous ready/stale state of the panel (if any). */
+export function selectionCheck(prev: PanelState, capture: CaptureResult, offer: Offer): SelectionCheck {
+  const observed = observedSelection(offer);
+  if ((prev.phase !== 'ready' && prev.phase !== 'stale') || prev.capture.sanitizedUrl !== capture.sanitizedUrl) {
+    return { observed, previous: null, suggested: null, status: null };
+  }
+  const was = observedSelection(prev.offer);
+  const previous = { optionId: was?.optionId ?? null, label: was?.label ?? null, revision: prev.capture.revision };
+  // A suggestion made on the previous check (its plan query recommended another option), or one still pending from before.
+  const rec = prev.plan?.planSearch?.recommended ?? null;
+  const fresh = rec && was && rec.optionId !== was.optionId
+    ? { optionId: rec.optionId, label: prev.offer.options.find((o) => o.id === rec.optionId)?.label ?? rec.optionId, revision: prev.capture.revision }
+    : null;
+  const suggested = fresh ?? (prev.selection.status === 'not_observed' ? prev.selection.suggested : null);
+  if (suggested) {
+    const ok = observed !== null && observed.optionId === suggested.optionId && capture.revision !== suggested.revision;
+    return { observed, previous, suggested, status: ok ? 'confirmed' : 'not_observed' };
+  }
+  const changed = (observed?.optionId ?? null) !== previous.optionId;
+  return { observed, previous, suggested: null, status: changed ? 'changed' : null };
+}
 
 export type ControllerDeps = {
   capture: CapturePort; extract: ExtractPort; local: LocalModelPort | null;
@@ -201,6 +250,8 @@ function refsOf(f: Fact<unknown>): string[] {
 export class PanelController {
   #deps: ControllerDeps;
   #state: PanelState = { phase: 'idle' };
+  /** The last ready result (kept in panel memory only; never stored). */
+  #lastResult: PanelState | null = null;
   #listeners = new Set<(s: PanelState) => void>();
   #run = 0;
   #currentRevision: string | null = null;
@@ -281,7 +332,14 @@ export class PanelController {
     if (s.phase === 'ready') this.#set({ ...s, ...this.#compute(s.offer, s.intent, s.capture, s.evidence) });
   }
 
-  #set(s: PanelState): void { this.#state = s; for (const l of this.#listeners) l(s); }
+  #set(s: PanelState): void {
+    this.#state = s;
+    // Memory only: the last READY result, for F13/F32. Never the stale copy: a page change (such as
+    // the user selecting another option) turns ready into stale with plan:null, which would drop the
+    // suggestion made at the previous check (review B2).
+    if (s.phase === 'ready') this.#lastResult = s;
+    for (const l of this.#listeners) l(s);
+  }
 
   #onRevision(rev: string): void {
     this.#currentRevision = rev;
@@ -349,7 +407,8 @@ export class PanelController {
     this.#cancelAt = null;
     this.#answers = [];
     const hunt: HuntState = { checkout: capture, applied: [], busy: false, pending: null, last: null };
-    const base = { capture, offer: compiled.offer, evidence: compiled.evidence, extraction, intent: this.#intent, cancelAt: null, hunt };
+    const selection = selectionCheck(this.#lastResult ?? { phase: 'idle' }, capture, compiled.offer);
+    const base = { capture, offer: compiled.offer, evidence: compiled.evidence, extraction, intent: this.#intent, cancelAt: null, hunt, selection };
     this.#set({ phase: 'ready', ...base, unobserved: false, ...this.#compute(compiled.offer, this.#intent, capture, compiled.evidence) });
   }
 
@@ -515,7 +574,7 @@ export class PanelController {
     };
     this.#currentRevision = after.capture.revision;
     this.#set({
-      phase: 'ready', capture: after.capture, offer, evidence, extraction: RULES_ONLY, intent: s.intent,
+      phase: 'ready', capture: after.capture, offer, evidence, extraction: RULES_ONLY, intent: s.intent, selection: s.selection,
       hunt: { checkout: base, applied, busy: false, pending: null, last }, unobserved: s.unobserved === true, ...this.#compute(offer, s.intent, after.capture, evidence),
     });
   }

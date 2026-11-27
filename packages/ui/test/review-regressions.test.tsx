@@ -139,8 +139,11 @@ describe('6 — non-definite violations are "May conflict", listed separately', 
     const c = ambiguousB();
     render(<CrashTestCard decision={c.decision} offer={c.offer} intent={c.intent} />);
     expect(screen.queryByText('What conflicts')).toBeNull();
-    expect(screen.getByText(/May conflict — depends on the cases above/)).toBeTruthy();
-    expect(screen.getByText('Modeled total $119.88 is over your budget of $0.00.')).toBeTruthy();
+    const head = screen.getByText(/May conflict — depends on the cases above/);
+    // The summary list right under that heading (the same sentence also opens its per-case row, F01).
+    const list = head.nextElementSibling;
+    expect(list?.tagName).toBe('UL');
+    expect([...(list?.children ?? [])].map((li) => li.textContent)).toContain('Modeled total $119.88 is over your budget of $0.00.');
   });
 });
 

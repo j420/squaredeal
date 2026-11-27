@@ -44,8 +44,12 @@ test('compare view: separate lists, ranking within a chosen group, linked eviden
   await page.getByRole('button', { name: 'Compare offers' }).click();
   await expect(page.getByRole('heading', { name: /Compare offers/, level: 1 })).toBeVisible();
   await expect(page.getByText('Ranked by your selected criteria under modeled assumptions.')).toBeVisible();
-  // Default: the two synthetic annual memberships share one basis and are ranked by worst-case total.
+  // F45: two different memberships are not ranked until the viewer confirms they give the same thing.
   const ranked = page.locator('[aria-label="Comparable offers, in order"] > li');
+  await expect(ranked).toHaveCount(0);
+  await expect(page.locator('[data-entry="demo_fitness/annual"] [data-reason="entitlement_unconfirmed"]')).toBeVisible();
+  await page.getByRole('checkbox', { name: /I checked: the selected offers give me the same thing/ }).check();
+  // Then the two synthetic annual memberships share one basis and are ranked by worst-case total.
   await expect(ranked).toHaveCount(2);
   await expect(ranked.nth(0)).toBeVisible();
   await expect(ranked.nth(1)).toBeVisible();

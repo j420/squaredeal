@@ -1,0 +1,5 @@
+
+> square-deal@0.1.0 lint /home/user/squaredeal
+> eslint .
+
+EXIT 0
