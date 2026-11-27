@@ -16,7 +16,7 @@ import { createActionOrchestrator } from '../capture/action-orchestrator.js';
 import { createSelectionOrchestrator } from '../capture/selection-orchestrator.js';
 import { createShowOnPageOrchestrator } from '../capture/show-on-page-orchestrator.js';
 import { FIREBASE_CONFIG } from './config.js';
-import { PanelController } from './controller.js';
+import { PanelController, type LocalModelPort } from './controller.js';
 import { loadBundledPackStatus } from './bundled-pack.js';
 import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
 import { App, PrivacyLog, type LocalAi, type ShowOnPageApi, type TabChoice, type TabTargetApi } from './App.js';
@@ -24,6 +24,25 @@ import type { DisarmApi } from './DisarmCard.js';
 
 /** Build-time constant (build.mjs): exact demo-store origins, the same list content.js uses. */
 declare const __SD_DEMO_STORE_ORIGINS__: readonly string[];
+/** Build-time constant (build.mjs): true only in the TEST build; the fake below is compiled out elsewhere. */
+declare const __SD_TEST_FAKE_LOCAL__: boolean;
+
+/**
+ * TEST BUILD ONLY: `panel.html?sdFakeLocal=<mode>` swaps the local port for the CI fake adapter
+ * (never a usable result; see test-pages/fake-local-port.ts) and says so on the page.
+ */
+async function testBuildFakeLocal(onEvent: PrivacyLog['push']): Promise<LocalModelPort | null> {
+  if (typeof __SD_TEST_FAKE_LOCAL__ === 'undefined' || !__SD_TEST_FAKE_LOCAL__) return null;
+  const fake = await import('../../test-pages/fake-local-port.js');
+  const cfg = fake.parseFakeLocal(new URL(document.URL).search) // read-only; no navigation;
+  if (!cfg) return null;
+  const note = document.createElement('p');
+  note.setAttribute('role', 'note');
+  note.className = 'sd-test-fake-banner';
+  note.textContent = `${fake.FAKE_LOCAL_BANNER} (mode: ${cfg.mode})`;
+  document.body.prepend(note);
+  return fake.makeFakeSdkResultPort(cfg.mode, cfg.delayMs, onEvent);
+}
 
 async function main(): Promise<void> {
   const root = document.getElementById('root');
@@ -70,7 +89,7 @@ async function main(): Promise<void> {
   const controller = new PanelController({
     capture: capturePort(orchestrator, captureTarget),
     extract: extractPort,
-    local: localModelPort(model),
+    local: (await testBuildFakeLocal(privacy.push)) ?? localModelPort(model),
     now: () => nowInstant(),
     merchantKeyFor,
     selection: selectionPort(selection, resolveTab),

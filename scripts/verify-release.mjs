@@ -40,7 +40,14 @@ const FORBIDDEN_MARKERS = [
   ['nano-harness', 'owner harness page'],
   ['records-harness', 'records harness page'],
   ['N1_harness', 'owner harness prompt'],
+  // WP2: the CI fake local adapter (test-pages/fake-local-port.ts) is compiled into the TEST build only.
+  ['makeFakeSdkResultPort', 'CI fake local adapter'],
+  ['sdFakeLocal', 'CI fake local adapter switch'],
+  ['fake-local-port', 'CI fake local adapter chunk'],
+  ['fake local adapter, not real inference', 'CI fake local adapter banner'],
 ];
+/** Markers the TEST build legitimately carries (its CI fake local adapter); still forbidden in release/control. */
+const TEST_BUILD_ONLY_MARKERS = new Set(['makeFakeSdkResultPort', 'sdFakeLocal', 'fake-local-port', 'fake local adapter, not real inference']);
 /** Markers of the test-only fixture policy pack (apps/extension/src/panel/packs/). */
 const FIXTURE_PACK_MARKERS = ['pk_sd-fixture-shop-brightline', 'fictional-brightline-annual-terms'];
 function fixturePackHits(root) {
@@ -85,6 +92,7 @@ function audit(variant) {
     for (const [marker, why] of FORBIDDEN_MARKERS) {
       // The test build legitimately carries the synthetic config and its probe/harness pages.
       if (variant !== 'release' && (marker === 'test-not-a-real-key' || marker === 'sd-ci-synthetic')) continue;
+      if (variant === 'test' && TEST_BUILD_ONLY_MARKERS.has(marker)) continue;
       if (variant !== 'release' && ['sdk-probe', 'SDCANARY-', 'nano-harness', 'N1_harness', 'records-harness'].includes(marker) && testOnlyAsset) continue;
       if (text.includes(marker)) problems.push(`${rel}: ${why} (${marker})`);
     }
@@ -128,9 +136,12 @@ else if (existsSync('apps/extension/dist/control')) console.log(`verify:release 
 // F21: the control build is private too (only its hardening is off): no cloud adapter in it either.
 if (existsSync('apps/extension/dist/control')) {
   const croot = 'apps/extension/dist/control';
-  const cloud = cloudBundleViolations(walk(croot).filter((f) => /\.(js|html|css|json)$/.test(f)).map((f) => ({ rel: f.slice(croot.length + 1), text: readFileSync(f, 'utf8') })));
-  if (cloud.length) { failed = true; console.log('verify:release — control: FAIL (cloud separation)'); for (const p of cloud) console.log('  - ' + p); }
-  else console.log('verify:release — control: no cloud adapter (OK)');
+  const cfiles = walk(croot).filter((f) => /\.(js|html|css|json)$/.test(f)).map((f) => ({ rel: f.slice(croot.length + 1), text: readFileSync(f, 'utf8') }));
+  const cloud = cloudBundleViolations(cfiles);
+  // The CI fake local adapter is TEST-build only; the control build must not carry it either.
+  for (const { rel, text } of cfiles) for (const m of TEST_BUILD_ONLY_MARKERS) if (text.includes(m)) cloud.push(`${rel}: CI fake local adapter in control build (${m})`);
+  if (cloud.length) { failed = true; console.log('verify:release — control: FAIL (cloud separation / fake adapter)'); for (const p of cloud) console.log('  - ' + p); }
+  else console.log('verify:release — control: no cloud adapter, no fake local adapter (OK)');
 }
 // F27: a fresh, passing security report bound to the current sources is required.
 {

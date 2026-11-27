@@ -56,6 +56,8 @@ async function buildVariant(variant) {
       __SD_DEMO_STORE_ORIGINS__: JSON.stringify([...new Set(demoStoreOrigins(variant))].sort()),
       // F01/F23 fixture policy pack (fictional test shop): compiled into the TEST build only (ADR-0007).
       __SD_BUNDLE_TEST_PACKS__: JSON.stringify(variant === 'test'),
+      // WP2 (F40/F19 e2e): the CI fake local adapter (test-pages/fake-local-port.ts), TEST build only.
+      __SD_TEST_FAKE_LOCAL__: JSON.stringify(variant === 'test'),
     },
     build: {
       outDir: out, emptyOutDir: true, target: 'chrome138', modulePreload: false, minify: true, sourcemap: false,
