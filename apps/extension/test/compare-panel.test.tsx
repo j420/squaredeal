@@ -96,6 +96,32 @@ describe('compareSaved (pure, F45)', () => {
     expect(pinned.result.ranked.map((r) => r.entryId)).toEqual([`${ONCE}/plan`]);
   });
 
+  it('records saved with different horizons are re-run on ONE horizon (the chosen requirements); saved totals are never compared', () => {
+    const shortH = savedRecord({ id: CHEAP, merchant: 'Fictional Streams', monthly: 999, intent: { horizonEnd: '2027-03-01T00:00:00Z' } });
+    const longH = savedRecord({ id: DEAR, merchant: 'Fictional Cinema', monthly: 1499 }); // horizon 2027-11-26
+    const { usable } = load([shortH, longH]);
+    const a = compareSaved(usable, shortH.intent, COMPARE_NOW, ['worst_total']);
+    const b = compareSaved(usable, longH.intent, COMPARE_NOW, ['worst_total']);
+    if (!a.ok || !b.ok) throw new Error('compare failed');
+    expect(a.result.basis.horizonEnd).toBe('2027-03-01T00:00:00Z');
+    expect(b.result.basis.horizonEnd).toBe('2027-11-26T00:00:00Z');
+    // Same offer, different horizon → a different figure: each comparison uses exactly one horizon for every offer.
+    const total = (c: typeof a, id: string) => c.ok ? c.result.ranked.find((r) => r.entryId === `${id}/plan`)?.worstTotal.value.minor : null;
+    expect(total(a, DEAR)).not.toBe(total(b, DEAR));
+    expect(BigInt(total(a, DEAR) ?? '0')).toBeLessThan(BigInt(total(b, DEAR) ?? '0'));
+  });
+
+  it('an offer past its observed validity window is listed as stale, never ranked', () => {
+    const stale = savedRecord({ id: DEAR, merchant: 'Fictional Cinema', monthly: 1499 });
+    if (!stale.offer) throw new Error('no offer');
+    stale.offer.scope = { ...stale.offer.scope, validTo: '2026-11-30T00:00:00Z' };
+    const { usable } = load([recs.cheap(), stale]);
+    const out = compareSaved(usable, recs.cheap().intent, COMPARE_NOW, ['worst_total']);
+    if (!out.ok) throw new Error(out.reason);
+    expect(out.result.ranked.map((r) => r.entryId)).toEqual([`${CHEAP}/plan`]);
+    expect(out.result.notComparable.find((x) => x.entryId === `${DEAR}/plan`)?.reasons.map((r) => r.code)).toEqual(['stale']);
+  });
+
   it('two records of the same page are two entries (tied), never merged or dropped', () => {
     const { usable } = load([recs.cheap(), recs.twin()]);
     const out = compareSaved(usable, recs.cheap().intent, COMPARE_NOW, ['worst_total', 'changes']);

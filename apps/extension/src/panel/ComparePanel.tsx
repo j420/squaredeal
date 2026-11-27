@@ -269,7 +269,7 @@ export function ComparePanel({ records, clock, reloadKey }: ComparePanelProps): 
   return (
     <section className="sd-compare" aria-labelledby={`${id}-h`}>
       {title}
-      <p className="sd-muted">Compares offers you saved on this device, as they were when you saved them; the pages may have changed since. Nothing is fetched or sent, and no price is filled in. This is an ordering of modeled figures, not advice.</p>
+      <p className="sd-muted">Compares offers you saved {records.persistence === 'ephemeral' ? 'in this panel (kept only until it closes)' : 'on this device'}, as they were when you saved them; the pages may have changed since. Nothing is fetched or sent, and no price is filled in. This is an ordering of modeled figures, not advice.</p>
       {saved.usable.length < 2 ? <p className="sd-muted">Save at least two offers to compare them.</p> : (
         <>
           <fieldset className="sd-fieldset">
