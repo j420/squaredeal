@@ -17,6 +17,7 @@
 import { MAX_SELECTION_CHARS, MAX_SELECTION_CONTEXT_CHARS, MAX_SELECTION_HEADING_CHARS, SelectionResultSchema, type SelectionRequest, type SelectionResult } from '@sd/domain';
 import { DEMO_CONTROLS_ATTR, snapshot, type SnapshotOptions } from './collect.js';
 import { isShownRange } from './own-selection.js';
+import { lazyGetter } from './lazy.js';
 import {
   anyShadowRoot, attr, clientWidth, rectOf, closest, hasChildren, rootNode, contains, docBody, docElement, docURL, firstLineRect, hasAttr, isContentEditable, isDisplayed, isRendered,
   nodeType, parentElement, qsaDoc, scrollHeight, scrollOffsets, scrollWidth, style, tagName, textAssignedSlot, textData, textRect, treeWalker,
@@ -25,16 +26,9 @@ import { VisibilityOracle } from './visibility.js';
 import { redact } from './redact.js';
 import { sha256Hex } from './digest.js';
 
-// Clobbering-safe accessors (same pattern as dom.ts), captured once at load.
-function getter<T, R>(proto: object, name: string): (obj: T) => R {
-  let p: object | null = proto;
-  while (p) {
-    const d = Object.getOwnPropertyDescriptor(p, name);
-    if (d?.get) { const g = d.get; return (obj: T) => g.call(obj) as R; }
-    p = Object.getPrototypeOf(p) as object | null;
-  }
-  throw new Error(`no getter ${name}`);
-}
+// Clobbering-safe accessors (same pattern as dom.ts), resolved lazily on first use (lazy.ts) so a
+// renamed accessor can never stop content.js from loading; readSelection catches the failure.
+const getter = <T, R>(proto: object | undefined, name: string): ((obj: T) => R) => lazyGetter<T, R>(() => proto, name);
 const docGetSelection = Document.prototype.getSelection;
 const selRangeCount = getter<Selection, number>(Selection.prototype, 'rangeCount');
 const selGetRangeAt = Selection.prototype.getRangeAt;
@@ -365,9 +359,17 @@ function instantNow(): string {
   return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
-/** Answer a validated `sd.captureSelection` request. null = this frame must not answer (not top). */
+/**
+ * Answer a validated `sd.captureSelection` request. null = no answer: not the top frame, or the reply
+ * could not be produced (an invalid self-made result, or an accessor this browser does not have). The
+ * panel then fails closed with its own no_response / invalid_response error; no text is sent.
+ */
 export function readSelection(doc: Document, req: SelectionRequest, opts: SnapshotOptions): SelectionResult | null {
   if (globalThis.top !== globalThis.self) return null; // top frame only (the panel also injects into frame 0 only)
+  try { return readSelectionUnsafe(doc, req, opts); } catch { return null; }
+}
+
+function readSelectionUnsafe(doc: Document, req: SelectionRequest, opts: SnapshotOptions): SelectionResult | null {
   const snap = snapshot(doc, opts);
   let origin = '';
   try { origin = new URL(docURL(doc)).origin; } catch { /* opaque */ }

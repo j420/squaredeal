@@ -32,6 +32,7 @@ import { snapshot, type SnapshotOptions } from './collect.js';
 import { matchQuote, type TextRun } from './quote-match.js';
 import { closest, inputType, isContentEditable, nodeType, parentElement, tagName, textData } from './dom.js';
 import { rememberShownRange } from './own-selection.js';
+import { lazyGetter } from './lazy.js';
 
 const docCreateRange = Document.prototype.createRange;
 const docGetSelection = Document.prototype.getSelection;
@@ -40,16 +41,10 @@ const rangeSetStart = Range.prototype.setStart;
 const rangeSetEnd = Range.prototype.setEnd;
 const rangeIntersects = Range.prototype.intersectsNode;
 const twNextNode = TreeWalker.prototype.nextNode;
-function getter<T, R>(proto: object, name: string): (o: T) => R {
-  for (let p: object | null = proto; p; p = Object.getPrototypeOf(p) as object | null) {
-    const g = Object.getOwnPropertyDescriptor(p, name)?.get;
-    if (g) return (o: T) => g.call(o) as R;
-  }
-  throw new Error(`no getter ${name}`);
-}
-const docActiveElement = getter<Document, Element | null>(Document.prototype, 'activeElement');
-const docDesignMode = getter<Document, string>(Document.prototype, 'designMode');
-const rangeCommon = getter<Range, Node>(Range.prototype, 'commonAncestorContainer');
+// Resolved lazily (lazy.ts): a renamed accessor can never stop content.js from loading.
+const docActiveElement = lazyGetter<Document, Element | null>(() => globalThis.Document?.prototype, 'activeElement');
+const docDesignMode = lazyGetter<Document, string>(() => globalThis.Document?.prototype, 'designMode');
+const rangeCommon = lazyGetter<Range, Node>(() => globalThis.Range?.prototype, 'commonAncestorContainer');
 // F25's single selection/scroll site (the only use in src/content; the built content.js is checked
 // for exactly one reference each in tests/security/content-egress.spec.ts).
 // eslint-disable-next-line no-restricted-properties -- F25 single audited selection site (read-only page effect)
@@ -64,8 +59,11 @@ const BLANK = /^[\s\p{Cf}]*$/u;
 /** Input types whose caret/typing a selection change would disturb. */
 const NON_TEXT_INPUTS = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'hidden', 'range', 'color', 'file']);
 
-/** The user is typing somewhere: an editable field (or a designMode page) has focus. */
+/** The user is typing somewhere: an editable field (or a designMode page) has focus. Unreadable → true (refuse). */
 function focusInField(doc: Document): boolean {
+  try { return focusInFieldUnsafe(doc); } catch { return true; }
+}
+function focusInFieldUnsafe(doc: Document): boolean {
   if (docDesignMode(doc).toLowerCase() === 'on') return true;
   const a = docActiveElement(doc);
   if (!a) return false;
@@ -87,9 +85,16 @@ function coversOnlyRead(doc: Document, range: Range, read: ReadonlySet<Node>): b
   return true;
 }
 
-/** null = this frame must not answer (not the top frame). */
+/**
+ * null = this frame must not answer (not the top frame). Any failure (e.g. an accessor this browser
+ * does not have) replies not_found: nothing is claimed, and no selection is made after the failure.
+ */
 export function showOnPage(doc: Document, req: ShowOnPageRequest, opts: SnapshotOptions): ShowOnPageResult | null {
   if (globalThis.top !== globalThis.self) return null;
+  try { return showUnsafe(doc, req, opts); } catch { return reply('not_found'); }
+}
+
+function showUnsafe(doc: Document, req: ShowOnPageRequest, opts: SnapshotOptions): ShowOnPageResult {
   const runs: TextRun<Text>[] = [];
   let lastBlock: unknown = null;
   const snap = snapshot(doc, opts, (node, block) => {
