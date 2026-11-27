@@ -115,6 +115,19 @@ export const CaptureResultSchema = z.strictObject({
      * missing or forged value can never hide them.
      */
     hiddenWordedRuns: z.number().int().min(1).max(100000).optional(),
+    /**
+     * ADR-0010 v3.1: coverage gaps. The count of page content with a letter or digit that the
+     * capture does not read into snippets:
+     * - contenteditable roots holding text (only tested for a letter or digit, never read);
+     * - SVG <text>/<title> and MathML text;
+     * - shadow roots holding text;
+     * - ::before/::after `content`;
+     * - readonly or disabled text-field values (only tested, never read);
+     * - broken-image alt text.
+     * Readable kinds go through the same benign allowlist. Counted over the whole page. Present only
+     * when > 0. Any gap makes every definite fact unknown, the same as hidden text.
+     */
+    unreadWordedContent: z.number().int().min(1).max(100000).optional(),
   }),
 });
 export type CaptureResult = z.infer<typeof CaptureResultSchema>;

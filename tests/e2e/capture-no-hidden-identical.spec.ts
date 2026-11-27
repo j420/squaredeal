@@ -31,6 +31,8 @@ test('pages without possibly-hidden text: captures and revisions byte-identical 
   const out: Record<string, { revision: string; digest: string }> = {};
   const pages = readdirSync(PAGES).filter((f) => f.endsWith('.html')).sort();
   let compared = 0;
+  const withGap: string[] = [];
+  const mismatched: string[] = [];
   for (const f of pages) {
     const { tabId } = await openFixture(e, f);
     let r;
@@ -42,15 +44,23 @@ test('pages without possibly-hidden text: captures and revisions byte-identical 
     // No hidden text → no linkage field may appear at all.
     for (const s of snippets) { expect(s['block'], f).toBeUndefined(); expect(s['nearHidden'], f).toBeUndefined(); }
     expect((r.coverage as Record<string, unknown>)['hiddenWordedRuns'], f).toBeUndefined();
+    // ADR-0010 v3.1: a page with unread worded content (a coverage gap) gains ONLY the additive
+    // coverage.unreadWordedContent; everything else must still be byte-identical.
+    const { unreadWordedContent, ...coverage } = r.coverage as Record<string, unknown>;
+    if (unreadWordedContent !== undefined) withGap.push(f);
     const body = {
       snippets: snippets.map((s) => Object.fromEntries(Object.entries(s).filter(([k]) => k !== 'metrics'))), controls: r.controls,
-      revision: r.revision, title: r.title, language: r.language, sanitizedUrl: r.sanitizedUrl, coverage: r.coverage,
+      revision: r.revision, title: r.title, language: r.language, sanitizedUrl: r.sanitizedUrl, coverage,
     } as unknown as Json;
     const digest = createHash('sha256').update(canonicalJson(body), 'utf8').digest('hex');
     out[f] = { revision: r.revision, digest };
-    if (!WRITE && golden[f]) { expect(out[f], f).toEqual(golden[f]); compared += 1; }
+    if (!WRITE && golden[f]) { if (JSON.stringify(out[f]) !== JSON.stringify(golden[f])) mismatched.push(f); compared += 1; }
   }
   if (WRITE) { writeFileSync(WRITE, `${JSON.stringify(out, null, 2)}\n`); return; }
+  expect(mismatched).toEqual([]);
+  // The only golden pages with a coverage gap: canary-inputs.html holds a contenteditable element with
+  // text (counted, never read) and shadow-content.html a shadow root with text (shadowRootsSkipped).
+  expect(withGap.filter((f) => golden[f] !== undefined)).toEqual(['canary-inputs.html', 'shadow-content.html']);
   // Every golden page must still be hidden-free and still compared (none silently skipped).
   expect(Object.keys(out).filter((k) => golden[k] !== undefined).sort()).toEqual(Object.keys(golden).sort());
   expect(compared).toBe(Object.keys(golden).length);

@@ -2,7 +2,8 @@
  * Commitment Portfolio (F46, E tier): aggregate the F38 ledger across receipts for one horizon.
  *
  *  - Partitioned by currency; currencies are never combined or converted.
- *  - Only OBSERVED cash flows are summed across receipts. Modeled figures stay per receipt: adding
+ *  - Only OBSERVED cash flows are summed across receipts. Modeled and contingent (possible-charge)
+ *    figures stay per receipt: adding
  *    each receipt's scenario maximum (or minimum) would describe a combination no saved scenario
  *    models, so the portfolio never does it (property-tested).
  *  - Unknown is not zero: one receipt with an unknown observed figure in a currency makes that
@@ -14,7 +15,7 @@
  *  - Pure and order-invariant: the result depends only on the multiset of receipts and events.
  */
 import { epochSec, money, type Currency, type Instant, type Money } from '@sd/domain';
-import type { Horizon, Ledger, LedgerRow, ModeledTotal, NextCharge, ObservedTotal } from './ledger.js';
+import type { ContingentTotal, Horizon, Ledger, LedgerRow, ModeledTotal, NextCharge, ObservedTotal } from './ledger.js';
 
 export const DEFAULT_OVERLAP_WINDOW_SEC = 72n * 3600n;
 
@@ -27,8 +28,12 @@ export type PortfolioPartition = {
   /** Σ observed refunds in the horizon over all receipts; null when any contribution is unknown. Never netted with `charged`. */
   refunded: Money | null;
   unknown: PartitionUnknown[];
-  /** Per-receipt figures. `modeled` is shown per receipt and deliberately never summed. */
-  receipts: { receiptId: string; observed: ObservedTotal | null; modeled: ModeledTotal | null }[];
+  /**
+   * Per-receipt figures. `modeled` and `contingent` are shown per receipt and deliberately never
+   * summed: adding each receipt's possible charges would describe a joint worst case no saved
+   * scenario models.
+   */
+  receipts: { receiptId: string; observed: ObservedTotal | null; modeled: ModeledTotal | null; contingent: ContingentTotal | null }[];
 };
 
 export type UpcomingCutoff = { receiptId: string; earliest: Instant; latest: Instant; exact: boolean; passed: 'no' | 'maybe' };
@@ -60,7 +65,11 @@ export function buildPortfolio(ledger: Ledger, opts: { overlapWindowSec?: bigint
 
   // Partitions (observed sums only).
   const currencies = new Set<Currency>();
-  for (const r of rows) { for (const o of r.observed) currencies.add(o.currency); for (const m of r.modeled) currencies.add(m.currency); }
+  for (const r of rows) {
+    for (const o of r.observed) currencies.add(o.currency);
+    for (const m of r.modeled) currencies.add(m.currency);
+    for (const k of r.contingent) currencies.add(k.currency);
+  }
   const partitions = [...currencies].sort().map((c) => partition(c, rows, ledger.unreadable));
 
   // Deadlines.
@@ -123,8 +132,9 @@ function partition(c: Currency, rows: readonly LedgerRow[], unreadable: readonly
   for (const r of rows) {
     const o = r.observed.find((x) => x.currency === c) ?? null;
     const m = r.modeled.find((x) => x.currency === c) ?? null;
-    if (!o && !m) continue;
-    receipts.push({ receiptId: r.receiptId, observed: o, modeled: m });
+    const k = r.contingent.find((x) => x.currency === c) ?? null;
+    if (!o && !m && !k) continue;
+    receipts.push({ receiptId: r.receiptId, observed: o, modeled: m, contingent: k });
     if (!o) continue;
     if (o.charged === null) chargedKnown = false; else charged += BigInt(o.charged.minor);
     if (o.refunded === null) refundedKnown = false; else refunded += BigInt(o.refunded.minor);

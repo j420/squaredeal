@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { BENIGN_HIDDEN_PHRASES, CaptureResultSchema, countsAsHiddenText, normaliseHiddenText, type CaptureResult, type Fact, type Offer } from '@sd/domain';
 import { compileOffer, extractPromises, rulesClaims } from '../src/index.js';
-import { degradeFact, hiddenTextCount, HIDDEN_NEXT_TO_CITED, HIDDEN_NEXT_TO_CITED_REASON, shadowedEvidence } from '../src/hidden-adjacency.js';
+import { degradeFact, hiddenTextCount, HIDDEN_NEXT_TO_CITED, HIDDEN_NEXT_TO_CITED_REASON, PAGE_TEXT_NOT_READ, UNREAD_CONTENT_REASON, shadowedEvidence, unreadContentCount } from '../src/hidden-adjacency.js';
 import { capture, CTX, honestTrial, type S } from './fixtures.js';
 
 const HEAD: S[] = [{ id: 'head', role: 'heading', text: 'Annual membership' }, { id: 'total', role: 'total', text: 'Due today: $0.00' }];
@@ -140,5 +140,47 @@ describe('ADR-0010 v3 promises', () => {
     const r = extractPromises(dirty, (await compiled(dirty)).evidence);
     expect(r.promises).toEqual([]);
     expect(r.skipped).toContainEqual({ evidenceId: 'ev_ca', reason: 'hidden' });
+  });
+});
+
+describe('ADR-0010 v3.1: coverage gaps (worded content the capture did not read) fail closed the same way', () => {
+  const withCov = (c: CaptureResult, cov: Record<string, number>) => CaptureResultSchema.parse({ ...c, coverage: { ...c.coverage, ...cov } });
+  it('unreadWordedContent > 0 → every definite fact unknown with the unread reason, flagged page_text_not_read', async () => {
+    const c = withCov(honestTrial(), { unreadWordedContent: 1 });
+    expect(unreadContentCount(c)).toBe(1);
+    const { offer, unsupported } = await compiled(c);
+    expect(definite(offer)).toEqual([]);
+    expect(offer.options[0]?.recurring).toEqual({ kind: 'unknown', missing: 'recurring', reason: UNREAD_CONTENT_REASON });
+    expect(unsupported).toContain(PAGE_TEXT_NOT_READ);
+    expect(unsupported).not.toContain(HIDDEN_NEXT_TO_CITED);
+  });
+  it('skipped shadow roots count as a gap even when unreadWordedContent is missing (max)', async () => {
+    const c = withCov(honestTrial(), { shadowRootsSkipped: 2 });
+    expect(unreadContentCount(c)).toBe(2);
+    expect(definite((await compiled(c)).offer)).toEqual([]);
+  });
+  it('hidden text and a gap together: the hidden reason wins, both flags are set', async () => {
+    const c = withCov(honestTrial([hid('q', 'for the first year only.')]), { unreadWordedContent: 1 });
+    const { offer, unsupported } = await compiled(c);
+    expect(offer.options[0]?.recurring).toEqual({ kind: 'unknown', missing: 'recurring', reason: HIDDEN_NEXT_TO_CITED_REASON });
+    expect(unsupported).toEqual(expect.arrayContaining([HIDDEN_NEXT_TO_CITED, PAGE_TEXT_NOT_READ]));
+    expect(shadowedEvidence(c).size).toBeGreaterThan(0);
+  });
+  it('v3.2: a known-incomplete capture (truncated, or a cross-origin frame) is a gap too', async () => {
+    for (const cov of [{ truncated: true }, { crossOriginFrames: 1 }]) {
+      const c = CaptureResultSchema.parse({ ...honestTrial(), coverage: { ...honestTrial().coverage, ...cov } });
+      expect(unreadContentCount(c), JSON.stringify(cov)).toBeGreaterThan(0);
+      const { offer, unsupported } = await compiled(c);
+      expect(definite(offer), JSON.stringify(cov)).toEqual([]);
+      expect(offer.options[0]?.recurring).toEqual({ kind: 'unknown', missing: 'recurring', reason: UNREAD_CONTENT_REASON });
+      expect(unsupported).toContain(PAGE_TEXT_NOT_READ);
+    }
+  });
+  it('the schema refuses a zero, negative or fractional gap count', () => {
+    const c = honestTrial();
+    for (const bad of [0, -1, 1.5, 100001]) expect(CaptureResultSchema.safeParse({ ...c, coverage: { ...c.coverage, unreadWordedContent: bad } }).success, String(bad)).toBe(false);
+  });
+  it('control: no gap and no hidden text → definite facts stay', async () => {
+    expect(definite((await compiled(honestTrial())).offer).length).toBeGreaterThan(5);
   });
 });

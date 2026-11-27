@@ -48,3 +48,5 @@ footer { margin-top: 1.5rem; font-size: .8rem; }
   :root { --fg: #e6edf3; --muted: #9da7b3; --bg: #0d1117; --line: #30363d; --cloud: #79b8ff; }
   blockquote { background: #161b22; }
 }
+/* F37 Case File fields: full width up to a readable measure, never cut off. */
+.cf-fact { font: inherit; width: 100%; max-width: 40rem; box-sizing: border-box; }

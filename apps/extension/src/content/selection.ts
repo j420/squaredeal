@@ -395,7 +395,10 @@ function readSelectionUnsafe(doc: Document, req: SelectionRequest, opts: Snapsho
           evidenceId: `ev_sel_${sha256Hex(`${snap.sanitizedUrl}\u0000${read.text}`).slice(0, 20)}`, text: read.text,
           heading: read.heading, context: read.context, contextCut: read.contextCut, outline: read.outline, after: read.after, unreadable: read.unreadable, visibility: 'visible', redactions: read.redactions,
           // ADR-0010 v3: possibly-hidden worded text anywhere on this page (counted over the whole page).
-          ...((snap.coverage.hiddenWordedRuns ?? 0) > 0 ? { hiddenOnPage: true as const } : {}),
+          // ADR-0010 v3.1: also any coverage gap (worded content this page's capture did not read).
+          // v3.2: and a known-incomplete capture of that page (caps, frames, shadow roots).
+          ...((snap.coverage.hiddenWordedRuns ?? 0) + (snap.coverage.unreadWordedContent ?? 0) + snap.coverage.crossOriginFrames + snap.coverage.shadowRootsSkipped > 0
+            || snap.coverage.truncated ? { hiddenOnPage: true as const } : {}),
         } }
       : { ...base, status: read.status, selection: null };
   }

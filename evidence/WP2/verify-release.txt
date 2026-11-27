@@ -1,0 +1,6 @@
+verify:release — control: no fixture pack, THIRD_PARTY_NOTICES.txt matches (OK)
+verify:release — web: THIRD_PARTY_NOTICES.txt matches its regenerated text (OK)
+verify:release — control: no cloud adapter, no fake local adapter (OK)
+verify:release — security report: OK (21 passed in 4 spec file(s), bound to source 258876d279ba…)
+verify:release — test: OK (25 files, tree sha256 f4b5ea5ebe13fffe…)
+verify:release — release build: BLOCKED (owner Firebase web config not provided). Not a pass.

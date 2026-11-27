@@ -8,7 +8,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { GuardedLocalModel } from '@sd/ai-local';
 import { N1_EXTRACT_PROMPT } from '@sd/extract';
-import { EphemeralRecordStore } from '@sd/records';
+import { EphemeralRecordStore, openRecordsWithFallback, type RecordStore } from '@sd/records';
 import '@sd/ui/ui.css';
 import './panel.css';
 import { CONTENT_SCRIPT_FILE, createCaptureOrchestrator } from '../capture/orchestrator.js';
@@ -16,14 +16,53 @@ import { createActionOrchestrator } from '../capture/action-orchestrator.js';
 import { createSelectionOrchestrator } from '../capture/selection-orchestrator.js';
 import { createShowOnPageOrchestrator } from '../capture/show-on-page-orchestrator.js';
 import { FIREBASE_CONFIG } from './config.js';
-import { PanelController } from './controller.js';
+import { PanelController, type CapturePort, type LocalModelPort } from './controller.js';
+import { forwardRevisionNotice } from './page-left-filter.js';
 import { loadBundledPackStatus } from './bundled-pack.js';
+import { meteredLocalPort } from './metered-local.js';
 import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
 import { App, PrivacyLog, type LocalAi, type ShowOnPageApi, type TabChoice, type TabTargetApi } from './App.js';
 import type { DisarmApi } from './DisarmCard.js';
 
 /** Build-time constant (build.mjs): exact demo-store origins, the same list content.js uses. */
 declare const __SD_DEMO_STORE_ORIGINS__: readonly string[];
+/** Build-time constant (build.mjs): true only in the TEST build; the fake below is compiled out elsewhere. */
+declare const __SD_TEST_FAKE_LOCAL__: boolean;
+
+/** Build-time constant (build.mjs): F33 encrypted records — 'off' by default in every build. */
+declare const __SD_RECORDS_PERSIST__: 'off' | 'opt-in' | 'on';
+
+/**
+ * F33 (WP2): records live in memory only unless the build turns encrypted persistence on (owner G4,
+ * not done) or — TEST build only — the page was opened with `?sdPersistRecords=1` by an e2e spec.
+ * When on, openRecordsWithFallback never degrades to plaintext: any failure gives the ephemeral
+ * store, and the panel then shows its in-memory copy.
+ */
+async function openRecords(): Promise<RecordStore> {
+  const flag = typeof __SD_RECORDS_PERSIST__ === 'undefined' ? 'off' : __SD_RECORDS_PERSIST__;
+  const on = flag === 'on' || (flag === 'opt-in' && new URL(document.URL).searchParams.get('sdPersistRecords') === '1'); // read-only
+  if (!on) return new EphemeralRecordStore('real');
+  return (await openRecordsWithFallback({ db: 'sd-private' })).store;
+}
+
+/**
+ * TEST BUILD ONLY: `panel.html?sdFakeLocal=<mode>` swaps the local port for the CI fake adapter
+ * (never a usable result; see test-pages/fake-local-port.ts) and says so on the page.
+ */
+async function testBuildFakeLocal(onEvent: PrivacyLog['push']): Promise<LocalModelPort | null> {
+  if (typeof __SD_TEST_FAKE_LOCAL__ === 'undefined' || !__SD_TEST_FAKE_LOCAL__) return null;
+  // No switch on the page → no import at all (the panel mounts as fast as without this hook).
+  if (!new URL(document.URL).searchParams.has('sdFakeLocal')) return null; // read-only
+  const fake = await import('../../test-pages/fake-local-port.js');
+  const cfg = fake.parseFakeLocal(new URL(document.URL).search) // read-only; no navigation;
+  if (!cfg) return null;
+  const note = document.createElement('p');
+  note.setAttribute('role', 'note');
+  note.className = 'sd-test-fake-banner';
+  note.textContent = `${fake.FAKE_LOCAL_BANNER} (mode: ${cfg.mode})`;
+  document.body.prepend(note);
+  return fake.makeFakeSdkResultPort(cfg.mode, cfg.delayMs, onEvent);
+}
 
 async function main(): Promise<void> {
   const root = document.getElementById('root');
@@ -67,19 +106,31 @@ async function main(): Promise<void> {
   // F01/F23: the bundled pack, re-validated now by the shared importer (null → no pack tests).
   // F26: an expired pack keeps only its identity (shown as out of date); none of its tests are applied.
   const packs = await loadBundledPackStatus(nowInstant()).catch(() => ({ pack: null, expired: null }));
+  // F19 × F08: a page-left notice (pagehide) interrupts a check in flight but keeps a finished result.
+  const baseCapture = capturePort(orchestrator, captureTarget);
+  let controllerRef: PanelController | null = null;
+  const capture: CapturePort = {
+    capture: () => baseCapture.capture(),
+    onRevisionChanged: (cb) => baseCapture.onRevisionChanged((rev) => {
+      const accepted = capturedTab === null ? null : orchestrator.acceptedRevision(capturedTab);
+      if (forwardRevisionNotice(rev, accepted, controllerRef?.state.phase ?? 'idle')) cb(rev);
+    }),
+  };
   const controller = new PanelController({
-    capture: capturePort(orchestrator, captureTarget),
+    capture,
     extract: extractPort,
-    local: localModelPort(model),
+    // F39: every local call is metered (source + byte sizes per field; never content).
+    local: meteredLocalPort((await testBuildFakeLocal(privacy.push)) ?? localModelPort(model), privacy.push),
     now: () => nowInstant(),
     merchantKeyFor,
     selection: selectionPort(selection, resolveTab),
     pack: packs.pack,
     expiredPack: packs.expired,
   });
+  controllerRef = controller;
   // Encrypted persistence is not switched on until verified on the owner's Chrome (records report §7):
-  // records live in memory only and the UI says so. Never plaintext on disk.
-  const records = new EphemeralRecordStore('real');
+  // by default records live in memory only and the UI says so. Never plaintext on disk.
+  const records = await openRecords();
 
   // F32: the content script is re-injected (idempotent) to learn the top frame's documentId, and the
   // action is sent to exactly that document; a navigated tab cannot receive it.

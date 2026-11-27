@@ -32,7 +32,11 @@ export function factSchema<T extends z.ZodType>(value: T) {
  * keeps its v1 name; the meaning is now "on this page".
  */
 export const HIDDEN_NEXT_TO_CITED_REASON = 'possibly hidden text on this page';
-export const isHiddenNextToCited = (f: Fact<unknown> | undefined): boolean => f?.kind === 'unknown' && f.reason === HIDDEN_NEXT_TO_CITED_REASON;
+/** ADR-0010 v3.1: the same page-level downgrade, because some page text could not be read (a coverage gap). */
+export const UNREAD_CONTENT_REASON = 'page text that could not be read';
+/** True for either page-level ADR-0010 downgrade (hidden text, or unread text): "can't rely on", never "not stated". */
+export const isHiddenNextToCited = (f: Fact<unknown> | undefined): boolean => f?.kind === 'unknown' && (f.reason === HIDDEN_NEXT_TO_CITED_REASON || f.reason === UNREAD_CONTENT_REASON);
+export const isUnreadContent = (f: Fact<unknown> | undefined): boolean => f?.kind === 'unknown' && f.reason === UNREAD_CONTENT_REASON;
 
 export const observed = <T>(value: T, refs: EvidenceRef[]): Fact<T> => ({ kind: 'observed', value, refs });
 export const notApplicable = <T>(refs: EvidenceRef[]): Fact<T> => ({ kind: 'not_applicable', refs });

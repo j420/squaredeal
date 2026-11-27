@@ -45,7 +45,7 @@ import {
 import { checkCite, groundValue, indexCapture, type CaptureIndex } from './evidence-index.js';
 import { rulesClaims } from './rules.js';
 import { buildScopes } from './scope.js';
-import { HIDDEN_NEXT_TO_CITED, degradeAllFacts, hiddenTextCount } from './hidden-adjacency.js';
+import { HIDDEN_NEXT_TO_CITED, HIDDEN_NEXT_TO_CITED_REASON, PAGE_TEXT_NOT_READ, UNREAD_CONTENT_REASON, degradeAllFacts, hiddenTextCount, unreadContentCount } from './hidden-adjacency.js';
 import { candidateQuotes, clauseContext, hasForeignCurrency, lc, moneyTokens, qualifierReason } from './text.js';
 import type { Rejection } from './validate.js';
 
@@ -883,8 +883,13 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     unsupported: [],
     evidenceIds: evidence.map((e) => e.id),
   };
-  const shadow = hiddenOnPage ? degradeAllFacts(draft) : { offer: draft, changed: false };
+  // ADR-0010 v3.1: coverage gaps (worded content the capture did not read) also downgrade every
+  // definite fact; hidden text wins the reason. hiddenOnPage is computed above (also used for options).
+  const unreadOnPage = unreadContentCount(capture) > 0;
+  const shadow = hiddenOnPage || unreadOnPage
+    ? degradeAllFacts(draft, hiddenOnPage ? HIDDEN_NEXT_TO_CITED_REASON : UNREAD_CONTENT_REASON) : { offer: draft, changed: false };
   if (hiddenOnPage) unsupported.add(HIDDEN_NEXT_TO_CITED);
+  if (unreadOnPage) unsupported.add(PAGE_TEXT_NOT_READ);
   const unsupportedList = [...unsupported].sort();
   const offer: Offer = { ...shadow.offer, unsupported: unsupportedList };
   return { offer, evidence, unsupported: unsupportedList, dropped };

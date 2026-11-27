@@ -245,9 +245,33 @@ This is deliberately fail-closed:
 - An Evidence Hunter selection from a page that holds counted hidden text is not used ("Text that may be hidden is on that
   page …").
 - Hidden text without a letter or a digit (`★`, `—`, `·`) does not count.
-- Text the capture never reads at all can still hide a qualifier. This includes shadow-root internals, iframes, `::before`
-  and `::after` content, `visibility:hidden` text and `title` tooltips. ADR-0010 cannot see such text. Wider capture
-  coverage is a separate follow-up.
+- **Coverage gaps fail closed too (v3.1).** Page text the capture does not read makes the page unreliable in the same way,
+  with "Can't rely on …: some text on this page couldn't be read":
+  - text in a contenteditable element (only checked for presence, never read);
+  - SVG `<text>`/`<title>` and MathML;
+  - text in a shadow root (web component);
+  - `::before`/`::after` generated text, including CSS counters;
+  - the value of a read-only or disabled field (only checked for presence, never read);
+  - the alt text of a broken image.
+
+  Many real pages use some of these, so they show "Depends". Decorative SVG icons, icon-font glyphs and empty alt text do
+  not count.
+- **v3.2 also counts:**
+  - the merchant default of an editable text field or textarea (only checked for presence; never what you typed, and
+    personal-data fields such as email, phone or password are never tested on any channel. A page that copies typed text
+    into the field's value attribute can make a typed word count for presence, which only changes the local result);
+  - `display:contents` and empty editable hosts' generated text, and CSS `quotes`;
+  - `<foreignObject>` and `<object>` fallback text;
+  - text clipped to a box smaller than its font size;
+  - button-like input labels, image-input alt and placeholders.
+- **An incomplete capture is never definite.** A page cut by the capture limits (200 snippets / 40 possibly-hidden ones),
+  or with an iframe holding content (same-origin, srcdoc or cross-origin), reads "Can't rely on …: some text on this page
+  couldn't be read". Large real pages therefore often show "Depends".
+- **Coverage boundary (final).** Results are based only on the page text Square Deal reads and the channels it counts
+  (ADR-0010 v3.2, "Coverage boundary"). Text drawn by canvas or images, fonts that map glyphs to other characters,
+  `::marker`/list markers, tooltips, text that appears only on hover or after interaction, content added after the check,
+  and any rendering channel not listed are not seen. A qualifier hidden there can still leave a definite result. There
+  will be no further adversarial rounds on DOM coverage.
 
 ## Records and reminders
 

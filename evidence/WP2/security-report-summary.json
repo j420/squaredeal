@@ -1,0 +1,221 @@
+{
+ "note": "Summary of .reports/security/report.json (full unfiltered --project security, real Chromium, TEST/CONTROL builds, synthetic canaries only). Stamp listedTests omitted here (21 ids). Real Nano and real cloud: NOT RUN.",
+ "stamp": {
+  "securitySourceHash": "f5ba32bafceaadddd5cbaabecff410ff720b72876d4da66b7815759435f534d0",
+  "reportSha256": "a09dcbad9d5fc1767c0c0a301fe6579970d4061d0f248a11f1ae329e0f0cefc7",
+  "exitCode": 0,
+  "argv": [
+   "--workers=2"
+  ],
+  "dist": {
+   "test": {
+    "treeHash": "8ccbdd5ca81fa255fa810da5d0171da832e3ad073e46dad29c9e508170fcde98",
+    "buildSourceHash": "e0313a823a0a760a18d5352a79570a128b8f2e7f30152bd1daa13c2d0d1cf6d2"
+   },
+   "control": {
+    "treeHash": "62e5de1795027f371d0c38f84dcb0582917a5110267ae6236a17d40281217aa1",
+    "buildSourceHash": "e0313a823a0a760a18d5352a79570a128b8f2e7f30152bd1daa13c2d0d1cf6d2"
+   }
+  },
+  "finishedAt": "2026-11-27T10:33:58.416Z"
+ },
+ "stats": {
+  "startTime": "2026-11-27T10:33:18.077Z",
+  "duration": 40307.109000000004,
+  "expected": 21,
+  "skipped": 0,
+  "unexpected": 0,
+  "flaky": 0
+ },
+ "tests": [
+  {
+   "file": "tests/security/content-egress.spec.ts",
+   "title": "capture + live MutationObserver on canary-laden pages: zero sink hits beyond baseline (TCP+UDP), zero extra merchant-origin requests",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/content-egress.spec.ts",
+   "title": "CONTROL: deliberate egress from the content-script (ISOLATED) world reaches the sink \u2014 the CSP does not protect content scripts",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/content-egress.spec.ts",
+   "title": "built content.js: self-contained classic IIFE with no network, navigation, postMessage, HTML-sink, DOM-write or eval constructs",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/content-egress.spec.ts",
+   "title": "ESLint: src/content and src/capture are clean, and the content-script bans actually fire on violating code",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/disarm-content.spec.ts",
+   "title": "built content.js: one audited write path \u2014 CONTENT_FORBIDDEN clean, one dispatchEvent and one checked-setter reference, no click/submit",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/disarm-content.spec.ts",
+   "title": "untick + undo on the demo store: zero egress beyond baseline, merchant origin sees only the page load, no submit/beforeunload/click",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/disarm-content.spec.ts",
+   "title": "ESLint: page-acting constructs are banned in src/content/** except content/action.ts",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "test build carries the exact normative CSP; control build has none",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "deliberate probes and the raw SDK cloud fallthrough reach the sink",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "guarded adapter refuses before the SDK when LanguageModel is missing; zero sink hits",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "raw SDK fallthrough is attempted but blocked by CSP (defence in depth); zero sink hits",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "all nine CSP-governed egress channels from an extension page are blocked; zero sink hits",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "service worker egress is blocked by the same CSP; zero sink hits",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "records the real LanguageModel availability in this browser (observation, not a pass criterion)",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "window.open, chrome.tabs.create, anchor clicks and WebRTC are disabled by runtime hardening; zero TCP/UDP hits",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "renders with zero console errors (Chrome logs CSP violations as console errors) and zero leaks; reports rules-only when unavailable",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "loads under the production CSP with zero errors and reports the observed capability",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/egress.spec.ts",
+   "title": "egress probes from the panel page are blocked, counted by the meter (\u2265 1), and the log holds no URL; zero sink hits",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/listener-audit.spec.ts",
+   "title": "capture registers no click/submit/keydown (or other activation) listeners in either world; the store Buy click reaches the page with defaultPrevented=false",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/listener-audit.spec.ts",
+   "title": "CONTROL: deliberate ISOLATED-world registrations (listener with preventDefault, on* properties, on* attribute) are all logged; the page sees defaultPrevented",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  },
+  {
+   "file": "tests/security/listener-audit.spec.ts",
+   "title": "F25 Show on page registers NO listener of any type in either world (shown, ambiguous and page_changed paths)",
+   "project": "security",
+   "status": "expected",
+   "outcome": [
+    "passed"
+   ]
+  }
+ ]
+}

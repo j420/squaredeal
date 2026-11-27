@@ -65,6 +65,7 @@ test('compare view: separate lists, ranking within a chosen group, linked eviden
 
   const axe = await new AxeBuilder({ page }).analyze();
   expect(axe.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => v.id)).toEqual([]);
+  expect(axe.violations.map((v) => v.id)).not.toContain('heading-order');
   expect(cspErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
   expect(external).toEqual([]);

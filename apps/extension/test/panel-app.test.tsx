@@ -112,8 +112,8 @@ describe('panel App (real extract + engine + guarded adapter; fake capture)', ()
     expect(text(el)).toContain('Rules only');
     expect(text(el)).not.toContain('Gemini Nano on this device');
     expect(text(el)).toContain('isn’t available on this device, so it was never started');
-    expect(text(el)).toContain('0 on-device AI runs');
-    expect(text(el)).toContain('1 run refused before the model started');
+    expect(text(el)).toContain('0 AI checks ran on this device');
+    expect(text(el)).toContain('1 check stopped before any AI ran');
   });
 
   it('no engine output before a confirmed intent; a real engine decision after confirming', async () => {
@@ -384,10 +384,10 @@ describe('F39: blocked network attempts feed the privacy meter (boot.ts → Priv
     });
     await flush();
     const lines = [...el.querySelectorAll('.sd-privacy li')].map((li) => li.textContent);
-    expect(lines).toEqual(['0 on-device AI runs', '0 runs refused before the model started', '1 blocked network attempt', '2 discarded non-local results']);
+    expect(lines).toEqual(['0 AI checks ran on this device', '0 checks stopped before any AI ran', '1 blocked network attempt', '2 answers thrown away because they didn’t come from this device']);
     expect(text(el)).not.toMatch(/blocked or discarded/);
-    expect(text(el)).toContain('Counts cover this panel only');
-    expect(text(el)).toContain('The service worker and content script are protected by their own policy but not counted here.');
+    expect(text(el)).toContain('These counts cover this panel only (not the page you are checking, and not the extension’s background)');
+    expect(text(el)).not.toMatch(/service worker|content script|non-local|model started/);
   });
 
   it('PrivacyLog is bounded (≤ MAX events + one summary) and its counts stay exact', () => {

@@ -30,6 +30,7 @@
  * script never scrolls); an overlay with pointer-events:none is invisible to hit-testing;
  * partial occlusion away from the first line's centre is not detected.
  */
+import { clipRectOf } from './coverage-pure.js';
 import { attr, childNodesOf, closest, docElement, docLevel, elementsAt, flatParent, nodeType, pseudoStyle, qsaDoc, qsaEl, rectOf, style, tagName, viewport, contains } from './dom.js';
 
 export const MIN_OPACITY = 0.1;
@@ -394,27 +395,52 @@ export class VisibilityOracle {
   /** Clip boxes from flattened ancestors that clip their content; intersected with the text box. */
   private clippedArea(el: Element, box: Box): number {
     let b: Box = { ...box };
+    // ADR-0010 v3.2: a HARD clip (legacy clip:rect, or overflow hidden/clip) that cuts the text box
+    // below the text's font size in either dimension leaves no readable glyph (a 2×2 or 3px box).
+    let hard = false;
+    const cut = (n: Box): Box => { if (n.left > b.left || n.top > b.top || n.right < b.right || n.bottom < b.bottom) hard = true; return n; };
     // <html>/<body> overflow propagates to the viewport (scrolling, not clipping): stop below them.
     for (let e: Element | null = el; e && !this.roots.has(e); e = flatParent(e)) {
       const cs = style(e);
       if (cs.clip && cs.clip !== 'auto' && /rect\(\s*0(px)?[\s,]+0(px)?[\s,]+0(px)?[\s,]+0(px)?\s*\)/.test(cs.clip)) return 0;
-      const clips = cs.overflowX !== 'visible' || cs.overflowY !== 'visible' || (cs.clip && cs.clip !== 'auto');
+      const legacyClip = cs.clip && cs.clip !== 'auto' && /^(absolute|fixed)$/.test(cs.position);
+      if (legacyClip) {
+        // ADR-0010 v3.1: the legacy `clip: rect(top, right, bottom, left)` of an absolutely positioned
+        // box, as offsets from its border box. Units other than px (or an unparsable value) → suspicious.
+        const c = clipRectOf(cs.clip, rectOf(e));
+        if (!c) return 0;
+        b = cut({ left: Math.max(b.left, c.left), top: Math.max(b.top, c.top), right: Math.min(b.right, c.right), bottom: Math.min(b.bottom, c.bottom) });
+      }
+      const clips = cs.overflowX !== 'visible' || cs.overflowY !== 'visible' || (cs.clip && cs.clip !== 'auto' && !legacyClip);
       if (clips) {
         const r = rectOf(e);
-        b = { left: Math.max(b.left, r.left), top: Math.max(b.top, r.top), right: Math.min(b.right, r.right), bottom: Math.min(b.bottom, r.bottom) };
+        const n = { left: Math.max(b.left, r.left), top: Math.max(b.top, r.top), right: Math.min(b.right, r.right), bottom: Math.min(b.bottom, r.bottom) };
+        // Scroll containers (auto/scroll) can be scrolled to; only hidden/clip is a hard cut.
+        if (/^(hidden|clip)$/.test(cs.overflowX) || /^(hidden|clip)$/.test(cs.overflowY) || (cs.clip && cs.clip !== 'auto' && !legacyClip)) b = cut(n); else b = n;
       }
       if (b.right <= b.left || b.bottom <= b.top) return 0;
+    }
+    if (hard) {
+      const fontPx = Number.parseFloat(style(el).fontSize);
+      if (!(fontPx > 0) || b.right - b.left < fontPx || b.bottom - b.top < fontPx) return 0;
     }
     return (b.right - b.left) * (b.bottom - b.top);
   }
 
-  /** Occluded when the hit-test top element at the line centre is not `el` (doc-level) or an ancestor. */
+  /**
+   * Occluded when the hit-test top element at the line centre is not `el` (doc-level) or an ancestor.
+   * ADR-0010 v3.1: only points inside [0, w-1] × [0, h-1] are hit-tested, the centre clamped into the
+   * part of the line box that lies there. A line with no such part, or a point that returns nothing,
+   * is NOT CHECKABLE and never counts as occluded (a half-pixel at the viewport edge used to).
+   */
   private occluded(el: Element, line: DOMRect): boolean {
     const vp = viewport();
-    const x = line.left + line.width / 2, y = line.top + line.height / 2;
-    if (x < 0 || y < 0 || x >= vp.w || y >= vp.h) return false; // not checkable without scrolling (documented limit)
+    const loX = Math.max(line.left, 0), hiX = Math.min(line.right, vp.w - 1);
+    const loY = Math.max(line.top, 0), hiY = Math.min(line.bottom, vp.h - 1);
+    if (!(loX <= hiX) || !(loY <= hiY)) return false; // not checkable without scrolling (documented limit)
+    const x = Math.min(Math.max(line.left + line.width / 2, loX), hiX), y = Math.min(Math.max(line.top + line.height / 2, loY), hiY);
     const top = elementsAt(this.doc, x, y)[0];
-    if (!top) return true;
+    if (!top) return false;
     const rep = docLevel(el);
     return !(top === rep || contains(top, rep));
   }

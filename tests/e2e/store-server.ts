@@ -67,7 +67,7 @@ export async function startStoreServer(): Promise<StaticServer> {
 export const SCENARIO_IDS = [
   'trial-annual-a', 'trial-annual-b', 'trial-annual-c', 'trial-annual-d', 'trial-annual-e', 'trial-annual-f',
   'trial-annual-g', 'trial-annual-h', 'trial-annual-i', 'mealkit-intro-a', 'mealkit-intro-b', 'stream-monthly-a',
-  'stream-monthly-b', 'stream-monthly-c',
+  'stream-monthly-b', 'stream-monthly-c', 'member-monthly-a',
 ] as const;
 
 /** Every fictional account/cancellation-flow screen id the page offers (F36; neutral ids, kept in sync by escape-hatch.spec.ts). */

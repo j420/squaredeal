@@ -55,7 +55,10 @@ function Host() {
         const fact: Fact<unknown> = { kind: 'observed', value, refs: [{ evidenceId: 'ev_user_note', quote: 'my note' }] };
         setOffer(d.replace(offer, fact));
       }}
-      onIntentConfirmed={setIntent} onShowOnPage={() => undefined} onSaveRecord={() => undefined} onCheckPage={() => undefined} />
+      // No onShowOnPage / onCheckPage / onSaveRecord: this dev preview has no merchant page and no record
+      // store, so those buttons are hidden (DecisionFlow renders them only with a real handler) instead of
+      // buttons that do nothing.
+      onIntentConfirmed={setIntent} />
   );
 }
 

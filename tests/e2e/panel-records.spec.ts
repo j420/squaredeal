@@ -73,16 +73,48 @@ test('save a record → user-reported charges reconciled → draft → .ics down
   await expect(rec.getByText('Charge seen: matches terms').first()).toBeVisible();
   await expect(rec.getByText('Compared with the terms you saved: this matches', { exact: false })).toBeVisible();
   await expect(rec.getByText('Compared with what you asked for: it doesn’t fit', { exact: false })).toBeVisible();
+  const renewalEntry = rec.locator('li.sd-receipt__entry', { hasText: '$119.88' });
+
+  // F37 consistent path: the disclosed renewal gets a confirm-only draft; a false claim can't be approved.
+  await renewalEntry.getByRole('button', { name: 'Ask the merchant about this charge' }).click();
+  const draft = rec.getByLabel('Message you can copy (Square Deal does not send it)');
+  await expect(draft).toHaveValue(/It appears to match the terms I saved at purchase\./);
+  await expect(draft).not.toHaveValue(/doesn't match|never|not disclosed/);
+  // The saved site name is not a merchant display name: the draft says "this merchant" and quotes the plan label.
+  await expect(draft).toHaveValue(/I am writing about the plan "[^"]+" that I bought from this merchant on /);
+  await expect(draft).not.toHaveValue(/sd-fixture/);
+  const copyBtn = rec.getByRole('button', { name: 'Copy', exact: true });
+  await expect(copyBtn).toBeDisabled();
+  const original = await draft.inputValue();
+  await draft.fill(`${original}\nYou never disclosed the renewal.`);
+  await expect(rec.getByText('This text can’t be approved', { exact: false })).toBeVisible();
+  await expect(rec.getByRole('button', { name: 'Approve this text' })).toBeDisabled();
+  await expect(copyBtn).toBeDisabled();
+  await rec.getByRole('button', { name: 'Start again' }).click();
+  await expect(draft).toHaveValue(original);
 
   // An unexplained charge: this page leaves terms unclear, so it can't be matched (never an accusation).
   await rec.getByLabel('Amount (US dollars)').fill('5.00');
   await rec.getByLabel('Charge date').fill(utcDay(savedAt, 2));
   await rec.getByRole('button', { name: 'I saw a charge' }).click();
   await expect(rec.getByText("Charge seen: can't be matched yet").first()).toBeVisible();
-  await rec.getByRole('button', { name: 'Ask the merchant' }).click();
-  const draft = rec.getByLabel('Message you can copy (Square Deal does not send it)');
-  await expect(draft).toHaveJSProperty('readOnly', true);
+  await rec.locator('li.sd-receipt__entry', { hasText: '$5.00' }).getByRole('button', { name: 'Ask the merchant about this charge' }).click();
   await expect(draft).toHaveValue(/I noticed a charge of \$5\.00 on .* and I could not match it to the purchase I saved\./);
+  // F37 approve → frozen → edit → re-approve; Copy only for the approved text.
+  await expect(draft).toHaveJSProperty('readOnly', false);
+  await expect(copyBtn).toBeDisabled();
+  await rec.getByRole('button', { name: 'Approve this text' }).click();
+  await expect(rec.getByText('Approved and frozen.', { exact: false })).toBeVisible();
+  await expect(draft).toHaveJSProperty('readOnly', true);
+  await expect(copyBtn).toBeEnabled();
+  await rec.getByRole('button', { name: 'Edit text' }).click();
+  const unresolvedText = await draft.inputValue();
+  await draft.fill(unresolvedText.replace('\n\nThank you.', ''));
+  await expect(rec.getByText('Changed since you approved it. Approve it again to copy.')).toBeVisible();
+  await expect(copyBtn).toBeDisabled();
+  await rec.getByRole('button', { name: 'Approve again' }).click();
+  await expect(copyBtn).toBeEnabled();
+  await expect(draft).toHaveJSProperty('readOnly', true);
   const reconText = await rec.innerText();
   expect(reconText).not.toMatch(/fraud|scam|illegal|\bcancell?ed\b/i);
   console.log(`[observation] receipt pills: ${(await rec.locator('.sd-receipt__pills').innerText()).replace(/\s+/g, ' ')}`);
@@ -101,6 +133,24 @@ test('save a record → user-reported charges reconciled → draft → .ics down
   expect(ics.endsWith('END:VCALENDAR\r\n')).toBe(true);
   expect(ics).not.toMatch(/URL|ATTACH|ATTENDEE|ORGANIZER|SDCANARY/);
   console.log(`[observation] ics DTSTART: ${/DTSTART:(\S+)/.exec(ics)?.[1]}`);
+
+  // F17: "I saw a cancellation confirmation" (a user report, dated before the renewal day) advances the
+  // effective state; a duplicate click collapses to one entry. F18: the renewal charge after it is no
+  // longer "matches terms".
+  await expect(rec.getByText('Cancellation deadline by the saved terms', { exact: false })).toBeVisible();
+  await rec.getByLabel('When it happened (optional)').fill(utcDay(savedAt, 5));
+  await rec.getByRole('button', { name: 'I saw a cancellation confirmation' }).click();
+  await expect(rec.getByText('You reported a cancellation confirmation').first()).toBeVisible();
+  await expect(rec.getByText('Cancel requested (not yet confirmed)')).toHaveCount(0);
+  await expect(rec.getByText('Cancellation confirmation seen on a page')).toHaveCount(0);
+  await expect(rec.locator('[data-event-kind="CANCEL_EFFECTIVE_OBSERVED"]')).toHaveCount(1);
+  await rec.getByLabel('When it happened (optional)').fill(utcDay(savedAt, 5));
+  await rec.getByRole('button', { name: 'I saw a cancellation confirmation' }).click();
+  await expect(rec.getByText('You already reported this. Your record is unchanged.')).toBeVisible();
+  await expect(rec.locator('[data-event-kind="CANCEL_EFFECTIVE_OBSERVED"]')).toHaveCount(1);
+  await expect(renewalEntry.getByText('Charge seen: matches terms')).toHaveCount(0);
+  await expect(renewalEntry.getByText('it is dated after the cancellation confirmation you reported', { exact: false })).toBeVisible();
+  console.log(`[observation] receipt pills after the reported confirmation: ${(await rec.locator('.sd-receipt__pills').innerText()).replace(/\s+/g, ' ')}`);
 
   const shots = process.env.SD_PANEL_SHOTS;
   if (shots) await panel.screenshot({ path: `${shots}/panel-records.png`, fullPage: true });

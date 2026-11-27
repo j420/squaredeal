@@ -5,6 +5,7 @@
  */
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { readFileSync } from 'node:fs';
 import { ensureStoreBuilt, startStoreServer, SCENARIO_IDS, type StaticServer } from './store-server';
 
 let srv: StaticServer;
@@ -78,4 +79,14 @@ test('status is never colour-only: selected plan carries a text marker', async (
   await page.goto(`${srv.storeUrl}#s=trial-annual-a`);
   const marker = await page.locator('label[for="plan-annual"] .plan-name').evaluate((e) => getComputedStyle(e, '::after').content);
   expect(marker).toBe('" (selected)"');
+});
+
+// WP4 (F43): the fictional invoice page. Skipped with a reason until #v=invoice is routed (integrator, after D1).
+test('invoice page: zero axe violations of any impact', async ({ page }) => {
+  test.skip(!readFileSync('apps/web/store/src/main.tsx', 'utf8').includes('InvoiceApp'), 'NOT RUN: #v=invoice is not routed in apps/web/store/src/main.tsx yet');
+  await page.goto(`${srv.storeUrl}#v=invoice&t=2026-12-01T00:00Z`);
+  await expect(page.locator('h1')).toHaveText('Invoice FSB-DEMO-0001');
+  const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice']).analyze();
+  expect(r.violations.map((v) => `${v.id}/${v.impact}`)).toEqual([]);
+  console.log(`[axe] invoice: ${r.passes.length} rules passed, ${r.incomplete.length} need manual review, 0 violations`);
 });

@@ -8,6 +8,9 @@
  *  - contains the fictional-shop fixture policy pack (ADR-0007: compiled into the TEST build only).
  *  - has a THIRD_PARTY_NOTICES.txt that is missing or not byte-identical to the text regenerated from
  *    its recorded inputs and the installed packages (A9; scripts/third-party-notices.mjs).
+ *  - (F21, WP2) carries the public cloud adapter or selects a cloud mode/model/endpoint outside the
+ *    pinned SDK chunk — checked on EVERY private variant (release, test, control).
+ *  - (F27, WP2) lacks a fresh, passing `--project security` report bound to the current sources.
  * Also checks the TEST build the same way except for test pages and the fixture pack, so CI
  * exercises the scanner. The CONTROL build (if present) is checked for the fixture pack and the
  * notices only. apps/web/dist (served by Firebase Hosting) is checked for the notices.
@@ -37,7 +40,16 @@ const FORBIDDEN_MARKERS = [
   ['nano-harness', 'owner harness page'],
   ['records-harness', 'records harness page'],
   ['N1_harness', 'owner harness prompt'],
+  // WP2: the CI fake local adapter (test-pages/fake-local-port.ts) is compiled into the TEST build only.
+  ['makeFakeSdkResultPort', 'CI fake local adapter'],
+  ['sdFakeLocal', 'CI fake local adapter switch'],
+  ['fake-local-port', 'CI fake local adapter chunk'],
+  ['fake local adapter, not real inference', 'CI fake local adapter banner'],
+  // WP2 F33: the per-page persistence opt-in exists in the TEST build only.
+  ['sdPersistRecords', 'test-build records persistence opt-in'],
 ];
+/** Markers the TEST build legitimately carries (its CI fake local adapter); still forbidden in release/control. */
+const TEST_BUILD_ONLY_MARKERS = new Set(['makeFakeSdkResultPort', 'sdFakeLocal', 'fake-local-port', 'fake local adapter, not real inference', 'sdPersistRecords']);
 /** Markers of the test-only fixture policy pack (apps/extension/src/panel/packs/). */
 const FIXTURE_PACK_MARKERS = ['pk_sd-fixture-shop-brightline', 'fictional-brightline-annual-terms'];
 function fixturePackHits(root) {
@@ -49,6 +61,7 @@ const ALLOWED_MANIFEST_KEYS = new Set(['manifest_version', 'name', 'description'
 
 import { sourceHash } from '../apps/extension/source-hash.mjs';
 import { CONTENT_FORBIDDEN, singleSiteViolations } from '../apps/extension/content.build.mjs';
+import { checkSecurityReport, cloudBundleViolations } from './release-gates.mjs';
 
 function walk(dir) { return readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? walk(p) : [p]; }); }
 
@@ -81,6 +94,7 @@ function audit(variant) {
     for (const [marker, why] of FORBIDDEN_MARKERS) {
       // The test build legitimately carries the synthetic config and its probe/harness pages.
       if (variant !== 'release' && (marker === 'test-not-a-real-key' || marker === 'sd-ci-synthetic')) continue;
+      if (variant === 'test' && TEST_BUILD_ONLY_MARKERS.has(marker)) continue;
       if (variant !== 'release' && ['sdk-probe', 'SDCANARY-', 'nano-harness', 'N1_harness', 'records-harness'].includes(marker) && testOnlyAsset) continue;
       if (text.includes(marker)) problems.push(`${rel}: ${why} (${marker})`);
     }
@@ -103,6 +117,7 @@ function audit(variant) {
   }
   if (variant === 'release') problems.push(...fixturePackHits(root));
   problems.push(...checkNotices(root, variant));
+  problems.push(...cloudBundleViolations(files.filter((f) => /\.(js|html|css|json)$/.test(f)).map((f) => ({ rel: f.slice(root.length + 1), text: readFileSync(f, 'utf8') }))));
   // The runtime egress hardening must be present (not compiled out) in shipped builds.
   const all = files.filter((f) => f.endsWith('.js')).map((f) => readFileSync(f, 'utf8')).join('\n');
   if (!all.includes('is disabled in Square Deal private pages')) problems.push('runtime egress hardening missing from bundle');
@@ -119,6 +134,22 @@ else if (existsSync('apps/extension/dist/control')) console.log(`verify:release 
   const webProblems = existsSync('apps/web/dist') ? checkNotices('apps/web/dist', 'web') : ['web: apps/web/dist missing (run pnpm build)'];
   if (webProblems.length) { failed = true; console.log('verify:release — web: FAIL'); for (const p of webProblems) console.log('  - ' + p); }
   else console.log(`verify:release — web: ${NOTICES_FILE} matches its regenerated text (OK)`);
+}
+// F21: the control build is private too (only its hardening is off): no cloud adapter in it either.
+if (existsSync('apps/extension/dist/control')) {
+  const croot = 'apps/extension/dist/control';
+  const cfiles = walk(croot).filter((f) => /\.(js|html|css|json)$/.test(f)).map((f) => ({ rel: f.slice(croot.length + 1), text: readFileSync(f, 'utf8') }));
+  const cloud = cloudBundleViolations(cfiles);
+  // The CI fake local adapter is TEST-build only; the control build must not carry it either.
+  for (const { rel, text } of cfiles) for (const m of TEST_BUILD_ONLY_MARKERS) if (text.includes(m)) cloud.push(`${rel}: CI fake local adapter in control build (${m})`);
+  if (cloud.length) { failed = true; console.log('verify:release — control: FAIL (cloud separation / fake adapter)'); for (const p of cloud) console.log('  - ' + p); }
+  else console.log('verify:release — control: no cloud adapter, no fake local adapter (OK)');
+}
+// F27: a fresh, passing security report bound to the current sources is required.
+{
+  const sec = checkSecurityReport();
+  if (sec.ok) console.log(`verify:release — security report: OK (${sec.summary})`);
+  else { failed = true; console.log('verify:release — security report: FAIL'); for (const p of sec.problems) console.log('  - ' + p); }
 }
 for (const variant of ['test', 'release']) {
   if (variant === 'release' && !existsSync('apps/extension/dist/release/manifest.json')) {

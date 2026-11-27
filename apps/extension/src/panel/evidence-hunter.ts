@@ -367,7 +367,7 @@ export function findingText(f: ScopeFinding): string {
       ? `It mentions a billing period (“${f.phrase}”) that is not the checkout’s (every ${f.checkout}), so it may be about another plan.`
       : `It mentions a billing period (“${f.phrase}”), and the checkout has no billing period it can be matched to.`;
     case 'unreadable_media': return 'The page shows styling or images next to it that Square Deal can’t read, so it can’t tell whether they limit the text to another plan.';
-    case 'hidden_text': return 'Text that may be hidden is on that page, so Square Deal can’t rely on what it says.';
+    case 'hidden_text': return 'Text that may be hidden, or that Square Deal can’t read, is on that page, so Square Deal can’t rely on what it says.';
     case 'language': return 'It is in a different language from the checkout.';
   }
 }
