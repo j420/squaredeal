@@ -13,12 +13,28 @@ import {
   type Breakpoint, type EngineDecision, type EngineWorld, type ExpectationCheck, type PlanCandidate, type TrueTotal, type UncertaintyGroup,
 } from '@sd/engine';
 import {
-  CONSTRAINT_LABELS, DISCLAIMER, STATE_COPY, fieldLabel, readingPhrase,
+  CONSTRAINT_LABELS, DISCLAIMER, STATE_COPY, fieldLabel as copyFieldLabel, readingPhrase,
   type StateCopy,
 } from './copy.js';
 import { fmtInstantUTC, fmtMoney, fmtOffset, fmtPeriod, fmtSeconds } from './format.js';
 
 // ── small helpers ─────────────────────────────────────────────────────────────────────────────
+
+/** Engine pseudo-fields with a specific plain label (F31 currency mix, F13 discount dependency). */
+export const CURRENCY_MIX_LABEL = 'prices in more than one currency (nothing is converted, so they are not added up)';
+const DISCOUNT_DEPENDENCY_LABEL = 'whether the price depends on a discount or another choice';
+
+/** copy.ts `fieldLabel`, with the engine pseudo-fields that would otherwise read "a term on the page". */
+function fieldLabel(field: string, offer?: Offer): string {
+  if (field === 'currency_mix') return CURRENCY_MIX_LABEL;
+  if (field.endsWith('.discountDependency')) {
+    const base = DISCOUNT_DEPENDENCY_LABEL;
+    const id = /^option:([^.]+)\./.exec(field)?.[1];
+    const o = offer && offer.options.length > 1 ? offer.options.find((x) => x.id === id) : undefined;
+    return o ? `${base} (${o.label})` : base;
+  }
+  return copyFieldLabel(field, offer);
+}
 
 export type Pill = StateCopy & { state: DecisionState };
 export const pillFor = (state: DecisionState): Pill => ({ state, ...STATE_COPY[state] });
@@ -638,7 +654,7 @@ export function trueTotalView(t: TrueTotal, offer?: Offer): TrueTotalView {
         c.field.startsWith('addon:') ? (c.mandatory === 'unknown' ? 'unclear if optional' : c.mandatory ? 'required' : 'optional') : null,
       ].filter((x): x is string => x !== null).join(' · '),
     })),
-    unknowns: t.unknowns.map((f) => fieldLabel(f, offer)),
+    unknowns: uniq(t.unknowns.map((f) => fieldLabel(f, offer))),
   };
 }
 
