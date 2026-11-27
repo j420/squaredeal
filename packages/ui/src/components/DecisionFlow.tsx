@@ -63,7 +63,7 @@ export type DecisionFlowProps = {
    * requirements). Pre-filling never confirms: the user still reviews and confirms for this check,
    * which yields a new revision. A new `key` re-opens the form with the new values.
    */
-  intentPrefill?: { key: string; draft: Partial<IntentDraft>; intentId: string; note: string } | null | undefined;
+  intentPrefill?: { key: string; draft: Partial<IntentDraft>; intentId: string; note: string; base?: { revision: number; intent: Intent } } | null | undefined;
   /** Replaces the form's "Nothing is saved in this version." note. */
   intentSaveNote?: string | undefined;
   onSaveRecord?: (() => void) | undefined;
@@ -147,7 +147,7 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
               <>
                 {prefill ? <p className="sd-muted" role="status">{prefill.note}</p> : null}
                 <IntentForm key={prefillKey ?? 'manual'} clock={p.clock} focusOnMount={editingIntent} previousRevision={intent?.revision} saveNote={p.intentSaveNote}
-                  {...(prefill ? { initial: prefill.draft, intentId: prefill.intentId } : {})}
+                  {...(prefill ? { initial: prefill.draft, intentId: prefill.intentId, compareTo: prefill.base } : {})}
                   onConfirm={(i) => { focusResultPending.current = true; setEditingIntent(false); p.onIntentConfirmed?.(i); }} />
               </>
             ) : intent ? (

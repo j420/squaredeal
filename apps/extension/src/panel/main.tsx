@@ -8,7 +8,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { GuardedLocalModel } from '@sd/ai-local';
 import { N1_EXTRACT_PROMPT } from '@sd/extract';
-import { EphemeralRecordStore, openProfileStore, openRecordsWithFallback, type ProfileStore, type RecordStore, type RecordsErrorCode } from '@sd/records';
+import { EphemeralRecordStore, RecordsError, openProfileStore, openRecordsWithFallback, resetProfileStorage, type ProfileStore, type RecordStore, type RecordsErrorCode } from '@sd/records';
 import '@sd/ui/ui.css';
 import './panel.css';
 import { CONTENT_SCRIPT_FILE, createCaptureOrchestrator } from '../capture/orchestrator.js';
@@ -21,7 +21,7 @@ import { forwardRevisionNotice } from './page-left-filter.js';
 import { loadBundledPackStatus } from './bundled-pack.js';
 import { meteredLocalPort } from './metered-local.js';
 import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
-import { App, PrivacyLog, type LocalAi, type ShowOnPageApi, type TabChoice, type TabTargetApi } from './App.js';
+import { App, PrivacyLog, type LocalAi, type ProfilesApi, type ShowOnPageApi, type TabChoice, type TabTargetApi } from './App.js';
 import type { DisarmApi } from './DisarmCard.js';
 
 /** Build-time constant (build.mjs): exact demo-store origins, the same list content.js uses. */
@@ -135,8 +135,16 @@ async function main(): Promise<void> {
   const records = await openRecords();
   const reopenRecords = records.store.persistence === 'encrypted' ? openRecords : null;
   // F11: saved requirements exist only where encrypted persistence is on and working (never plaintext).
-  const profileStore: ProfileStore | null = records.store.persistence === 'encrypted' ? await openProfileStore().catch(() => null) : null;
-  const profiles = profileStore ? { store: profileStore, reopen: () => openProfileStore() } : null;
+  // An unusable profile store is shown as failed (typed reason) with a keyless reset; never plaintext.
+  let profiles: ProfilesApi | null = null;
+  // The build flag is a compile-time constant: with 'off' (release/control) this branch and the
+  // profile store code are removed from the bundle (verify:release checks for 'sd-profile').
+  if (__SD_RECORDS_PERSIST__ !== 'off' && records.store.persistence === 'encrypted') {
+    const reopen = (): Promise<ProfileStore> => openProfileStore();
+    try { profiles = { store: await openProfileStore(), reopen }; } catch (e) {
+      profiles = { store: null, error: e instanceof RecordsError ? e.code : 'open_failed', resetKeyless: () => resetProfileStorage(), reopen };
+    }
+  }
 
   // F32: the content script is re-injected (idempotent) to learn the top frame's documentId, and the
   // action is sent to exactly that document; a navigated tab cannot receive it.

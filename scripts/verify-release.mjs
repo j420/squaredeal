@@ -61,7 +61,17 @@ const ALLOWED_MANIFEST_KEYS = new Set(['manifest_version', 'name', 'description'
 
 import { sourceHash } from '../apps/extension/source-hash.mjs';
 import { CONTENT_FORBIDDEN, singleSiteViolations } from '../apps/extension/content.build.mjs';
-import { checkSecurityReport, cloudBundleViolations } from './release-gates.mjs';
+import { checkSecurityReport, cloudBundleViolations, persistenceViolations } from './release-gates.mjs';
+
+/** build-info.json + every .js/.html text of a built variant, for the persistence gate. */
+function persistenceProblems(variant) {
+  const root = join('apps/extension/dist', variant);
+  const infoPath = join(root, 'build-info.json');
+  let buildInfo;
+  try { buildInfo = existsSync(infoPath) ? JSON.parse(readFileSync(infoPath, 'utf8')) : null; } catch { buildInfo = null; }
+  const bundleTexts = walk(root).filter((f) => /\.(js|html)$/.test(f)).map((f) => ({ rel: f.slice(root.length + 1), text: readFileSync(f, 'utf8') }));
+  return persistenceViolations(variant, { buildInfo, bundleTexts });
+}
 
 function walk(dir) { return readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? walk(p) : [p]; }); }
 
@@ -79,6 +89,7 @@ function audit(variant) {
   if (JSON.stringify([...(m.permissions ?? [])].sort()) !== JSON.stringify(EXPECTED_PERMISSIONS)) problems.push(`permissions differ from allowlist: ${JSON.stringify(m.permissions)}`);
   for (const k of ['host_permissions', 'optional_permissions', 'optional_host_permissions', 'content_scripts', 'oauth2', 'key']) if (m[k] !== undefined) problems.push(`${k} present without ADR allowlist`);
   // M2: the tree must come from the current sources (stamp written by build.mjs).
+  if (variant === 'release') problems.push(...persistenceProblems('release'));
   if (variant === 'release') {
     const stampPath = join(root, 'build-info.json');
     if (!existsSync(stampPath)) problems.push('build-info.json stamp missing');
@@ -144,6 +155,9 @@ if (existsSync('apps/extension/dist/control')) {
   for (const { rel, text } of cfiles) for (const m of TEST_BUILD_ONLY_MARKERS) if (text.includes(m)) cloud.push(`${rel}: CI fake local adapter in control build (${m})`);
   if (cloud.length) { failed = true; console.log('verify:release — control: FAIL (cloud separation / fake adapter)'); for (const p of cloud) console.log('  - ' + p); }
   else console.log('verify:release — control: no cloud adapter, no fake local adapter (OK)');
+  const persist = persistenceProblems('control');
+  if (persist.length) { failed = true; console.log('verify:release — control: FAIL (records persistence)'); for (const p of persist) console.log('  - ' + p); }
+  else console.log('verify:release — control: recordsPersist off, no saved-requirements store (OK)');
 }
 // F27: a fresh, passing security report bound to the current sources is required.
 {

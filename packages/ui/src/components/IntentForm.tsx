@@ -34,7 +34,30 @@ export type IntentFormProps = {
   previousRevision?: string | undefined;
   /** Replaces the "Nothing is saved in this version." note (the host says what it keeps, if anything). */
   saveNote?: string | undefined;
+  /**
+   * F11 per-purchase override: the saved requirements this form was pre-filled from. At review every
+   * field that differs is listed ("Budget: $X → no limit"), or that nothing differs.
+   */
+  compareTo?: { revision: number; intent: Intent } | undefined;
 };
+
+type Comparable = Pick<Intent, 'maxTotal' | 'horizonEnd' | 'accessUntil' | 'recurrencePolicy' | 'quantity'>;
+const qtyWords = (q: Intent['quantity']): string => (q ? `${q.op === 'eq' ? 'exactly' : q.op === 'le' ? 'at most' : 'at least'} ${q.n}` : 'no requirement');
+/**
+ * F11: the fields of `next` that differ from `base`, as "Field: before → after" lines (pure; money
+ * compared as exact minor units with currency, instants as exact strings). [] when nothing differs.
+ */
+export function intentChanges(base: Comparable, next: Comparable): string[] {
+  const out: string[] = [];
+  const money = (m: Money | undefined): string => (m ? fmtMoney(m) : 'no limit');
+  const sameMoney = (a: Money | undefined, b: Money | undefined): boolean => (a === undefined ? b === undefined : b !== undefined && a.currency === b.currency && a.minor === b.minor);
+  if (!sameMoney(base.maxTotal, next.maxTotal)) out.push(`Budget: ${money(base.maxTotal)} → ${money(next.maxTotal)}`);
+  if (base.horizonEnd !== next.horizonEnd) out.push(`Check charges up to: ${fmtInstantUTC(base.horizonEnd)} → ${fmtInstantUTC(next.horizonEnd)}`);
+  if (base.accessUntil !== next.accessUntil) out.push(`Access until: ${base.accessUntil ? fmtInstantUTC(base.accessUntil) : 'not set'} → ${next.accessUntil ? fmtInstantUTC(next.accessUntil) : 'not set'}`);
+  if (base.recurrencePolicy !== next.recurrencePolicy) out.push(`Renewals: ${RECURRENCE_POLICY_COPY[base.recurrencePolicy].title} → ${RECURRENCE_POLICY_COPY[next.recurrencePolicy].title}`);
+  if (qtyWords(base.quantity) !== qtyWords(next.quantity)) out.push(`Quantity: ${qtyWords(base.quantity)} → ${qtyWords(next.quantity)}`);
+  return out;
+}
 
 /** F11: "rN" → N (0 for anything else). */
 export function revisionNumber(rev: string | undefined): number {
@@ -117,7 +140,7 @@ function build(d: IntentDraft, id: string, now: Instant): Built {
   };
 }
 
-export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initial, focusOnMount, previousRevision, saveNote }: IntentFormProps): ReactNode {
+export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initial, focusOnMount, previousRevision, saveNote, compareTo }: IntentFormProps): ReactNode {
   const id = useId();
   const [d, setD] = useState<IntentDraft>({
     budget: '', horizonEnd: '', accessUntil: '', recurrencePolicy: 'no_renewal_charge', quantityOp: 'none', quantityN: '1', ...initial,
@@ -227,6 +250,17 @@ export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initi
         <div className="sd-review" role="region" aria-label="Review your requirements">
           <p ref={reviewHeadingRef} tabIndex={-1}><strong>Please check these before confirming:</strong></p>
           <ul className="sd-list">{intentSummary({ ...preview, revision: 'preview', confirmedAt: clock() }).map((s) => <li key={s}>{s}</li>)}</ul>
+          {compareTo ? (() => {
+            const changes = intentChanges(compareTo.intent, preview);
+            return changes.length === 0
+              ? <p data-testid="intent-changes">No changes from your saved requirements (revision {compareTo.revision}).</p>
+              : (
+                <>
+                  <p>Changed for this check only, compared with your saved requirements (revision {compareTo.revision}):</p>
+                  <ul className="sd-list" data-testid="intent-changes">{changes.map((c) => <li key={c}>{c}</li>)}</ul>
+                </>
+              );
+          })() : null}
           <div className="sd-row">
             <button type="button" className="sd-button sd-button--primary" onClick={confirm}>Confirm requirements</button>
             <button type="button" className="sd-button sd-button--secondary" onClick={() => setStage('edit')}>Edit</button>

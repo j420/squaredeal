@@ -14,7 +14,13 @@
 import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import type { Instant, Intent } from '@sd/domain';
 import { TimeText, intentSummary } from '@sd/ui';
-import { canonicalJson, type ProfileHistory, type ProfileRevision, type ProfileStore } from '@sd/records';
+import { canonicalJson, type ProfileHistory, type ProfileRevision, type ProfileStore, type RecordsErrorCode } from '@sd/records';
+import { RECORDS_ERROR_TEXT } from './records-errors.js';
+
+/** The store, or why it could not be opened plus a keyless reset (same shape as App's ProfilesApi). */
+export type SavedRequirementsApi =
+  | { store: ProfileStore; reopen: () => Promise<ProfileStore> }
+  | { store: null; error: RecordsErrorCode; resetKeyless: () => Promise<void>; reopen: () => Promise<ProfileStore> };
 
 /** Same requirements (ignoring id, revision and confirmation time). */
 export function sameRequirements(a: Intent, b: Intent): boolean {
@@ -22,27 +28,28 @@ export function sameRequirements(a: Intent, b: Intent): boolean {
   return canonicalJson(strip(a)) === canonicalJson(strip(b));
 }
 
-export function SavedRequirements({ store: initial, reopen, intent, clock, onUse }: {
-  store: ProfileStore;
-  /** Opens a fresh store after a reset closed this one. */
-  reopen: () => Promise<ProfileStore>;
+export function SavedRequirements({ api, intent, clock, onUse }: {
+  api: SavedRequirementsApi;
   /** The requirements confirmed for the current check (null: none yet). */
   intent: Intent | null;
   clock: () => Instant;
   onUse: (rev: ProfileRevision) => void;
 }): ReactNode {
   const id = useId();
-  const [store, setStore] = useState(initial);
+  const reopen = api.reopen;
+  const [store, setStore] = useState<ProfileStore | null>(api.store);
+  /** Set while the store could not be opened: the typed reason (shown in words) and the keyless reset. */
+  const [openError, setOpenError] = useState<RecordsErrorCode | null>(api.store === null ? api.error : null);
   const [h, setH] = useState<ProfileHistory | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const reload = useCallback(() => { store.history().then((x) => { setH(x); setFailed(false); }, () => setFailed(true)); }, [store]);
+  const reload = useCallback(() => { if (store) store.history().then((x) => { setH(x); setFailed(false); }, () => setFailed(true)); }, [store]);
   useEffect(reload, [reload]);
 
   const save = (): void => {
-    if (!intent) return;
+    if (!intent || !store) return;
     setBusy(true); setNotice(null);
     store.saveRevision(intent, clock()).then(
       (r) => { setNotice(`Saved as revision ${r.n}.`); reload(); },
@@ -51,8 +58,10 @@ export function SavedRequirements({ store: initial, reopen, intent, clock, onUse
   };
   const reset = (): void => {
     setBusy(true); setNotice(null);
-    store.reset().then(
-      () => reopen().then((s) => { setStore(s); setNotice('Your saved requirements and their encryption key were deleted from this device.'); }, () => { setFailed(true); setNotice('Your saved requirements were deleted from this device.'); }),
+    // With an unusable store, delete without the key (nothing is read or decrypted).
+    const erase = store ? store.reset() : api.store === null ? api.resetKeyless() : Promise.reject(new Error('no store'));
+    erase.then(
+      () => reopen().then((s) => { setStore(s); setOpenError(null); setNotice('Your saved requirements and their encryption key were deleted from this device.'); }, () => { setFailed(true); setNotice('Your saved requirements were deleted from this device.'); }),
       () => setNotice('Your saved requirements could not be deleted.'),
     ).finally(() => { setBusy(false); setPending(false); });
   };
@@ -61,11 +70,14 @@ export function SavedRequirements({ store: initial, reopen, intent, clock, onUse
   const earlier = h?.state === 'ok' ? h.revisions.slice(0, -1).reverse() : [];
   const unchanged = intent && current ? sameRequirements(intent, current.intent) : false;
   return (
-    <section className="sd-card sd-profile" aria-labelledby={`${id}-h`}>
+    <section className="sd-card sd-saved-requirements" aria-labelledby={`${id}-h`}>
       <h2 className="sd-card__title" id={`${id}-h`}>Saved requirements</h2>
       <p className="sd-muted">Kept encrypted on this device only. They are never used for a check unless you fill them in and confirm them for that check.</p>
       {failed ? <p role="status">Saved requirements can&rsquo;t be used right now.</p> : null}
-      {h === null && !failed ? <p className="sd-muted">Loading…</p> : null}
+      {openError !== null ? (
+        <p role="status" data-testid="profile-open-failed">Saved requirements can&rsquo;t be opened on this device ({RECORDS_ERROR_TEXT[openError]}), so none are used. You can delete them and start again.</p>
+      ) : null}
+      {h === null && !failed && openError === null ? <p className="sd-muted">Loading…</p> : null}
       {h?.state === 'unreadable' ? (
         <p role="status" data-testid="profile-unreadable">Your saved requirements could not be read, so they are not used. Delete them to start again.</p>
       ) : null}
@@ -90,7 +102,7 @@ export function SavedRequirements({ store: initial, reopen, intent, clock, onUse
           </ol>
         </details>
       ) : null}
-      {h && (h.state === 'unreadable' || h.current !== null) ? (
+      {openError !== null || (h && (h.state === 'unreadable' || h.current !== null)) ? (
         pending ? (
           <p>
             <span>Delete your saved requirements and their history from this device? This can&rsquo;t be undone.</span>{' '}

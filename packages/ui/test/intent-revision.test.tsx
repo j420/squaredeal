@@ -9,7 +9,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
 import { money, type Instant, type Intent } from '@sd/domain';
 import { evaluate } from '@sd/engine';
-import { DecisionFlow, draftFromIntent, revisionNumber, type IntentDraft } from '../src/index.js';
+import { DecisionFlow, draftFromIntent, intentChanges, revisionNumber, type IntentDraft } from '../src/index.js';
 import { B_NOW, caseBOffer, caseBPlan, obs } from '../../engine/test/fixtures.js';
 
 afterEach(cleanup);
@@ -20,7 +20,7 @@ const confirm = (): void => {
   fireEvent.click(screen.getByRole('button', { name: 'Confirm requirements' }));
 };
 
-function Host({ onIntent, prefill }: { onIntent: (i: Intent) => void; prefill?: { key: string; draft: Partial<IntentDraft>; intentId: string; note: string } | null }): ReactNode {
+function Host({ onIntent, prefill }: { onIntent: (i: Intent) => void; prefill?: { key: string; draft: Partial<IntentDraft>; intentId: string; note: string; base?: { revision: number; intent: Intent } } | null }): ReactNode {
   const [intent, setIntent] = useState<Intent | null>(null);
   return (
     <DecisionFlow capture={{ kind: 'none' }} intent={intent} local={{ kind: 'rules' }} pack={null} privacyEvents={[]} clock={clock}
@@ -78,5 +78,35 @@ describe('F11 per-purchase override (pre-fill)', () => {
     expect(onIntent).toHaveBeenCalledTimes(1);
     expect(onIntent.mock.calls[0]![0]).toMatchObject({ id: 'intent_saved_p1', revision: 'r1', maxTotal: { currency: 'USD', minor: '1000' }, quantity: { op: 'le', n: 3 }, recurrencePolicy: 'recurring_ok' });
     expect(base.maxTotal).toEqual(money('USD', 432109n)); // the base is not mutated
+  });
+
+  it('intentChanges lists exactly the fields that differ (exact money and instants); [] when nothing differs', () => {
+    expect(intentChanges(base, base)).toEqual([]);
+    expect(intentChanges(base, { ...base, maxTotal: money('USD', 432109n) })).toEqual([]); // equal value, other object
+    const { maxTotal: _m, ...noBudget } = base;
+    void _m;
+    expect(intentChanges(base, { ...noBudget, recurrencePolicy: 'no_renewal_charge', quantity: { op: 'eq', n: 3 }, accessUntil: undefined as never })).toEqual([
+      'Budget: $4,321.09 → no limit',
+      'Access until: 2 Jan 2027, 03:04:05 UTC → not set',
+      'Renewals: Renewing is fine → No renewal charge',
+      'Quantity: at most 3 → exactly 3',
+    ]);
+    expect(intentChanges(base, { ...base, maxTotal: money('USD', 432110n), horizonEnd: '2027-12-01T00:00:01Z' })).toEqual([
+      'Budget: $4,321.09 → $4,321.10',
+      'Check charges up to: 1 Dec 2027, 00:00 UTC → 1 Dec 2027, 00:00:01 UTC',
+    ]);
+  });
+
+  it('at review the form lists what changed versus the saved revision, or says nothing changed', () => {
+    const onIntent = vi.fn<(i: Intent) => void>();
+    const { unmount } = render(<Host onIntent={onIntent} prefill={{ key: 'p1', draft: draftFromIntent(base), intentId: 'intent_saved_p1', note: 'n', base: { revision: 1, intent: base } }} />);
+    setField('Check charges up to (UTC)', '2027-12-01T00:00');
+    fireEvent.click(screen.getByRole('button', { name: 'Review requirements' }));
+    expect(screen.getByTestId('intent-changes').textContent).toBe('No changes from your saved requirements (revision 1).');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    setField('Most you want to pay in total (US dollars, optional)', '');
+    fireEvent.click(screen.getByRole('button', { name: 'Review requirements' }));
+    expect([...screen.getByTestId('intent-changes').querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Budget: $4,321.09 → no limit']);
+    unmount();
   });
 });

@@ -151,6 +151,9 @@ class EncryptedProfileStore implements ProfileStore {
 export async function openProfileStore(opts: { deleteTimeoutMs?: number } = {}): Promise<ProfileStore> {
   if (typeof globalThis.crypto?.subtle === 'undefined' || typeof CryptoKey === 'undefined') throw new RecordsError('crypto_unavailable', 'WebCrypto unavailable');
   if (typeof indexedDB === 'undefined') throw new RecordsError('idb_unavailable', 'IndexedDB unavailable');
+  // Probe WebCrypto BEFORE touching IndexedDB: if a key cannot be made, no (empty) database is created.
+  // The fresh key is used only when the database has none yet.
+  const fresh = await generateStorageKey();
   let db: IDBPDatabase;
   try {
     db = await openDB(PROFILE_DB, PROFILE_DB_VERSION, {
@@ -169,8 +172,7 @@ export async function openProfileStore(opts: { deleteTimeoutMs?: number } = {}):
   try {
     let rec = await db.get('keyRecords', KEY_ID) as { id: string; key: unknown } | undefined;
     if (!rec) {
-      const key = await generateStorageKey();
-      try { await db.add('keyRecords', { id: KEY_ID, key, createdEnvVersion: ENV_VERSION }); } catch { /* another context won the race */ }
+      try { await db.add('keyRecords', { id: KEY_ID, key: fresh, createdEnvVersion: ENV_VERSION }); } catch { /* another context won the race */ }
       rec = await db.get('keyRecords', KEY_ID) as { id: string; key: unknown } | undefined;
     }
     if (!rec || !isUsableKey(rec.key)) throw new RecordsError('key_unavailable', 'stored key missing or unusable');
@@ -180,4 +182,30 @@ export async function openProfileStore(opts: { deleteTimeoutMs?: number } = {}):
     if (e instanceof RecordsError) throw e;
     throw new RecordsError('key_unavailable', e instanceof Error ? e.name : 'key setup failed');
   }
+}
+
+/**
+ * Keyless reset of saved requirements (F11): for when the store cannot be opened (for example the
+ * stored key is missing or unusable). Clears whatever stores exist and deletes the database; never
+ * reads or decrypts anything. Resolves when the database is gone; rejects with 'delete_blocked'
+ * when another open view keeps it (its data is cleared by then).
+ */
+export async function resetProfileStorage(opts: { deleteTimeoutMs?: number } = {}): Promise<void> {
+  if (typeof indexedDB === 'undefined') throw new RecordsError('idb_unavailable', 'IndexedDB unavailable');
+  const names = (await indexedDB.databases?.() ?? []).map((d) => d.name);
+  if (names.includes(PROFILE_DB)) {
+    try {
+      const db = await openDB(PROFILE_DB);
+      const stores = Array.from(db.objectStoreNames);
+      if (stores.length > 0) {
+        const tx = db.transaction(stores, 'readwrite');
+        await Promise.all(stores.map((n) => tx.objectStore(n).clear()));
+        await tx.done;
+      }
+      db.close();
+    } catch { /* deletion below is what counts */ }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const blocked = new Promise<never>((_, ko) => { timer = setTimeout(() => ko(new RecordsError('delete_blocked', 'another open view blocks deletion; data was cleared')), opts.deleteTimeoutMs ?? 5000); });
+  try { await Promise.race([deleteDB(PROFILE_DB), blocked]); } finally { clearTimeout(timer); }
 }

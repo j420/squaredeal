@@ -17,7 +17,7 @@ import { IntentSchema, type Intent } from '@sd/domain';
 import { EphemeralRecordStore, type ProfileHistory, type ProfileRevision, type ProfileStore } from '@sd/records';
 import { PanelController } from '../src/panel/controller.js';
 import { capturePort, extractPort, merchantKeyFor } from '../src/panel/adapters.js';
-import { App, PrivacyLog, type TabTargetApi } from '../src/panel/App.js';
+import { App, PrivacyLog, type ProfilesApi, type TabTargetApi } from '../src/panel/App.js';
 
 const NOW = '2026-11-26T00:00:00Z';
 const REV1 = `sha256:${'1'.repeat(64)}`;
@@ -65,7 +65,7 @@ class MemoryProfiles implements ProfileStore {
   close(): void { this.closed = true; }
 }
 
-function setup(snips: S[] = FULL, profiles: MemoryProfiles | null = new MemoryProfiles()) {
+function setup(snips: S[] = FULL, profiles: MemoryProfiles | null = new MemoryProfiles(), api?: ProfilesApi) {
   const page = capture(snips);
   const orchestrator = { captureActiveTab: async () => page, onRevisionChanged: () => () => undefined };
   const target: TabTargetApi = { mode: 'side_panel', picked: null, listTabs: async () => [] };
@@ -76,7 +76,7 @@ function setup(snips: S[] = FULL, profiles: MemoryProfiles | null = new MemoryPr
   const r = createRoot(host);
   root = r;
   act(() => r.render(<StrictMode><App controller={controller} local={null} privacy={new PrivacyLog()} target={target} records={records} clock={() => NOW}
-    profiles={profiles ? { store: profiles, reopen: async () => { const n = new MemoryProfiles(); reopened.push(n); return n; } } : null} /></StrictMode>));
+    profiles={api ?? (profiles ? { store: profiles, reopen: async () => { const n = new MemoryProfiles(); reopened.push(n); return n; } } : null)} /></StrictMode>));
   return { controller, records, el: host, profiles };
 }
 
@@ -185,5 +185,35 @@ describe('F11 panel: saved requirements (persistent scope; test double store)', 
     await vi.waitFor(async () => { await flush(); expect(text(card(el))).toContain('None saved.'); }, WAIT);
     // The confirmed intent of this check is untouched by deleting the saved one.
     expect(controller.state.phase === 'ready' && controller.state.intent?.maxTotal?.minor).toBe('0');
+  });
+
+  it('an unusable profile store is shown as failed with its reason, never used, and a keyless reset recovers', async () => {
+    const resetKeyless = vi.fn(async () => undefined);
+    const fresh = new MemoryProfiles();
+    const { el } = setup(FULL, null, { store: null, error: 'key_unavailable', resetKeyless, reopen: async () => fresh });
+    const c = card(el);
+    expect(text(c.querySelector('[data-testid="profile-open-failed"]')!)).toBe('Saved requirements can’t be opened on this device (the encryption key could not be created or read), so none are used. You can delete them and start again.');
+    expect(buttons(c, 'Use my saved requirements for this check')).toHaveLength(0);
+    expect(buttons(c, 'Save these requirements as my default')).toHaveLength(0);
+    await click(button(c, 'Delete saved requirements'));
+    expect(resetKeyless).not.toHaveBeenCalled();
+    await click(button(c, 'Delete permanently'));
+    await vi.waitFor(async () => { await flush(); expect(text(card(el))).toContain('None saved.'); }, WAIT);
+    expect(resetKeyless).toHaveBeenCalledTimes(1);
+    expect(card(el).querySelector('[data-testid="profile-open-failed"]')).toBeNull();
+  });
+
+  it('"Delete all records" says plainly that saved requirements are kept, and keeps them', async () => {
+    const { el, controller, profiles } = setup();
+    await checkPage(el, controller);
+    await confirmWith(el, '0.00');
+    await click(button(card(el), 'Save these requirements as my default'));
+    await vi.waitFor(async () => { await flush(); expect(profiles!.revs).toHaveLength(1); }, WAIT);
+    await click(button(el, 'Delete all records'));
+    expect(text(el)).toContain('Saved requirements are not affected (delete them under “Saved requirements”).');
+    await click(button(el, 'Delete all permanently'));
+    await vi.waitFor(async () => { await flush(); expect(text(el)).toContain('All records were deleted from this panel.'); }, WAIT);
+    expect(profiles!.revs).toHaveLength(1);
+    expect(profiles!.resets).toBe(0);
   });
 });

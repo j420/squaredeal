@@ -18,6 +18,7 @@ import { scanPatterns } from '@sd/extract';
 import { DecisionFlow, draftFromIntent, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
 import { createReceiptRecord, randomId, type ProfileRevision, type ProfileStore, type RecordStore, type RecordsErrorCode } from '@sd/records';
 import { SavedRequirements } from './SavedRequirements.js';
+import { RECORDS_ERROR_TEXT } from './records-errors.js';
 import { SaveRecordPreview, observationFrom, selectedEvidence, type SaveSelection } from './SaveRecordPreview.js';
 import type { PanelController, PanelState } from './controller.js';
 import { observeRecords } from './observed-records.js';
@@ -97,6 +98,14 @@ export class PrivacyLog {
   };
 }
 
+/**
+ * F11: the saved-requirements store, or (store null) why it could not be opened plus a keyless reset
+ * (@sd/records resetProfileStorage) so an unusable key never leaves the user stuck.
+ */
+export type ProfilesApi =
+  | { store: ProfileStore; reopen: () => Promise<ProfileStore> }
+  | { store: null; error: RecordsErrorCode; resetKeyless: () => Promise<void>; reopen: () => Promise<ProfileStore> };
+
 export type TabChoice = { id: number; title: string; origin: string | null };
 
 /**
@@ -131,7 +140,7 @@ export type AppProps = {
    * F11 saved requirements (encrypted, on this device). Provided only when encrypted persistence is
    * on (never in a release build until owner G4); omitted → no card, nothing saved.
    */
-  profiles?: { store: ProfileStore; reopen: () => Promise<ProfileStore> } | null;
+  profiles?: ProfilesApi | null;
   /** F32 "Untick add-on (preview)"; omitted → the card is not shown. */
   disarm?: DisarmApi | null;
   /** F25 "Show on page"; omitted → no "Show on page" buttons render. */
@@ -216,17 +225,7 @@ export { packInput, packTestsInput } from './pack-view.js';
 
 type SaveState = { kind: 'idle' } | { kind: 'choosing' } | { kind: 'saving' } | { kind: 'saved'; count: number } | { kind: 'failed'; reason: string };
 
-/** F33: plain words for why encrypted storage could not be opened (a typed code only; never error text or data). */
-export const RECORDS_ERROR_TEXT: Readonly<Record<RecordsErrorCode, string>> = {
-  crypto_unavailable: 'this browser did not offer the encryption Square Deal needs',
-  idb_unavailable: 'this browser did not offer on-device storage',
-  open_failed: 'on-device storage could not be opened',
-  key_unavailable: 'the encryption key could not be created or read',
-  schema: 'stored data was not readable', integrity: 'stored data was not readable', decrypt_failed: 'stored data was not readable',
-  unsupported_version: 'stored data is from a newer version', exists: 'a record already exists', not_found: 'a record was not found',
-  simulated_rejected: 'simulated data was refused', id_conflict: 'a record conflicted', write_failed: 'writing failed',
-  conflict_retry_exhausted: 'writing failed', store_closed: 'storage was closed', delete_blocked: 'deleting was blocked',
-};
+export { RECORDS_ERROR_TEXT } from './records-errors.js';
 
 /** Two-click "Delete all records" (F33): crypto-erases the encrypted store, or empties the in-memory one. */
 function DeleteAllRecords({ records, onDone }: { records: RecordStore; onDone: (msg: string) => void }): ReactNode {
@@ -235,7 +234,7 @@ function DeleteAllRecords({ records, onDone }: { records: RecordStore; onDone: (
   if (!pending) return <button type="button" className="sd-button sd-button--secondary" onClick={() => setPending(true)}>Delete all records</button>;
   return (
     <p>
-      <span>Delete every saved record from this device? This can&rsquo;t be undone.</span>{' '}
+      <span>Delete every saved record from this device? This can&rsquo;t be undone. Saved requirements are not affected (delete them under &ldquo;Saved requirements&rdquo;).</span>{' '}
       <button type="button" className="sd-button" disabled={busy} onClick={() => {
         setBusy(true);
         records.deleteAll().then(
@@ -255,12 +254,12 @@ export function App({ controller, local, privacy, target, records: initialRecord
   const events = useSyncExternalStore(privacy.subscribe, privacy.snapshot);
   const [intent, setIntent] = useState<Intent | null>(null);
   /** F11 per-purchase override: pre-fill from a saved revision (the user still confirms for this check). */
-  const [prefill, setPrefill] = useState<{ key: string; draft: ReturnType<typeof draftFromIntent>; intentId: string; note: string } | null>(null);
+  const [prefill, setPrefill] = useState<{ key: string; draft: ReturnType<typeof draftFromIntent>; intentId: string; note: string; base: { revision: number; intent: Intent } } | null>(null);
   const prefillSeq = useRef(0);
   const applySaved = (rev: ProfileRevision): void => {
     prefillSeq.current += 1;
     setPrefill({
-      key: `p${rev.n}.${prefillSeq.current}`, draft: draftFromIntent(rev.intent), intentId: `intent_saved_p${rev.n}`,
+      key: `p${rev.n}.${prefillSeq.current}`, draft: draftFromIntent(rev.intent), intentId: `intent_saved_p${rev.n}`, base: { revision: rev.n, intent: rev.intent },
       note: `Filled in from your saved requirements (revision ${rev.n}). Review and confirm them for this check. Changes here apply to this check only and don’t change what is saved.`,
     });
   };
@@ -364,7 +363,7 @@ export function App({ controller, local, privacy, target, records: initialRecord
         <summary>Use a policy pack file (optional)</summary>
         <PackImport api={controller} applied={importApplied} onChange={() => setPackTick((n) => n + 1)} />
       </details>
-      {profiles ? <SavedRequirements store={profiles.store} reopen={profiles.reopen} intent={intent} clock={clock} onUse={applySaved} /> : null}
+      {profiles ? <SavedRequirements api={profiles} intent={intent} clock={clock} onUse={applySaved} /> : null}
       {target.mode === 'full_tab' ? <TabPicker target={target} onPick={() => setPickTick((n) => n + 1)} /> : null}
       {modelNote ? <p className="sd-muted sd-panel__note">On-device AI: {modelNote}</p> : null}
       {showOnPage ? <p className="sd-muted sd-panel__note" role="status" data-testid="show-on-page-status">{showStatus ?? ''}</p> : null}

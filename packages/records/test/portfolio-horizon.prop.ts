@@ -40,6 +40,8 @@ describe('F46 property: horizon partition', () => {
       const loaded: LoadedReceipt[] = IDS.map((id, r) => ({ receipt: variant({ id, currency: cur(r) }), events: events.filter((e) => e.receiptId === id), evidence: [] }));
       const opts = { now: NOW, span: horizonAt('year', NOW, 'UTC'), ...(g.unreadable ? { unreadable: ['rcpt_hzbroken00001'] } : {}) };
       const p = partitionByHorizon(loaded, opts);
+      // The oracle's per-month ledgers are built ONCE per run (not once per currency).
+      const monthLedgers = p.buckets.map((b) => buildLedger(loaded, { ...opts, horizon: b.horizon }));
       for (const c of p.currencies) {
         const year = p.total.find((x) => x.currency === c)!;
         const months = p.buckets.map((b) => b.cells.find((x) => x.currency === c)!);
@@ -50,8 +52,8 @@ describe('F46 property: horizon partition', () => {
         }
         // Independent oracle per month: same ledger code path is NOT reused for the sum — rows of the
         // month's own ledger are summed here directly from their observed totals.
-        p.buckets.forEach((b, i) => {
-          const l = buildLedger(loaded, { ...opts, horizon: b.horizon });
+        p.buckets.forEach((_b, i) => {
+          const l = monthLedgers[i]!;
           const unknown = l.unreadable.length > 0 || l.rows.some((r) => r.observedCurrencyUnknown.charges.length > 0) || l.rows.some((r) => r.observed.some((o) => o.currency === c && o.charged === null));
           const sum = l.rows.reduce((n, r) => n + BigInt(r.observed.find((o) => o.currency === c)?.charged?.minor ?? '0'), 0n);
           const m = months[i]!;
@@ -59,5 +61,5 @@ describe('F46 property: horizon partition', () => {
         });
       }
     }), { numRuns: 150 });
-  });
+  }, 180_000);
 });

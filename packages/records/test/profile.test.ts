@@ -7,7 +7,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { openDB } from 'idb';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { money } from '@sd/domain';
-import { PROFILE_DB, RecordsError, openProfileStore } from '../src/index.js';
+import { PROFILE_DB, RecordsError, openProfileStore, resetProfileStorage } from '../src/index.js';
 import { intentOf } from './fixtures.js';
 
 beforeEach(() => { globalThis.indexedDB = new IDBFactory(); });
@@ -110,5 +110,35 @@ describe('F11 encrypted profile store', () => {
     const u = await openProfileStore();
     expect((await u.history()).state).toBe('ok');
     u.close();
+  });
+
+  it('crypto failure creates no profile database at all', async () => {
+    const realSubtle = Object.getOwnPropertyDescriptor(globalThis.crypto, 'subtle');
+    const fake = Object.create(crypto.subtle) as SubtleCrypto;
+    Object.defineProperty(fake, 'generateKey', { value: () => Promise.reject(new DOMException('no', 'NotSupportedError')) });
+    Object.defineProperty(globalThis.crypto, 'subtle', { value: fake, configurable: true });
+    try {
+      await expect(openProfileStore()).rejects.toMatchObject({ code: 'crypto_unavailable' });
+      expect((await indexedDB.databases()).map((d) => d.name)).not.toContain(PROFILE_DB);
+    } finally {
+      // `subtle` is normally an inherited getter: drop the own override, or restore an own one.
+      if (realSubtle) Object.defineProperty(globalThis.crypto, 'subtle', realSubtle); else delete (globalThis.crypto as { subtle?: unknown }).subtle;
+    }
+  });
+
+  it('keyless reset: an unusable stored key blocks opening; resetProfileStorage deletes everything without the key', async () => {
+    const s = await openProfileStore();
+    await s.saveRevision(A, T1);
+    s.close();
+    const db = await openDB(PROFILE_DB);
+    await db.put('keyRecords', { id: 'k1', key: 'not-a-key' });
+    db.close();
+    await expect(openProfileStore()).rejects.toMatchObject({ code: 'key_unavailable' });
+    await resetProfileStorage();
+    expect((await indexedDB.databases()).map((d) => d.name)).not.toContain(PROFILE_DB);
+    const t = await openProfileStore();
+    expect(await t.history()).toEqual({ state: 'ok', revisions: [], current: null });
+    t.close();
+    await resetProfileStorage(); // also fine when it is open elsewhere-free and empty
   });
 });

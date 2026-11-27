@@ -205,6 +205,9 @@ describe('F11 (WP4): changing the requirements on one captured page changes the 
   let spies: Spied[] = [];
   let net: Spied[] = [];
   let sendMessage: Spied;
+  let urlAttrs: Spied;
+  let eventSource: Spied;
+  let hadEventSource = false, savedEventSource: unknown;
   const g = globalThis as unknown as { chrome?: unknown; indexedDB?: unknown };
   let savedChrome: unknown, savedIdb: unknown, hadChrome = false, hadIdb = false;
   beforeEach(() => {
@@ -215,6 +218,18 @@ describe('F11 (WP4): changing the requirements on one captured page changes the 
     const storage = { local: area(), session: area(), sync: area() };
     // F11 "no profile is uploaded": every outbound channel a page script has is a counted spy.
     sendMessage = vi.fn(async () => undefined);
+    // setAttribute is used by React for every attribute: count only URL-bearing ones.
+    const setAttr = Element.prototype.setAttribute;
+    const urlCalls: unknown[] = [];
+    urlAttrs = { mock: { calls: urlCalls } };
+    vi.spyOn(Element.prototype, 'setAttribute').mockImplementation(function (this: Element, n: string, v: string) {
+      if (/^(src|srcset|href|action|formaction|ping|data|poster)$/i.test(n)) urlCalls.push([n, v]);
+      return setAttr.call(this, n, v);
+    });
+    // jsdom has no EventSource: install a counted stub so a stream could not go unseen.
+    hadEventSource = 'EventSource' in globalThis; savedEventSource = (globalThis as { EventSource?: unknown }).EventSource;
+    eventSource = vi.fn();
+    (globalThis as { EventSource?: unknown }).EventSource = eventSource;
     g.chrome = { storage, runtime: { sendMessage } };
     net = [
       vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('fetch must not be called'); }),
@@ -223,6 +238,15 @@ describe('F11 (WP4): changing the requirements on one captured page changes the 
       ...(typeof navigator.sendBeacon === 'function' ? [vi.spyOn(navigator, 'sendBeacon')] : []),
       ...(typeof WebSocket === 'function' ? [vi.spyOn(globalThis, 'WebSocket' as never)] : []),
       sendMessage,
+      // Element-based beacons: an image/script/link URL, a form submission, a new window, a stream.
+      vi.spyOn(HTMLImageElement.prototype, 'src', 'set'),
+      vi.spyOn(HTMLScriptElement.prototype, 'src', 'set'),
+      vi.spyOn(HTMLAnchorElement.prototype, 'href', 'set'),
+      vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => undefined),
+      vi.spyOn(HTMLFormElement.prototype, 'requestSubmit').mockImplementation(() => undefined),
+      vi.spyOn(window, 'open').mockImplementation(() => null),
+      urlAttrs,
+      eventSource,
     ];
     const idb = { open: vi.fn(() => { throw new Error('indexedDB.open must not be called'); }) };
     g.indexedDB = idb;
@@ -236,6 +260,7 @@ describe('F11 (WP4): changing the requirements on one captured page changes the 
     vi.restoreAllMocks();
     if (hadChrome) g.chrome = savedChrome; else delete g.chrome;
     if (hadIdb) g.indexedDB = savedIdb; else delete g.indexedDB;
+    if (hadEventSource) (globalThis as { EventSource?: unknown }).EventSource = savedEventSource; else delete (globalThis as { EventSource?: unknown }).EventSource;
   });
   const writes = (): number => spies.reduce((n, s) => n + s.mock.calls.length, 0);
 

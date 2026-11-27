@@ -12,3 +12,16 @@ Each closed clause was checked by breaking the implementation and running its te
 - F11 panel card (panel-profile.test.tsx): "use saved" applies intent directly → 1; confirm auto-saves → 2; prefill not passed → 1; delete one-click → 1.
 - F11 e2e control (records-restart.spec.ts): profile store opened without the opt-in → "F11 control" fails. Restored → pass.
 - F11 e2e egress canary (panel-evidence.spec.ts): NOT mutation-checked — the extension CSP blocks any connect before the sink, so an injected upload cannot reach it; the jsdom spy test is the mutation-checked layer.
+
+## Review follow-up (review of e32b801)
+- B1 F16: no runtime producer of offer.scope.region exists (compile.ts/WP3, pack hints, unreviewed shipped pack); option (b) taken — STATUS says "contract only", clause stays partly. No new test claimed for the runtime path.
+- N1 F11 egress spies (panel-app.test.tsx): each leak injected into onIntentConfirmed now fails the test — Image().src, setAttribute('src'), window.open, EventSource, form.submit (5/5). The real-Chromium canary remains an unmutated absence oracle (CSP blocks before the sink).
+- N2 key probe before openDB: reverting to the lazy key → store.test.ts (no sd-private after crypto failure) and profile.test.ts fail (2), and the real-Chromium 'key generation refused' spec fails (sd-private present).
+- N3 delete-all: re-inserted old envelopes must read as unreadable (records-restart.spec.ts); passes only because the key was erased.
+- N4 profile failed state: keyless reset unused → 2 fail; no delete control while failed → 1 fail (panel-profile.test.tsx).
+- N5 override diff: budget diff dropped → 2 fail; compareTo not passed → 1 fail (intent-revision.test.tsx); real Chromium asserts the diff lines and a changed decision.
+- N6 depcruise reachable: draft.ts → store.ts mutation now flagged (studio main/CaseFile → store/envelope/idb).
+- N7 persistence gate: gate ignores the flag → 1 fail; control default not off → 2 fail (records-persist-gate.test.ts); real negative: control built with SD_RECORDS_PERSIST=1 → verify:release "control: FAIL (records persistence)".
+- N8 horizon property: oracle ledgers built once per run, explicit 180 s timeout, same assertions and 150 runs (7.0 s → 5.4 s).
+
+Suite after the review fixes (this worktree, base 55123db unchanged): typecheck/lint/check:boundaries/check:secrets 0; build OK; vitest --maxWorkers=2 2126 passed / 2 skipped; property 53/53; Playwright --workers=2 634 passed / 2 skipped (WP3-gated F10) / 0 flaky — only ✘ are the 2 declared test.fail F28 known gaps; security 21/21; verify:release: control recordsPersist off + no sd-profile (OK), security report OK, test OK, release BLOCKED (owner config) → exit 1 as before.

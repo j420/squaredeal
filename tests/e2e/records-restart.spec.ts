@@ -313,13 +313,43 @@ test('F33 delete all (TEST build opt-in): crypto-erases every record and the key
     return n;
   });
   expect(keyBefore).toBe(1);
+  // Keep a copy of the stored (encrypted) record envelopes, made under the OLD key.
+  const copied = await panel.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((res, rej) => { const r = indexedDB.open('sd-private'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const out: Record<string, unknown[]> = {};
+    for (const st of ['receipts', 'heads', 'evidence', 'events']) out[st] = await new Promise<unknown[]>((res) => { const r = db.transaction(st).objectStore(st).getAll(); r.onsuccess = () => res(r.result as unknown[]); });
+    db.close();
+    (globalThis as { __sdOld?: unknown }).__sdOld = out;
+    return out.receipts!.length;
+  });
+  expect(copied).toBe(1);
   await panel.getByRole('button', { name: 'Delete all records' }).click();
+  await expect(panel.getByText('Saved requirements are not affected', { exact: false })).toBeVisible();
   await panel.getByRole('button', { name: 'Delete all permanently' }).click();
   await expect(panel.getByText('All records and their encryption key were deleted from this device.')).toBeVisible();
   await expect(panel.getByRole('region', { name: 'My subscriptions' }).getByText('No saved records yet.')).toBeVisible();
   expect((await rawIdb(panel)).receipts).toBe(0);
+  // Crypto-erase: the old key is gone. Putting the old ciphertext back gives an UNREADABLE record
+  // (the reopened store has a new key), never the old data.
+  await panel.evaluate(async () => {
+    const old = (globalThis as { __sdOld?: Record<string, unknown[]> }).__sdOld!;
+    const db = await new Promise<IDBDatabase>((res, rej) => { const r = indexedDB.open('sd-private'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const tx = db.transaction(['receipts', 'heads', 'evidence', 'events'], 'readwrite');
+    for (const [st, rows] of Object.entries(old)) for (const row of rows) tx.objectStore(st).put(row);
+    await new Promise<void>((res) => { tx.oncomplete = () => res(); });
+    db.close();
+  });
+  await panel.reload();
+  const ledger = panel.getByRole('region', { name: 'My subscriptions' });
+  await expect(ledger.getByText('One saved record could not be read, so every total below is unknown.')).toBeVisible({ timeout: 10_000 });
+  await expect(ledger.locator('.sd-ledger__record')).toHaveCount(0);
+  const bad = ledger.locator('.sd-ledger__unreadable');
+  await bad.getByRole('button', { name: 'Delete this record' }).click();
+  await bad.getByRole('button', { name: 'Delete permanently' }).click();
+  await expect(ledger.getByText('No saved records yet.')).toBeVisible();
   // The panel reopened a fresh encrypted store (a new key): saving works again.
-  await checkPage(panel, false);
+  await openFixture(env, FIXTURE);
+  await checkPage(panel, true);
   await saveDefault(panel, 1);
   expect((await rawIdb(panel)).receipts).toBe(1);
   expect(errors).toEqual([]);
@@ -338,6 +368,31 @@ test('F33 crypto/storage failure with the opt-in: ephemeral only, the panel says
   const other = await env.ctx.newPage();
   await other.goto(`chrome-extension://${env.id}/panel.html`);
   expect((await rawIdb(other)).receipts).toBe(1);
+  expect(errors).toEqual([]);
+});
+
+test('F33 crypto failure in real Chromium (IndexedDB present, key generation refused): ephemeral with the reason, in-memory save works, no database or web storage written', async () => {
+  const env = await restart(); // fresh browser process on the shared profile
+  // Baseline taken here: remove any earlier databases so "absent" is meaningful.
+  const baseline = await env.harness.evaluate(async () => {
+    for (const n of ['sd-private', 'sd-profile']) await new Promise<void>((res) => { const r = indexedDB.deleteDatabase(n); r.onsuccess = () => res(); r.onerror = () => res(); r.onblocked = () => res(); });
+    return (await indexedDB.databases()).map((d) => d.name ?? '');
+  });
+  expect(baseline).not.toContain('sd-private');
+  expect(baseline).not.toContain('sd-profile');
+  await openFixture(env, FIXTURE);
+  const { panel, errors } = await openPanel(env, '?sdPersistRecords=1',
+    'SubtleCrypto.prototype.generateKey = function () { return Promise.reject(new DOMException("refused by the test", "NotSupportedError")); };');
+  await expect(panel.getByTestId('records-ephemeral-reason')).toHaveText('Encrypted on-device storage could not be used (this browser did not offer the encryption Square Deal needs), so records are kept in this panel’s memory only and are gone when it closes. Nothing is written to disk, encrypted or not.');
+  await expect(panel.getByRole('region', { name: 'Saved requirements' })).toHaveCount(0);
+  await checkPage(panel, true);
+  await saveDefault(panel, 1);
+  await expect(panel.getByRole('region', { name: 'My subscriptions' }).locator('.sd-ledger__record')).toHaveCount(1);
+  const after = await panel.evaluate(async () => ({ dbs: (await indexedDB.databases()).map((d) => d.name ?? ''), local: localStorage.length, session: sessionStorage.length }));
+  expect(after.dbs).not.toContain('sd-private');
+  expect(after.dbs).not.toContain('sd-profile');
+  expect(after.local).toBe(0);
+  expect(after.session).toBe(0);
   expect(errors).toEqual([]);
 });
 
@@ -400,16 +455,32 @@ test('F11 (TEST build opt-in): saved requirements are encrypted, survive a brows
   await expect(current).toContainText('Pay at most $4,321.09 in total.');
   // Nothing is applied by itself: the form is empty until the user asks for the saved values.
   await expect(p2.getByLabel('Most you want to pay in total (US dollars, optional)')).toHaveValue('');
+  // Check the page, then use the saved base as is: the decision for the saved requirements.
+  const pick = p2.getByRole('combobox', { name: 'Tab to check' });
+  await p2.getByRole('button', { name: 'Refresh tab list' }).click();
+  await pick.selectOption({ label: (await pick.locator('option', { hasText: TITLE }).textContent()) ?? '' });
+  await p2.getByRole('button', { name: 'Check this page', exact: true }).click();
+  await expect(p2.getByText(`Read: ${TITLE}`)).toBeVisible({ timeout: 15_000 });
   await profileCard(p2).getByRole('button', { name: 'Use my saved requirements for this check' }).click();
   await expect(p2.getByText('Filled in from your saved requirements (revision 1).', { exact: false })).toBeVisible();
   await expect(p2.getByLabel('Most you want to pay in total (US dollars, optional)')).toHaveValue('4321.09');
   await expect(p2.getByLabel('Check charges up to (UTC)')).toHaveValue('2027-12-01T13:37');
-  // Override for this check only: no budget, renewals fine.
+  await p2.getByRole('button', { name: 'Review requirements' }).click();
+  await expect(p2.getByTestId('intent-changes')).toHaveText('No changes from your saved requirements (revision 1).');
+  await p2.getByRole('button', { name: 'Confirm requirements' }).click();
+  const pill = p2.locator('.sd-crash .sd-card__head .sd-pill__word').first();
+  await expect(pill).toBeVisible({ timeout: 15_000 });
+  const pillBase = ((await pill.textContent()) ?? '').trim();
+  // Override for this check only: no budget, renewals fine. The review lists each change.
+  await profileCard(p2).getByRole('button', { name: 'Use my saved requirements for this check' }).click();
   await p2.getByLabel('Most you want to pay in total (US dollars, optional)').fill('');
   await p2.getByLabel('Renewing is fine').check();
   await p2.getByRole('button', { name: 'Review requirements' }).click();
+  await expect(p2.getByTestId('intent-changes').locator('li')).toHaveText(['Budget: $4,321.09 → no limit', 'Renewals: No renewal charge → Renewing is fine']);
   await p2.getByRole('button', { name: 'Confirm requirements' }).click();
   await expect(p2.getByRole('region', { name: 'Your requirements' })).toContainText('No overall budget limit.');
+  await expect(pill).not.toHaveText(pillBase); // the override changed this check's decision
+  console.log(`[observation] F11 override: decision pill ${pillBase} → ${((await pill.textContent()) ?? '').trim()}; saved base stays revision 1`);
   await p2.reload();
   await expect(profileCard(p2).getByTestId('profile-current')).toHaveAttribute('data-revision', '1');
   await expect(profileCard(p2).getByTestId('profile-current')).toContainText('Pay at most $4,321.09 in total.');
