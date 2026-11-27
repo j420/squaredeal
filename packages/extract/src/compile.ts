@@ -34,7 +34,7 @@
  */
 import {
   EvidenceSchema, addDuration, calendarDays, calendarMonths, epochSec, isDeterminate, money, normalizeText, refsOf,
-  type CaptureResult, type Cancellation, type ChargeSeries, type ExitFee, type Duration, type Evidence, type EvidenceRef, type Fact,
+  type CaptureResult, type Cancellation, type ChargeSeries, type ExitFee, type Money, type Duration, type Evidence, type EvidenceRef, type Fact,
   type Instant, type Offer, type OfferAddOn, type OfferOption, type OfferProposal, type Recurrence, type SourceScope, type TimeRef,
 } from '@sd/domain';
 import { asClaims, distinctValues, valueKey, type ClaimSet, type Claims, type OptionClaims } from './claims.js';
@@ -123,7 +123,7 @@ function periodDuration(p: Exclude<Period, 'one_time'>): Recurrence['period'] {
 
 /** Absolute trial end (SP-4): the TimeRef both the first renewal and a "before the trial ends" cutoff use. */
 type TrialEnd = { kind: 'none' } | { kind: 'conflict'; refs: EvidenceRef[]; reason: string } | { kind: 'absolute'; at: Instant; cites: Claims<FieldValue> };
-type BuiltOption = { option: OfferOption; trial: Claims<number>; recurringFromTrial: boolean; trialEnd: TrialEnd };
+type BuiltOption = { option: OfferOption; trial: Claims<number>; recurringFromTrial: boolean; trialEnd: TrialEnd; recurringStartsToday?: boolean; startsTodayCite?: { evidenceId: string; quote: string } };
 
 /** A quote in an option's scope (whole in-scope snippet, or inside its sentence run): verbatim, unique, visible. */
 type ScopeQuote = { evidenceId: string; quote: string; norm: string };
@@ -295,6 +295,8 @@ const TERM_RES: readonly [RegExp, 'month' | 'year'][] = [
   [/\bminimum (?:term|commitment|contract)(?: of|:| is)? (\d) years?\b/, 'year'],
 ];
 const FEE_RE = /\b(?:exit|cancellation|early[- ](?:exit|termination|cancellation)|termination) fee (?:of|equal to|is) (\d{1,3})% of (?:the |your )?remaining (?:monthly |yearly |annual )?(?:charges|payments)\b/;
+/** "Cancelling early costs 50% of the remaining monthly charges": "early" is read as "before the minimum term ends" ONLY when the same option scope states a minimum term. */
+const FEE_EARLY_RE = /\b(?:cancell?ing|if you cancel|when you cancel) early,? (?:costs|you pay|will cost) (\d{1,3})% of (?:the |your )?remaining (?:monthly |yearly |annual )?(?:charges|payments)\b/;
 export const MIN_TERM_TRIGGER_RE = /\b(?:if|when) you cancel (?:before|during|within) (?:the end of )?(?:the|your) minimum (?:term|commitment|contract)(?: ends)?\b|\b(?:before|during|within) (?:the end of )?(?:the|your) minimum (?:term|commitment|contract)(?: ends)?\b/;
 const HEDGE_RE = /\b(?:may|might|could|up to|at our discretion|typically|usually|generally|approximately|about)\b/;
 const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
@@ -313,6 +315,7 @@ export type TermFacts = { minimumTermPeriods: Fact<number> | null; exitFee: Fact
 export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recurring: Fact<Recurrence>): TermFacts {
   const terms: { ev: string; q: string; v: string }[] = [];
   const fees: { ev: string; q: string; v: string }[] = [];
+  const earlyFees: { ev: string; q: string; v: string }[] = [];
   let untiedFee = false;
   for (const sq of scope) {
     const t = lc(sq.quote);
@@ -326,6 +329,15 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
         || qualifierReason(sq.norm, sq.quote, false, false, false, MIN_TERM_TRIGGER_RE)) untiedFee = true;
       else { const g = gcd(pct, 100); fees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); }
     }
+    const fe = f ? null : FEE_EARLY_RE.exec(t);
+    if (fe) {
+      const pct = Number(fe[1]);
+      const ctx = clauseContext(sq.norm, sq.quote);
+      const around = ctx ? lc(`${ctx.prefix} ${sq.quote} ${ctx.suffix}`) : t;
+      const EARLY = /\b(?:if|when) you cancel early\b/;
+      if (pct < 1 || pct > 100 || HEDGE_RE.test(around) || qualifierReason(sq.norm, sq.quote, false, false, false, EARLY)) untiedFee = true;
+      else { const g = gcd(pct, 100); earlyFees.push({ ev: sq.evidenceId, q: sq.quote, v: `${pct / g}/${100 / g}` }); }
+    }
     if (HEDGE_RE.test(t) || /\bno minimum\b|\bwithout (?:a )?minimum\b/.test(t)) continue;
     for (const [re, unit] of TERM_RES) {
       const m = re.exec(t);
@@ -334,6 +346,8 @@ export function termFacts(scope: readonly ScopeQuote[], idx: CaptureIndex, recur
       if (n >= 1) terms.push({ ev: sq.evidenceId, q: sq.quote, v: `${n}:${unit}` });
     }
   }
+  // "early" is tied to the minimum term only when this scope states one; otherwise the fee is open.
+  if (earlyFees.length > 0) { if (terms.length > 0) fees.push(...earlyFees); else untiedFee = true; }
   const termClaims = shortestPerValue(terms);
   const feeClaims = shortestPerValue(fees);
   const refs = (cs: TermClaim[]): EvidenceRef[] => cs.map((c) => refOf(c.cite, idx)).slice(0, MAX_REFS);
@@ -405,6 +419,25 @@ function absenceCites(snippetIds: Iterable<string>, idx: CaptureIndex): Map<Abse
   return out;
 }
 
+/**
+ * F10 (WP3) "billing starts today" (finite wording): the first recurring charge is at purchase.
+ * Only with no trial, one stated renewal amount and period, and no hedge or other qualifier.
+ */
+export const START_TODAY_RE = /\b(?:billed|charged) (?:monthly|every month|each month|yearly|every year|annually)(?: in advance)?,? (?:starting|from|beginning) today\b|\byour first (?:monthly |annual |yearly )?(?:payment|charge) (?:is|will be) (?:taken|charged|due) today\b|\b(?:billing|your subscription|your membership) starts today\b/;
+
+/**
+ * Due now when billing starts today: the "due today" amount IS the first recurring charge (not a
+ * separate one), so a due-today amount equal to the renewal amount → not_applicable citing both; a
+ * different amount → conflict; no due-today wording → unknown.
+ */
+function startsTodayDueNow(idx: CaptureIndex, due: Claims<string>, recurring: Fact<Recurrence>, start: ScopeQuote): Fact<Money> {
+  const vals = distinctValues(due);
+  if (vals.length === 0 || !isDeterminate(recurring)) return unknownF('dueNow');
+  const startRef = refOf({ evidenceId: start.evidenceId, quote: start.quote }, idx);
+  if (vals.length > 1 || usd(vals[0] as string).minor !== recurring.value.amount.minor) return conflictF([...refsOfClaims(idx, due as Claims<FieldValue>), startRef].slice(0, MAX_REFS), 'the amount due today differs from the first monthly charge');
+  return { kind: 'not_applicable', refs: [...refsOfClaims(idx, due as Claims<FieldValue>), startRef].slice(0, MAX_REFS) };
+}
+
 function buildOption(
   o: OptionClaims, idx: CaptureIndex, unsupported: Set<string>, recurrenceUnparsed: boolean, absent: AbsenceCites,
   series: SeriesCadence | 'none' | 'mixed' | null, trialEnd: TrialEnd, scope: readonly ScopeQuote[],
@@ -457,6 +490,8 @@ function buildOption(
 
   // recurrence
   let recurring: Fact<Recurrence>;
+  let recurringStartsToday = false;
+  const startsToday = scope.find((sq) => START_TODAY_RE.test(lc(sq.quote)) && !HEDGE_RE.test(lc(sq.quote)) && !qualifierReason(sq.norm, sq.quote, false)) ?? null;
   let recurringFromTrial = false;
   const trials = distinctValues(o.trialDays);
   if (periods.length > 1) recurring = conflictF(conflictRefs(idx, o.recurringPeriod as Claims<FieldValue>));
@@ -471,6 +506,15 @@ function buildOption(
     else if (ra.length === 0) recurring = unknownF('recurring.amount', 'renewal price not stated');
     else if (trials.length > 1) recurring = conflictF(conflictRefs(idx, o.trialDays as Claims<FieldValue>));
     else if (hasSeries) { unsupported.add('recurrence_after_intro_series'); recurring = unknownF('recurring.first', 'recurrence after a fixed series is not modelled'); }
+    else if (trials.length === 0 && startsToday) {
+      // F10 (WP3): no trial, and the page says billing starts today → first recurring charge at purchase.
+      recurringStartsToday = true;
+      recurring = {
+        kind: 'observed',
+        value: { amount: usd(ra[0] as string), period: periodDuration(periods[0] as Exclude<Period, 'one_time'>), first: { kind: 'after_purchase', offset: calendarDays(0) } },
+        refs: refsOfClaims(idx, o.recurringAmount, o.recurringPeriod, [{ value: true, cite: { evidenceId: startsToday.evidenceId, quote: startsToday.quote }, source: 'rules' }]),
+      };
+    }
     else if (trials.length === 0) recurring = unknownF('recurring.first', 'first renewal date not evidenced');
     else if (trialEnd.kind === 'conflict') recurring = conflictF(trialEnd.refs, trialEnd.reason);
     else {
@@ -499,14 +543,14 @@ function buildOption(
     id: o.optionKey,
     label: o.label,
     quantity: factFrom(idx, o.quantity, 'quantity', (v) => v),
-    dueNow: factFrom(idx, o.dueNow, 'dueNow', (v) => usd(v)),
+    dueNow: recurringStartsToday && startsToday ? startsTodayDueNow(idx, o.dueNow, recurring, startsToday) : factFrom(idx, o.dueNow, 'dueNow', (v) => usd(v)),
     fixedCharges,
     recurring,
     extraFees,
     minimumTermPeriods: oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : absent.get('minimumTermPeriods') ? { kind: 'not_applicable', refs: refsOfClaims(idx, absent.get('minimumTermPeriods') ?? []) } : unknownF('minimumTermPeriods'),
     exitFee: oneTimePurchase ? { kind: 'not_applicable', refs: naRefs } : absent.get('exitFee') ? { kind: 'not_applicable', refs: refsOfClaims(idx, absent.get('exitFee') ?? []) } : unknownF('exitFee'),
   };
-  return { option, trial: o.trialDays, recurringFromTrial, trialEnd };
+  return { option, trial: o.trialDays, recurringFromTrial, trialEnd, recurringStartsToday, ...(startsToday && recurringStartsToday ? { startsTodayCite: { evidenceId: startsToday.evidenceId, quote: startsToday.quote } } : {}) };
 }
 
 /**
@@ -666,6 +710,11 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
   let cutoff: Fact<TimeRef>;
   if (deadlines.length > 1) cutoff = conflictF(conflictRefs(idx, cancel.deadline as Claims<FieldValue>));
   else if (deadlines.length === 0) cutoff = unknownF('cancellation.cutoff', 'no cancellation deadline wording');
+  else if (deadlines[0] === 'before_renewal' && selected?.recurringStartsToday && selected.startsTodayCite && selected.trial.length === 0) {
+    // F10 (WP3): billing starts today, so "before your next billing date" refers to the recurring
+    // charge instants; the cutoff is the first of them (later ones follow the renewal instant, engine rule).
+    cutoff = { kind: 'observed', value: { kind: 'after_purchase', offset: calendarDays(0) }, refs: refsOfClaims(idx, cancel.deadline, [{ value: true, cite: selected.startsTodayCite, source: 'rules' }]) };
+  }
   else if (!selected || selected.trial.length === 0 || trialVals.length !== 1) cutoff = unknownF('cancellation.cutoff', 'deadline refers to a date that is not evidenced');
   else if (deadlines[0] === 'before_renewal' && !selected.recurringFromTrial) cutoff = unknownF('cancellation.cutoff', 'renewal date not evidenced');
   else if (selected.trialEnd.kind === 'conflict') cutoff = conflictF(selected.trialEnd.refs, selected.trialEnd.reason);
