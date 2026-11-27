@@ -4,8 +4,10 @@
  * existing `sd.revisionChanged` with a page-left revision; no new permission), real orchestrator,
  * controller and panel UI, on the synthetic fictional checkout.
  *
- *  1. navigation AFTER a finished check → the shown result is STALE ("Page changed — check again").
- *  2. navigation WHILE a check is in flight → the check is discarded (interrupted), and stays so.
+ *  1. navigation WHILE a check is in flight → the check is discarded (interrupted), and stays so.
+ *  2. navigation or reload AFTER a finished check keeps that result (F08: the Evidence Hunter reads
+ *     another page of the site in the same tab while the checkout result stays usable); the panel's
+ *     page-left filter (panel/page-left-filter.ts) forwards page-left notices only while in flight.
  *  3. fake adapter, not real inference: the CI fake local adapter is held for 3 s
  *     (`?sdFakeLocal=in_cloud&sdFakeDelayMs=3000`), the merchant changes the total mid-call, and the
  *     late result is rejected: the panel never shows a result for the old page.
@@ -41,30 +43,17 @@ async function pickFixtureTab(panel: Page): Promise<void> {
 }
 const lane = (panel: Page) => panel.locator('.sd-lane').filter({ hasText: 'On this device' }).locator('.sd-lane__label');
 
-test('F19: navigating the checked tab after a finished check marks the result STALE (pagehide → sd.revisionChanged)', async () => {
+test('F19 × F08: navigating the checked tab after a FINISHED check keeps the result (not stale), as the Evidence Hunter requires', async () => {
   const { page } = await openFixture(e, FIXTURE);
   const { panel, errors } = await openPanel();
   await pickFixtureTab(panel);
   await panel.getByRole('button', { name: 'Check this page' }).click();
   await expect(panel.getByText(`Read: ${TITLE}`)).toBeVisible({ timeout: 15_000 });
-  await expect(panel.getByText(STALE)).toHaveCount(0);
-
-  // Same-origin navigation to another synthetic page: the old document's pagehide reports the page left.
   await page.goto(`${SHOP}/honest-trial.html`);
-  await expect(panel.getByText(STALE)).toBeVisible({ timeout: 10_000 });
-  await expect(panel.getByRole('button', { name: 'Save a record on this device' })).toBeDisabled();
+  await panel.waitForTimeout(1500);
+  await expect(panel.getByText(`Read: ${TITLE}`)).toBeVisible();
+  await expect(panel.getByText(STALE)).toHaveCount(0);
   expect(errors).toEqual([]);
-  await panel.close();
-});
-
-test('F19: a reload of the checked tab also marks the result STALE', async () => {
-  const { page } = await openFixture(e, FIXTURE);
-  const { panel } = await openPanel();
-  await pickFixtureTab(panel);
-  await panel.getByRole('button', { name: 'Check this page' }).click();
-  await expect(panel.getByText(`Read: ${TITLE}`)).toBeVisible({ timeout: 15_000 });
-  await page.reload();
-  await expect(panel.getByText(STALE)).toBeVisible({ timeout: 10_000 });
   await panel.close();
 });
 
@@ -82,6 +71,20 @@ test('F19 fake adapter, not real inference: navigating while a check is in fligh
   await expect(panel.getByText(`Read: ${TITLE}`)).toHaveCount(0);
   const save = panel.getByRole('button', { name: 'Save a record on this device' });
   if (await save.count()) await expect(save).toBeDisabled(); // nothing from the old page can back a record
+  expect(errors).toEqual([]);
+  await panel.close();
+});
+
+test('F19 fake adapter, not real inference: a reload while a check is in flight also discards it', async () => {
+  const { page } = await openFixture(e, FIXTURE);
+  const { panel, errors } = await openPanel('?sdFakeLocal=in_cloud&sdFakeDelayMs=3000');
+  await pickFixtureTab(panel);
+  await panel.getByRole('button', { name: 'Check this page' }).click();
+  await expect(lane(panel)).toHaveText('Reading the page…');
+  await page.reload();
+  await expect(panel.getByText(INTERRUPTED, { exact: false })).toBeVisible({ timeout: 10_000 });
+  await panel.waitForTimeout(3500);
+  await expect(panel.getByText(`Read: ${TITLE}`)).toHaveCount(0);
   expect(errors).toEqual([]);
   await panel.close();
 });

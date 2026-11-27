@@ -16,7 +16,8 @@ import { createActionOrchestrator } from '../capture/action-orchestrator.js';
 import { createSelectionOrchestrator } from '../capture/selection-orchestrator.js';
 import { createShowOnPageOrchestrator } from '../capture/show-on-page-orchestrator.js';
 import { FIREBASE_CONFIG } from './config.js';
-import { PanelController, type LocalModelPort } from './controller.js';
+import { PanelController, type CapturePort, type LocalModelPort } from './controller.js';
+import { forwardRevisionNotice } from './page-left-filter.js';
 import { loadBundledPackStatus } from './bundled-pack.js';
 import { meteredLocalPort } from './metered-local.js';
 import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
@@ -103,8 +104,18 @@ async function main(): Promise<void> {
   // F01/F23: the bundled pack, re-validated now by the shared importer (null → no pack tests).
   // F26: an expired pack keeps only its identity (shown as out of date); none of its tests are applied.
   const packs = await loadBundledPackStatus(nowInstant()).catch(() => ({ pack: null, expired: null }));
+  // F19 × F08: a page-left notice (pagehide) interrupts a check in flight but keeps a finished result.
+  const baseCapture = capturePort(orchestrator, captureTarget);
+  let controllerRef: PanelController | null = null;
+  const capture: CapturePort = {
+    capture: () => baseCapture.capture(),
+    onRevisionChanged: (cb) => baseCapture.onRevisionChanged((rev) => {
+      const accepted = capturedTab === null ? null : orchestrator.acceptedRevision(capturedTab);
+      if (forwardRevisionNotice(rev, accepted, controllerRef?.state.phase ?? 'idle')) cb(rev);
+    }),
+  };
   const controller = new PanelController({
-    capture: capturePort(orchestrator, captureTarget),
+    capture,
     extract: extractPort,
     // F39: every local call is metered (source + byte sizes per field; never content).
     local: meteredLocalPort((await testBuildFakeLocal(privacy.push)) ?? localModelPort(model), privacy.push),
@@ -114,6 +125,7 @@ async function main(): Promise<void> {
     pack: packs.pack,
     expiredPack: packs.expired,
   });
+  controllerRef = controller;
   // Encrypted persistence is not switched on until verified on the owner's Chrome (records report §7):
   // by default records live in memory only and the UI says so. Never plaintext on disk.
   const records = await openRecords();
