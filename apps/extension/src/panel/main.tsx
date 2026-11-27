@@ -20,7 +20,7 @@ import { PanelController, type CapturePort, type LocalModelPort } from './contro
 import { forwardRevisionNotice } from './page-left-filter.js';
 import { loadBundledPackStatus } from './bundled-pack.js';
 import { meteredLocalPort } from './metered-local.js';
-import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
+import { cancelStepLocalPort, capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
 import { App, PrivacyLog, type LocalAi, type ShowOnPageApi, type TabChoice, type TabTargetApi } from './App.js';
 import type { DisarmApi } from './DisarmCard.js';
 
@@ -128,6 +128,8 @@ async function main(): Promise<void> {
     expiredPack: packs.expired,
   });
   controllerRef = controller;
+  // F36 × N7: same guarded model (ONLY_ON_DEVICE, capability guard), metered like N1 (sizes only, never content).
+  const cancelStepLocal = meteredLocalPort(cancelStepLocalPort(model), privacy.push);
   // Encrypted persistence is not switched on until verified on the owner's Chrome (records report §7):
   // by default records live in memory only and the UI says so. Never plaintext on disk.
   const records = await openRecords();
@@ -153,7 +155,7 @@ async function main(): Promise<void> {
 
   createRoot(root).render(
     <StrictMode>
-      <App controller={controller} local={local} privacy={privacy} target={target} records={records} clock={() => nowInstant()} disarm={disarm} showOnPage={showOnPage} />
+      <App controller={controller} local={local} privacy={privacy} target={target} records={records} clock={() => nowInstant()} disarm={disarm} showOnPage={showOnPage} cancelStepLocal={cancelStepLocal} />
     </StrictMode>,
   );
 }
