@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://square-deal.invalid/evidence/schema/harness-report.schema.json",
+  "title": "Square Deal real-inference harness report",
+  "description": "One run of a real-inference harness (G0b: Gemini Nano on-device in Chrome; G0c: Firebase AI Logic cloud policy/test generation) or of a CI fake adapter. Records what the SDK reported, never page, receipt or email content. inferenceSource is copied from the SDK outcome; 'fake_adapter' marks a CI fake (not real inference). Only synthetic, fictional inputs are allowed (syntheticOnly is always true).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "harness", "inferenceSource", "modelId", "sdk", "timestamp", "syntheticOnly", "promptId", "promptVersion", "outcome"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "harness": { "enum": ["G0b-nano-local", "G0c-cloud-policy", "ci-fake-adapter"] },
+    "inferenceSource": { "enum": ["on_device", "in_cloud", "unknown", "fake_adapter"] },
+    "modelId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$" },
+    "sdk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "enum": ["firebase", "none"] },
+        "version": { "type": "string", "pattern": "^(\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?|none)$" }
+      }
+    },
+    "browser": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "enum": ["chrome", "chromium", "none"] },
+        "version": { "type": "string", "maxLength": 40, "pattern": "^[0-9A-Za-z.-]+$" }
+      }
+    },
+    "timestamp": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$" },
+    "syntheticOnly": { "const": true },
+    "promptId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_.-]+$" },
+    "promptVersion": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_.+-]+$" },
+    "outcome": { "enum": ["ok", "failed", "unavailable"] },
+    "failureReason": { "type": ["string", "null"], "maxLength": 64, "pattern": "^[a-z0-9_:]*$" },
+    "durationMs": { "type": "integer", "minimum": 0, "maximum": 600000 },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["accepted", "rejected"],
+      "properties": {
+        "accepted": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "rejected": { "type": "integer", "minimum": 0, "maximum": 1000 }
+      }
+    },
+    "inputDocIds": { "type": "array", "maxItems": 8, "items": { "type": "string", "pattern": "^[a-z0-9-]{1,60}$" } },
+    "notes": { "type": "string", "maxLength": 500 }
+  }
+}
