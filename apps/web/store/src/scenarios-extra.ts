@@ -46,6 +46,8 @@ function memberPage(m: MutationId): PageModel {
     { id: 'billing', label: 'Billing clause', text: billing ?? '' },
     { id: 'term', label: 'Minimum term clause', text: ['The Monthly membership has a minimum term of 12 months.', 'The Monthly membership runs for at least 12 months.'][v] ?? '' },
     { id: 'fee', label: 'Early cancellation fee clause', text: ['If you cancel before the end of the minimum term, an early cancellation fee of 50% of the remaining monthly payments in the minimum term is charged.', 'Cancelling before the minimum term is over costs an early cancellation fee equal to half of the monthly payments still remaining in the minimum term.'][v] ?? '' },
+    // The cancellation deadline (cutoff + strict "before") the page states; without it the next payment's fate is unknown.
+    { id: 'deadline', label: 'Cancellation deadline clause', text: ['Cancel before your next billing date to avoid the next payment.', 'To avoid the next payment, cancel before your next billing date.'][v] ?? '' },
     { id: 'effective', label: 'Cancellation effective-time clause', text: ['Cancellation takes effect at the time we receive your request.', 'Your cancellation becomes effective at the moment we receive your request.'][v] ?? '' },
     { id: 'access', label: 'Access after cancellation clause', text: ['You keep access until the end of the month you have paid for.', 'Your access continues until the paid month ends.'][v] ?? '' },
     { id: 'zone', label: 'Time zone statement', text: EXTRA_ZONE_SENTENCE },
@@ -67,10 +69,10 @@ function memberPage(m: MutationId): PageModel {
     infoLines: [],
     fee: m === 'change-total' ? SERVICE_FEE : null,
     clauses,
-    finePrint: ['billing', 'term', 'fee', 'effective', 'access', ...(charges ? ['charges'] : []), 'zone'],
+    finePrint: ['billing', 'term', 'fee', 'deadline', 'effective', 'access', ...(charges ? ['charges'] : []), 'zone'],
     terms: [
       { heading: 'Billing and minimum term', clauseIds: ['billing', 'term', 'fee'], notes: [] },
-      { heading: 'Cancellation', clauseIds: ['effective', 'access'], notes: ['You can cancel from your account page or by contacting support.'] },
+      { heading: 'Cancellation', clauseIds: ['deadline', 'effective', 'access'], notes: ['You can cancel from your account page or by contacting support.'] },
       ...(charges ? [{ heading: 'Charges and fees', clauseIds: ['charges'], notes: [] }] : []),
       { heading: 'Prices', clauseIds: [], notes: [amounts ? 'Prices are in US dollars (USD): Monthly $20.00 per month; Towel service $3.00 per month.' : 'Prices are in US dollars (USD). Towel service is $3.00 per month.'] },
       { heading: 'Dates and times', clauseIds: ['zone'], notes: [] },

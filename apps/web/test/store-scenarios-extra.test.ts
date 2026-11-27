@@ -29,6 +29,9 @@ describe('member-monthly-a page content', () => {
       expect(p.plans).toHaveLength(1);
       expect(p.plans[0]!.todayCents).toBe(2000n);
       expect(p.clauses.find((c) => c.id === 'term')!.text).toMatch(/12 months/);
+      // A strict cancellation deadline is stated in every preset (cancel BEFORE the next billing date).
+      expect(p.clauses.find((c) => c.id === 'deadline')!.text).toMatch(/cancel before your next billing date/i);
+      expect(p.finePrint).toContain('deadline');
       if (m === 'remove-price') expect(text).not.toMatch(/\$20\.00/);
       else expect(p.clauses.find((c) => c.id === 'billing')!.text).toContain('$20.00');
       // "No other charges" only where it is true for the page shown.

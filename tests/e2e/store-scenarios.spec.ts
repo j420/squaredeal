@@ -244,7 +244,7 @@ test.describe('F10 page: monthly membership with a minimum term (WP4)', () => {
     await expect(finePrint(page)).toContainText('The Monthly membership costs $20.00 per month, billed in advance: the first payment of $20.00 is charged today (Tue 1 Dec 2026, 00:00 UTC) and then on the same day each month (next: Fri 1 Jan 2027, 00:00 UTC).');
     await expect(finePrint(page)).toContainText('The Monthly membership has a minimum term of 12 months.');
     await expect(finePrint(page)).toContainText('If you cancel before the end of the minimum term, an early cancellation fee of 50% of the remaining monthly payments in the minimum term is charged.');
-    await expect(finePrint(page)).toContainText('Cancellation takes effect at the time we receive your request. You keep access until the end of the month you have paid for. There are no other charges. All times and dates are in UTC.');
+    await expect(finePrint(page)).toContainText('Cancel before your next billing date to avoid the next payment. Cancellation takes effect at the time we receive your request. You keep access until the end of the month you have paid for. There are no other charges. All times and dates are in UTC.');
     await expect(finePrint(page)).not.toContainText('There is no minimum term');
     await expect(finePrint(page)).not.toContainText('There is no cancellation fee');
   });
