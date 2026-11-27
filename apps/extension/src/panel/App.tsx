@@ -412,7 +412,7 @@ export function App({ controller, local, privacy, target, records: initialRecord
         {deleteAllNotice ? <p role="status">{deleteAllNotice}</p> : null}
       </section>
       {receiptId ? <ReceiptPanel key={receiptId} records={records} receiptId={receiptId} clock={clock} recheck={() => controller.recheck()} /> : null}
-      <SubscriptionsLedger records={records} clock={clock} zone="UTC" version={recordsVersion} />
+      <SubscriptionsLedger records={records} clock={clock} zone="UTC" version={recordsVersion} onOpen={(rid) => setReceiptId(rid)} />
       <details className="sd-card sd-details sd-panel__escape"><summary>Cancelling? See what this screen appears to be</summary><EscapeHatch key={receiptId ?? 'none'} reader={escapeHatchReader(target)} records={records} receiptId={receiptId} clock={clock} /></details>
     </div>
   );

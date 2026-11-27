@@ -156,10 +156,10 @@ function DeleteControl({ pending, busy, onAsk, onConfirm, onKeep }: { pending: b
   );
 }
 
-function RecordItem({ row, currency, overlaps, labels, pending, busy, onAskDelete, onConfirmDelete, onKeep, observed, modeled, contingent, periodWords }: {
+function RecordItem({ row, currency, overlaps, labels, pending, busy, onAskDelete, onConfirmDelete, onKeep, observed, modeled, contingent, periodWords, onOpen }: {
   row: LedgerRow; currency: Currency; overlaps: Overlaps; labels: ReadonlyMap<string, string>; pending: boolean; busy: boolean;
   onAskDelete: () => void; onConfirmDelete: () => void; onKeep: () => void; observed: ObservedTotal | null; modeled: ModeledTotal | null;
-  contingent: ContingentTotal | null; periodWords: string;
+  contingent: ContingentTotal | null; periodWords: string; onOpen: (() => void) | null;
 }): ReactNode {
   const own = row.currency === currency;
   const near = overlaps.get(row.receiptId) ?? [];
@@ -184,6 +184,7 @@ function RecordItem({ row, currency, overlaps, labels, pending, busy, onAskDelet
       </dl>
       {own && row.reported.cancelRequest ? <p className="sd-muted">You reported a cancellation request.</p> : null}
       {own && row.reported.cancelConfirmationSeen ? <p className="sd-muted">You reported seeing a cancellation confirmation.</p> : null}
+      {own && onOpen ? <button type="button" className="sd-button sd-button--secondary" onClick={onOpen}>Show this record</button> : null}{' '}
       {own ? <DeleteControl pending={pending} busy={busy} onAsk={onAskDelete} onConfirm={onConfirmDelete} onKeep={onKeep} /> : null}
     </li>
   );
@@ -198,9 +199,11 @@ export type SubscriptionsLedgerProps = {
   overlapWindowSec?: bigint;
   /** Bumped by the host whenever the store changed elsewhere (a save or a reported event): re-read. */
   version?: number;
+  /** Open one saved record (its locked snapshot and timeline) in the host; omitted → no button. */
+  onOpen?: ((receiptId: string) => void) | undefined;
 };
 
-export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = DEFAULT_OVERLAP_WINDOW_SEC, version = 0 }: SubscriptionsLedgerProps): ReactNode {
+export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = DEFAULT_OVERLAP_WINDOW_SEC, version = 0, onOpen }: SubscriptionsLedgerProps): ReactNode {
   const id = useId();
   /** The clock is read at mount and again only when the user presses Refresh (explicit, never polled). */
   const [now, setNow] = useState<Instant>(() => clock());
@@ -348,6 +351,7 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
               return (
                 <RecordItem key={r.receiptId} row={r} currency={p.currency} overlaps={overlaps} labels={labels} pending={pending === r.receiptId} busy={busy}
                   observed={fig?.observed ?? null} modeled={fig?.modeled ?? null} contingent={fig?.contingent ?? null} periodWords={periodWords}
+                  onOpen={onOpen ? () => onOpen(r.receiptId) : null}
                   onAskDelete={() => { setPending(r.receiptId); setNotice(null); }} onConfirmDelete={() => remove(r.receiptId)} onKeep={() => setPending(null)} />
               );
             })}

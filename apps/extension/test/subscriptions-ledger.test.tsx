@@ -34,12 +34,12 @@ const button = (el: Element, name: string): HTMLButtonElement => {
 };
 const click = async (b: HTMLElement) => { await act(async () => { b.click(); }); await flush(); };
 
-async function render(store: EphemeralRecordStore) {
+async function render(store: EphemeralRecordStore, onOpen?: (id: string) => void) {
   host = document.createElement('main');
   document.body.append(host);
   const r = createRoot(host);
   root = r;
-  act(() => r.render(<StrictMode><SubscriptionsLedger records={store} clock={() => NOW} zone="UTC" /></StrictMode>));
+  act(() => r.render(<StrictMode><SubscriptionsLedger records={store} clock={() => NOW} zone="UTC" onOpen={onOpen} /></StrictMode>));
   await flush();
   return host;
 }
@@ -138,6 +138,17 @@ describe('SubscriptionsLedger (F38/F46)', () => {
     expect(row('EUR', '2026-10')).toEqual(['unknown', 'none recorded']);
     expect(row('USD', '2026-11')).toEqual(['$24.98', 'none recorded']);
     expect(text(section(el, 'USD'))).toMatch(/all records: unknown/);
+  });
+
+  it('"Show this record" opens exactly that saved record (only when the host offers it)', async () => {
+    const store = await seeded();
+    const opened: string[] = [];
+    const el = await render(store, (id) => opened.push(id));
+    await click(button(record(section(el, 'USD'), B)!, 'Show this record'));
+    expect(opened).toEqual([B]);
+    act(() => root?.unmount()); host?.remove();
+    const el2 = await render(store);
+    expect([...el2.querySelectorAll('button')].some((b) => b.textContent === 'Show this record')).toBe(false);
   });
 
   it('delete asks first, calls the store, and re-renders with recalculated figures', async () => {
