@@ -84,3 +84,28 @@ export async function importPack(bytes: Uint8Array, bundledManifest: readonly Bu
   if (issues.length > 0) return { ok: false, reasons: issues };
   return { ok: true, pack, trust, digest };
 }
+
+/**
+ * Result of a USER import (a file the user picked). Trust is ALWAYS 'imported-candidate': the
+ * reviewed manifest is not consulted, so not even a byte-identical copy of a reviewed pack becomes
+ * 'bundled-reviewed' through a file pick (provenance, ADR-0007). `ignoredReviewState` echoes a
+ * self-declared reviewState other than 'candidate' (e.g. a forged 'reviewed'), which is ignored.
+ */
+export type CandidateImportResult =
+  | { ok: true; pack: PolicyPack; trust: 'imported-candidate'; digest: string; bytes: number; ignoredReviewState: Exclude<PolicyPack['reviewState'], 'candidate'> | null }
+  | { ok: false; reasons: string[] };
+
+/**
+ * F21/F23 user import: the same checks as importPack (size limit before decoding, UTF-8, safe
+ * parse, schemaVersion, strict schema, recomputed JCS digest, every quote/value re-derived from the
+ * pack's own source text, scope incl. validTo) — and an expired pack is simply rejected. Pure: no
+ * network, no storage, no clock other than `now`.
+ */
+export async function importCandidatePack(bytes: Uint8Array, opts: { now: Instant }): Promise<CandidateImportResult> {
+  const r = await importPack(bytes, [], { now: opts.now, source: 'import' });
+  if (!r.ok) return { ok: false, reasons: r.reasons };
+  // Defence in depth: with an empty manifest and source 'import' the importer can only say candidate.
+  if (r.trust !== 'imported-candidate') return { ok: false, reasons: ['trust_not_candidate'] };
+  const rs = r.pack.reviewState;
+  return { ok: true, pack: r.pack, trust: 'imported-candidate', digest: r.digest, bytes: bytes.byteLength, ignoredReviewState: rs === 'candidate' ? null : rs };
+}
