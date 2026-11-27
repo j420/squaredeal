@@ -6,6 +6,8 @@
  * Optionally (test builds only) also builds the capture test harness extension page into
  * `<outDir>/test-pages/capture/capture-harness.html` (source: tests/fixtures/pages/extension-harness).
  *
+ * `plugins`: extra Vite plugins for both builds (build.mjs passes its THIRD_PARTY_NOTICES collector).
+ *
  * `demoStoreOrigins`: exact http(s) origins of the fictional demo store (lane D) on which the
  * `[data-sd-demo-controls]` harness UI is excluded from capture. Default []: never excluded.
  *
@@ -66,12 +68,12 @@ function checkOrigins(list) {
   return [...new Set(list)].sort();
 }
 
-export async function buildContent(outDir, { harness = false, demoStoreOrigins = [] } = {}) {
+export async function buildContent(outDir, { harness = false, demoStoreOrigins = [], plugins = [] } = {}) {
   const out = resolve(outDir);
   const origins = checkOrigins(demoStoreOrigins);
   if (!existsSync(out) || !statSync(out).isDirectory()) throw new Error(`[content] outDir does not exist: ${out} (run build.mjs first)`);
   await build({
-    root: here, logLevel: 'warn', configFile: false, publicDir: false,
+    root: here, logLevel: 'warn', configFile: false, publicDir: false, plugins,
     resolve: { conditions: ['browser', 'import', 'module', 'default'] },
     define: { __SD_DEMO_STORE_ORIGINS__: JSON.stringify(origins) },
     build: {
@@ -88,7 +90,7 @@ export async function buildContent(outDir, { harness = false, demoStoreOrigins =
   if (harness) {
     const root = join(repo, 'tests/fixtures/pages/extension-harness');
     await build({
-      root, base: '/test-pages/capture/', logLevel: 'warn', configFile: false, publicDir: false,
+      root, base: '/test-pages/capture/', logLevel: 'warn', configFile: false, publicDir: false, plugins,
       resolve: { conditions: ['browser', 'import', 'module', 'default'] },
       build: {
         outDir: join(out, 'test-pages', 'capture'), emptyOutDir: true, target: 'chrome138', modulePreload: false, minify: true, sourcemap: false,

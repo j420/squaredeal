@@ -142,7 +142,7 @@ function install(): void {
       pending.then((r) => sendResponse(r), () => sendResponse(null));
       return true; // async reply
     }
-    const snap = snapshot(document, SNAPSHOT_OPTS);
+    const snap = snapshot(document, { ...SNAPSHOT_OPTS, metrics: true }); // F41 metrics: the user capture only
     const result: CaptureResult = {
       type: 'sd.captureResult', requestId: req.data.requestId, sanitizedUrl: snap.sanitizedUrl, revision: snap.revision,
       capturedAt: instantNow(), language: snap.language, title: snap.title, snippets: snap.snippets, controls: snap.controls,

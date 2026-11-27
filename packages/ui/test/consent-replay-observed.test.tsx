@@ -189,13 +189,14 @@ describe('required add-ons: page evidence vs the user’s own answer', () => {
     expect(r.status).toBe('different'); // never "same" with a required add-on left unticked
     expect(r.lines).toContain('You left “Service fee” unticked; you said it is required.');
     expect(r.lines.join(' ')).not.toContain('the page says');
-    // Confirmed in the component too.
+    // Confirmed in the component too (the controls, and so the note, are replaced after confirming).
+    const before = note();
     fireEvent.click(screen.getByRole('radio', { name: 'intro' }));
     fireEvent.click(screen.getByRole('button', { name: REPLAY_COPY.confirm }));
     const t = screen.getByTestId('replay-result').textContent ?? '';
     expect(t).toContain('you said it is required');
     expect(t).not.toContain('the page says');
-    expect(bannedIn(`${note()} ${t}`)).toEqual([]);
+    expect(bannedIn(`${before} ${t}`)).toEqual([]);
   });
 
   it('mixed evidence: only the page ref is quoted as the page; the user report is left out', () => {

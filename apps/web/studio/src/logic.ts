@@ -2,7 +2,7 @@
  * Studio orchestration, UI-free and testable with an injected generator. Every displayed cloud
  * item comes from a real `generate()` outcome; nothing here creates model output.
  */
-import type { ClauseFact, InferenceOutcome, Instant, PackTrust, PolicyPack } from '@sd/domain';
+import { MAX_PACK_BYTES, type ClauseFact, type InferenceOutcome, type Instant, type PackTrust, type PolicyPack } from '@sd/domain';
 import { evaluate, planExits } from '@sd/engine';
 import type { PublicDoc } from '@sd/ai-cloud';
 import {
@@ -71,6 +71,22 @@ export async function assemblePack(doc: PublicDoc, c1: CloudRun<ClauseFactValida
   const imp = await importPack(new TextEncoder().encode(r.json), BUNDLED_PACK_MANIFEST, { now });
   if (!imp.ok) return { ok: false, issues: imp.reasons };
   return { ok: true, pack: imp.pack, json: r.json, trust: imp.trust };
+}
+
+/**
+ * F21/F23 "Export pack": the exact bytes the user downloads (on click; an own-origin blob, nothing is
+ * sent anywhere). Refused unless the pack was built and re-imported here, fits the 256 KB import
+ * limit, and is labelled a candidate. The extension and the web preview re-validate every byte on
+ * import and always treat it as 'imported-candidate'.
+ */
+export type PackExport = { ok: true; filename: string; json: string; bytes: number; digest: string } | { ok: false; reason: 'not_built' | 'oversize' | 'not_candidate' };
+
+export function packExportFile(build: PackBuild | null): PackExport {
+  if (!build || !build.ok) return { ok: false, reason: 'not_built' };
+  if (build.pack.reviewState !== 'candidate' || build.trust === 'bundled-reviewed') return { ok: false, reason: 'not_candidate' };
+  const bytes = new TextEncoder().encode(build.json).byteLength;
+  if (bytes > MAX_PACK_BYTES) return { ok: false, reason: 'oversize' };
+  return { ok: true, filename: `${build.pack.packId}-${build.pack.version}.candidate.json`, json: build.json, bytes, digest: build.pack.digest };
 }
 
 export type Comparison = { label: string; hints: EngineHints }[];

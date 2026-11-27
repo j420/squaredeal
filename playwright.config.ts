@@ -12,5 +12,6 @@ export default defineConfig({
     { name: 'e2e', testDir: 'tests/e2e' },
     { name: 'records-browser', testDir: 'packages/records/test/browser' },
     { name: 'studio', testDir: 'apps/web/studio/test', testMatch: /studio-.*\.spec\.ts$/ },
+    { name: 'hybrid', testDir: 'apps/web/hybrid/test', testMatch: /hybrid-.*\.spec\.ts$/ },
   ],
 });

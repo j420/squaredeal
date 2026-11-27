@@ -27,5 +27,5 @@
       "@sd/extract": ["./packages/extract/src/index.ts"]
     }
   },
-  "include": ["./packages/*/src/**/*.ts", "packages/*/src/**/*.tsx", "packages/*/test/**/*.ts", "packages/*/test/**/*.tsx", "apps/*/src/**/*.ts", "apps/*/src/**/*.tsx", "apps/*/test-pages/**/*.ts", "apps/web/store/**/*.ts", "apps/web/store/**/*.tsx", "apps/web/studio/**/*.ts", "apps/web/studio/**/*.tsx", "apps/web/preview/**/*.ts", "apps/web/preview/**/*.tsx", "apps/*/test/**/*.ts", "tests/**/*.ts", "*.config.ts"]
+  "include": ["./packages/*/src/**/*.ts", "packages/*/src/**/*.tsx", "packages/*/test/**/*.ts", "packages/*/test/**/*.tsx", "apps/*/src/**/*.ts", "apps/*/src/**/*.tsx", "apps/*/test-pages/**/*.ts", "apps/web/store/**/*.ts", "apps/web/store/**/*.tsx", "apps/web/studio/**/*.ts", "apps/web/studio/**/*.tsx", "apps/web/preview/**/*.ts", "apps/web/preview/**/*.tsx", "apps/web/hybrid/**/*.ts", "apps/web/hybrid/**/*.tsx", "apps/web/shared/**/*.ts", "apps/*/test/**/*.ts", "tests/**/*.ts", "*.config.ts"]
 }

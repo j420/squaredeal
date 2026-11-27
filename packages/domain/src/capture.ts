@@ -11,6 +11,44 @@ export const MAX_SNIPPETS = 200;
 export const MAX_SNIPPET_CHARS = 600;
 
 export const SnippetRoleSchema = z.enum(['heading', 'price', 'total', 'terms', 'control_label', 'button_label', 'policy_link', 'notice', 'other']);
+
+/** Bounds for F41 style metrics (CSS px). Anything outside is not a plausible rendered page. */
+export const MAX_METRIC_FONT_PX = 2000;
+export const MAX_METRIC_COORD_PX = 1_000_000;
+/** An opaque sRGB colour, 8 bits per channel. */
+export const MetricColorSchema = z.strictObject({
+  r: z.number().int().min(0).max(255),
+  g: z.number().int().min(0).max(255),
+  b: z.number().int().min(0).max(255),
+});
+export type MetricColor = z.infer<typeof MetricColorSchema>;
+/**
+ * F41 measured-only style metrics of one snippet, read during the same read-only capture walk
+ * (no DOM writes or listeners; a few memoised getComputedStyle reads, no extra geometry reads). Every field is OPTIONAL: a metric the
+ * capture could not establish (or that the text runs disagree on) is ABSENT, never 0. NOT part of the semantic revision (F19):
+ * layout and styling may change without the page's meaning changing. Measurements only; no score.
+ */
+export const SnippetMetricsSchema = z.strictObject({
+  /** Computed font-size (px), present only when EVERY text run of the snippet has it and none is transformed/zoomed. */
+  fontPx: z.number().positive().max(MAX_METRIC_FONT_PX).optional(),
+  /** Text colour composited over `background` (opaque sRGB); present only when every run agrees. */
+  color: MetricColorSchema.optional(),
+  /** Opaque composited background; absent when runs differ, an image/gradient/unparseable colour intervenes, or other elements may paint the backdrop. */
+  background: MetricColorSchema.optional(),
+  /** Effective opacity (product over the flattened ancestor chain), 0..1; present only when every run agrees. */
+  opacity: z.number().min(0).max(1).optional(),
+  /** Union of the snippet's text boxes in DOCUMENT coordinates (CSS px, integer, width/height ≥ 1); absent in a fixed/sticky chain. */
+  box: z.strictObject({
+    left: z.number().int().min(-MAX_METRIC_COORD_PX).max(MAX_METRIC_COORD_PX),
+    top: z.number().int().min(-MAX_METRIC_COORD_PX).max(MAX_METRIC_COORD_PX),
+    width: z.number().int().min(1).max(MAX_METRIC_COORD_PX),
+    height: z.number().int().min(1).max(MAX_METRIC_COORD_PX),
+  }).optional(),
+  /** Does the box overlap the page's first screen (document top-left, the viewport size at capture)? */
+  inInitialViewport: z.boolean().optional(),
+});
+export type SnippetMetrics = z.infer<typeof SnippetMetricsSchema>;
+
 export const SnippetSchema = z.strictObject({
   evidenceId: EvidenceIdSchema,
   role: SnippetRoleSchema,
@@ -26,6 +64,8 @@ export const SnippetSchema = z.strictObject({
    * (review H5/H4). Structural evidence only; never inferred from wording.
    */
   controlId: z.string().regex(/^ctl_[a-z0-9_-]{1,48}$/).optional(),
+  /** F41 measured style metrics (optional, additive; excluded from the revision). */
+  metrics: SnippetMetricsSchema.optional(),
 });
 export type Snippet = z.infer<typeof SnippetSchema>;
 
@@ -52,7 +92,7 @@ export const CaptureResultSchema = z.strictObject({
   requestId: z.string().regex(/^req_[a-z0-9]{8,32}$/),
   /** origin + pathname only; no query, fragment or userinfo. */
   sanitizedUrl: z.string().max(300),
-  /** SHA-256 over the canonical JSON of snippets+controls: the semantic revision (F19). */
+  /** SHA-256 over the canonical JSON of snippets (WITHOUT `metrics`) + controls: the semantic revision (F19). */
   revision: z.string().regex(/^sha256:[0-9a-f]{64}$/),
   capturedAt: InstantSchema,
   language: z.string().min(2).max(16),
@@ -67,6 +107,14 @@ export const CaptureResultSchema = z.strictObject({
     redactions: z.number().int().min(0).optional(),
     /** Open shadow roots / slotted content not captured (review H2): coverage is incomplete. */
     shadowRootsSkipped: z.number().int().min(0).optional(),
+    /**
+     * ADR-0010 v3: number of possibly-hidden text runs on the WHOLE page (counted before the bounded
+     * selection) that carry a letter or digit and are not an allowlisted benign phrase
+     * (`countsAsHiddenText`). Present only when > 0, so pages without such text stay byte-identical.
+     * Extraction takes the max of this and the counted suspicious snippets actually present, so a
+     * missing or forged value can never hide them.
+     */
+    hiddenWordedRuns: z.number().int().min(1).max(100000).optional(),
   }),
 });
 export type CaptureResult = z.infer<typeof CaptureResultSchema>;
@@ -126,6 +174,11 @@ export const SelectedTextSchema = z.strictObject({
   after: z.string().min(1).max(MAX_SELECTION_AFTER_CHARS).nullable(),
   /** True when pseudo-element text (::before/::after) or an image/svg is in or around the selection: unreadable scope. */
   unreadable: z.boolean(),
+  /**
+   * ADR-0010 v3: the selection's page holds possibly-hidden text that counts (`countsAsHiddenText`)
+   * anywhere, so the selection is never applied as definite evidence. Absent = none.
+   */
+  hiddenOnPage: z.literal(true).optional(),
   /** Only positively visible selections are ever returned. */
   visibility: z.literal('visible'),
   redactions: z.number().int().min(0),
