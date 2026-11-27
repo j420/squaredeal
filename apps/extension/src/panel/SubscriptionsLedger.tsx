@@ -15,7 +15,7 @@ import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { formatMoney, type Currency, type Instant } from '@sd/domain';
 import {
   DEFAULT_OVERLAP_WINDOW_SEC, buildPortfolio, filterLedgerRows, horizonAt, loadLedger, shiftHorizon,
-  type Cutoff, type Horizon, type HorizonKind, type Ledger, type LedgerRow, type ModeledTotal, type NextCharge, type ObservedTotal,
+  type ContingentTotal, type Cutoff, type Horizon, type HorizonKind, type Ledger, type LedgerRow, type ModeledTotal, type NextCharge, type ObservedTotal,
   type ObservedUnknown, type Portfolio, type RecordStore,
 } from '@sd/records';
 import { TimeText } from '@sd/ui';
@@ -71,6 +71,19 @@ export function modeledWords(m: ModeledTotal | null): string {
   return `${UNKNOWN} (${m.reasons.map((r) => MODELED_UNKNOWN_TEXT[r]).join('; ')})`;
 }
 
+/**
+ * Possible (contingent) charges of ONE record (F46): a range from zero, because each depends on a
+ * term the page left open. Never added to other records.
+ */
+export function contingentWords(k: ContingentTotal | null): string {
+  if (k === null) return 'none';
+  if (k.kind === 'unknown') return `${UNKNOWN} (${k.reasons.map((r) => MODELED_UNKNOWN_TEXT[r]).join('; ')})`;
+  const unclear = 'some saved terms were unclear, so this is not an upper limit';
+  if (k.count === 0) return k.complete ? 'none in the saved terms' : `none named in the saved terms (${unclear})`;
+  const n = k.count === 1 ? 'one possible charge' : `up to ${k.count} possible charges`;
+  return `between ${formatMoney(k.lo)} and ${formatMoney(k.hi)} (${n}, each depending on something the page left open${k.complete ? '' : `; ${unclear}`})`;
+}
+
 // ── Pieces ────────────────────────────────────────────────────────────────────────────────────
 const ZONE_NOTE = 'the merchant’s time zone was not stated, so this is the earliest it could be';
 
@@ -108,9 +121,10 @@ function DeleteControl({ pending, busy, onAsk, onConfirm, onKeep }: { pending: b
   );
 }
 
-function RecordItem({ row, currency, overlaps, labels, pending, busy, onAskDelete, onConfirmDelete, onKeep, observed, modeled, periodWords }: {
+function RecordItem({ row, currency, overlaps, labels, pending, busy, onAskDelete, onConfirmDelete, onKeep, observed, modeled, contingent, periodWords }: {
   row: LedgerRow; currency: Currency; overlaps: Overlaps; labels: ReadonlyMap<string, string>; pending: boolean; busy: boolean;
-  onAskDelete: () => void; onConfirmDelete: () => void; onKeep: () => void; observed: ObservedTotal | null; modeled: ModeledTotal | null; periodWords: string;
+  onAskDelete: () => void; onConfirmDelete: () => void; onKeep: () => void; observed: ObservedTotal | null; modeled: ModeledTotal | null;
+  contingent: ContingentTotal | null; periodWords: string;
 }): ReactNode {
   const own = row.currency === currency;
   const near = overlaps.get(row.receiptId) ?? [];
@@ -129,6 +143,7 @@ function RecordItem({ row, currency, overlaps, labels, pending, busy, onAskDelet
           </>
         ) : null}
         <dt>By the saved terms, {periodWords}</dt><dd>{modeledWords(modeled)}</dd>
+        <dt>Possible charges named in the saved terms, {periodWords}</dt><dd>{contingentWords(contingent)}</dd>
         <dt>Charges you recorded, {periodWords}</dt><dd>{observedWords(observed)}</dd>
       </dl>
       {own && row.reported.cancelRequest ? <p className="sd-muted">You reported a cancellation request.</p> : null}
@@ -151,7 +166,8 @@ export type SubscriptionsLedgerProps = {
 
 export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = DEFAULT_OVERLAP_WINDOW_SEC, version = 0 }: SubscriptionsLedgerProps): ReactNode {
   const id = useId();
-  const [now] = useState<Instant>(() => clock());
+  /** The clock is read at mount and again only when the user presses Refresh (explicit, never polled). */
+  const [now, setNow] = useState<Instant>(() => clock());
   const [kind, setKind] = useState<HorizonKind>('month');
   const [offset, setOffset] = useState(0);
   const [currency, setCurrency] = useState<Currency | ''>('');
@@ -162,26 +178,30 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
   const [notice, setNotice] = useState<string | null>(null);
   const horizon = shiftHorizon(horizonAt(kind, now, zone), offset);
 
-  const load = useCallback(async (): Promise<void> => {
+  /** Bumped by Refresh and after a delete here: re-read the store. */
+  const [tick, setTick] = useState(0);
+
+  const compute = useCallback(async (): Promise<{ ledger: Ledger; portfolio: Portfolio }> => {
     const h = shiftHorizon(horizonAt(kind, now, zone), offset);
     const ledger = await loadLedger(records, { now, horizon: h });
-    setData({ ledger, portfolio: buildPortfolio(ledger, { overlapWindowSec }) });
-  }, [records, now, zone, kind, offset, overlapWindowSec, version]);
+    return { ledger, portfolio: buildPortfolio(ledger, { overlapWindowSec }) };
+  }, [records, now, zone, kind, offset, overlapWindowSec, version, tick]);
 
   useEffect(() => {
+    // Only the latest read is shown: an older read that finishes later is dropped.
     let live = true;
     setLoadFailed(false);
-    load().catch(() => { if (live) setLoadFailed(true); });
+    compute().then((d) => { if (live) setData(d); }, () => { if (live) setLoadFailed(true); });
     return () => { live = false; };
-  }, [load]);
+  }, [compute]);
 
   const remove = (receiptId: string): void => {
     setBusy(true); setNotice(null);
     records.deleteReceipt(receiptId)
-      .then(() => load())
-      .then(() => { setPending(null); setNotice('The record was deleted from this device.'); }, () => setNotice('The record could not be deleted.'))
+      .then(() => { setPending(null); setTick((t) => t + 1); setNotice('The record was deleted from this device.'); }, () => setNotice('The record could not be deleted.'))
       .finally(() => setBusy(false));
   };
+  const refresh = (): void => { setNotice(null); setNow(clock()); setTick((t) => t + 1); };
 
   const title = <h2 className="sd-card__title" id={`${id}-h`}>My subscriptions</h2>;
   if (loadFailed) return <section className="sd-card sd-ledger" aria-labelledby={`${id}-h`}>{title}<p role="status">Your saved records could not be read.</p></section>;
@@ -208,6 +228,10 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
       <p className="sd-muted">Built only from the records saved on this device and what you reported. Square Deal has not checked anything with the merchants.</p>
       {records.persistence === 'ephemeral' ? <p className="sd-muted">These records are kept only until the panel closes.</p> : null}
 
+      <p className="sd-muted">
+        Figures as of <TimeText at={now} />.{' '}
+        <button type="button" className="sd-button sd-button--secondary" onClick={refresh}>Refresh</button>
+      </p>
       <div className="sd-ledger__controls" role="group" aria-label="Period">
         <button type="button" className="sd-button sd-button--secondary" aria-pressed={kind === 'month'} onClick={() => { setKind('month'); setOffset(0); }}>Monthly</button>
         <button type="button" className="sd-button sd-button--secondary" aria-pressed={kind === 'year'} onClick={() => { setKind('year'); setOffset(0); }}>Yearly</button>
@@ -267,13 +291,13 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
           <p className="sd-ledger__total">
             Refunds you recorded {periodWords}, all records: {p.refunded === null ? UNKNOWN : reportCount(p, 'refundCount') === 0 ? NONE_RECORDED : formatMoney(p.refunded)}
           </p>
-          <p className="sd-muted">Amounts by the saved terms are shown per record and are not added up: each depends on how its own terms are read.</p>
+          <p className="sd-muted">Amounts by the saved terms and possible charges are shown per record and are not added up: each depends on how its own terms are read.</p>
           <ul className="sd-list">
             {rows.filter((r) => p.receipts.some((x) => x.receiptId === r.receiptId)).map((r) => {
               const fig = p.receipts.find((x) => x.receiptId === r.receiptId);
               return (
                 <RecordItem key={r.receiptId} row={r} currency={p.currency} overlaps={overlaps} labels={labels} pending={pending === r.receiptId} busy={busy}
-                  observed={fig?.observed ?? null} modeled={fig?.modeled ?? null} periodWords={periodWords}
+                  observed={fig?.observed ?? null} modeled={fig?.modeled ?? null} contingent={fig?.contingent ?? null} periodWords={periodWords}
                   onAskDelete={() => { setPending(r.receiptId); setNotice(null); }} onConfirmDelete={() => remove(r.receiptId)} onKeep={() => setPending(null)} />
               );
             })}

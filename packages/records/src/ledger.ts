@@ -119,6 +119,16 @@ export type ModeledTotal =
   | { currency: Currency; kind: 'range'; lo: Money; hi: Money }
   | { currency: Currency; kind: 'unknown'; reasons: ModeledUnknown[] };
 
+/**
+ * The contingent stream of one receipt (F46): charges the saved model names as POSSIBLE inside the
+ * horizon (each depends on a term the page left open). Shown per receipt as a range from zero —
+ * any of them may not happen — and never added across receipts or into a joint maximum.
+ * `complete: false` means other saved terms were unclear too, so `hi` is not an upper limit.
+ */
+export type ContingentTotal =
+  | { currency: Currency; kind: 'range'; lo: Money; hi: Money; /** Most possible charges in one saved scenario. */ count: number; complete: boolean }
+  | { currency: Currency; kind: 'unknown'; reasons: ModeledUnknown[] };
+
 export type LedgerRow = {
   receiptId: string;
   /** Untrusted display text chosen by the user. */
@@ -134,6 +144,8 @@ export type LedgerRow = {
   observed: ObservedTotal[];
   observedCurrencyUnknown: ObservedCurrencyUnknown;
   modeled: ModeledTotal[];
+  /** Possible (contingent) charges in the horizon, per currency; per receipt only. */
+  contingent: ContingentTotal[];
 };
 
 export type Ledger = {
@@ -290,6 +302,32 @@ export function modeledInHorizon(r: ReceiptRecord, h: Horizon): ModeledTotal[] {
   });
 }
 
+/** Possible charges the saved model names inside the horizon, per currency, as a range from zero (per receipt only). */
+export function contingentInHorizon(r: ReceiptRecord, h: Horizon): ContingentTotal[] {
+  const unknown = (reasons: ModeledUnknown[]): ContingentTotal[] => [{ currency: r.currency, kind: 'unknown', reasons }];
+  if (noModel(r)) return unknown(['no_saved_model']);
+  const hs = epochSec(h.start), he = epochSec(h.end), shift = shiftOf(r);
+  if (he > epochSec(r.intent.horizonEnd)) return unknown(['outside_saved_period']);
+  const possiblyIn = (t: bigint): boolean => t + shift >= hs && t - shift < he;
+  const best = new Map<Currency, { hi: bigint; count: number }>([[r.currency, { hi: 0n, count: 0 }]]);
+  for (const w of r.decision.worlds) {
+    const sums = new Map<Currency, { hi: bigint; count: number }>();
+    for (const u of w.uncertainCharges) {
+      if (!possiblyIn(epochSec(u.at))) continue;
+      if (u.amount === null) return unknown(['possible_charge_amount_unknown']);
+      const s = sums.get(u.amount.currency) ?? { hi: 0n, count: 0 };
+      sums.set(u.amount.currency, { hi: s.hi + BigInt(u.amount.minor), count: s.count + 1 });
+    }
+    for (const [c, s] of sums) {
+      const b = best.get(c) ?? { hi: 0n, count: 0 };
+      best.set(c, { hi: s.hi > b.hi ? s.hi : b.hi, count: Math.max(s.count, b.count) });
+    }
+  }
+  const complete = r.decision.coverageComplete;
+  return [...best.entries()].sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0))
+    .map(([c, b]): ContingentTotal => ({ currency: c, kind: 'range', lo: money(c, 0n), hi: money(c, b.hi), count: b.count, complete }));
+}
+
 export function ledgerRow(loaded: LoadedReceipt, opts: { now: Instant; horizon: Horizon; mode?: 'real' | 'demo' }): LedgerRow {
   const r = loaded.receipt;
   const d = deriveStatus(loaded.events, { receipt: r, mode: opts.mode ?? 'real' });
@@ -304,6 +342,7 @@ export function ledgerRow(loaded: LoadedReceipt, opts: { now: Instant; horizon: 
     observed: observed.totals,
     observedCurrencyUnknown: observed.currencyUnknown,
     modeled: modeledInHorizon(r, opts.horizon),
+    contingent: contingentInHorizon(r, opts.horizon),
   };
 }
 
@@ -354,5 +393,5 @@ export async function loadLedger(store: RecordStore, opts: Omit<LedgerOptions, '
 export function filterLedgerRows(rows: readonly LedgerRow[], f: { currency?: Currency | null }): LedgerRow[] {
   const c = f.currency ?? null;
   if (c === null) return [...rows];
-  return rows.filter((r) => r.currency === c || r.observed.some((o) => o.currency === c) || r.modeled.some((m) => m.currency === c));
+  return rows.filter((r) => r.currency === c || r.observed.some((o) => o.currency === c) || r.modeled.some((m) => m.currency === c) || r.contingent.some((m) => m.currency === c));
 }
