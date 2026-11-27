@@ -123,6 +123,38 @@ test.describe('ledger harness (test build only): the real My subscriptions over 
     expect(await dd(page, IDS.streams, 'Cancellation deadline in the saved terms')).toContain('already passed');
   });
 
+  test('panel width (400 px): labels sit above values, no word-per-line wrapping, period controls do not overlap the label', async () => {
+    await page.setViewportSize({ width: 400, height: 900 });
+    await page.waitForTimeout(200);
+    const m = await page.evaluate(() => {
+      const card = document.querySelector('section.sd-ledger') as HTMLElement;
+      const cw = card.getBoundingClientRect().width;
+      const dds = [...card.querySelectorAll('li[data-receipt-id] dd')] as HTMLElement[];
+      const lh = (el: HTMLElement): number => parseFloat(getComputedStyle(el).lineHeight) || 20;
+      const records = [...card.querySelectorAll('li[data-receipt-id]')].map((li) => li.getBoundingClientRect().height);
+      const ctl = card.querySelector('.sd-ledger__controls') as HTMLElement;
+      const period = ctl.querySelector('.sd-ledger__period') as HTMLElement;
+      const p = period.getBoundingClientRect();
+      const overlaps = [...ctl.querySelectorAll('button')].filter((b) => {
+        const r = b.getBoundingClientRect();
+        return !(r.right <= p.left || r.left >= p.right || r.bottom <= p.top || r.top >= p.bottom);
+      }).length;
+      return {
+        cw, ledgerHeight: card.getBoundingClientRect().height - (card.querySelector('section.sd-compare') as HTMLElement).getBoundingClientRect().height,
+        narrowest: Math.min(...dds.map((d) => d.getBoundingClientRect().width)),
+        maxLines: Math.max(...dds.map((d) => Math.round(d.getBoundingClientRect().height / lh(d)))),
+        tallestRecord: Math.max(...records), overlaps, scrollX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+    console.log(`[observation] 400px layout: ${JSON.stringify(m)}`);
+    expect(m.scrollX).toBe(0); // no horizontal page scroll
+    expect(m.narrowest).toBeGreaterThan(m.cw * 0.7); // each value gets (nearly) the full card width
+    expect(m.maxLines).toBeLessThanOrEqual(5); // no one-word-per-line columns
+    expect(m.tallestRecord).toBeLessThan(560);
+    expect(m.overlaps).toBe(0);
+    await axe(page);
+  });
+
   test('compare saved offers: same-currency offers ranked; other currency and unknown fees listed separately; no invented price', async () => {
     const cmp = page.locator('section.sd-compare');
     for (const m of ['Fictional Streams', 'Fictional Cinema', 'Fictional Radio', 'Fictional Gym']) await cmp.getByLabel(new RegExp(`^${m} \\(Monthly\\), saved`)).check();
@@ -136,7 +168,7 @@ test.describe('ledger harness (test build only): the real My subscriptions over 
     await expect(radio).toContainText('Different currency: Amounts are in EUR, not USD; no conversion is made.');
     const gym = cmp.locator(`li.sd-compare__not[data-entry="${IDS.gym}/plan"]`);
     await expect(gym).toContainText('An amount is not known');
-    await expect(gym).toContainText('extra fees (shipping or tax)');
+    await expect(gym).toContainText('(shipping or tax)');
     expect(await gym.innerText()).not.toMatch(/\$\d/); // no price filled in for an offer with an unknown fee
     const rankedText = (await ranked.allInnerTexts()).join('\n');
     expect(rankedText).not.toMatch(/EUR|Fictional Radio|Fictional Gym/);
@@ -216,7 +248,7 @@ test('real panel: save → report a charge → ledger row re-read → Refresh; t
   await expect(not).toHaveCount(2);
   for (let i = 0; i < 2; i++) {
     await expect(not.nth(i).locator('[data-reason="amount_unknown"]')).toContainText('unknown is not zero');
-    await expect(not.nth(i).locator('[data-reason="amount_unknown"]')).toContainText('exit fee');
+    await expect(not.nth(i).locator('[data-reason="amount_unknown"]')).toContainText('the fee for leaving early');
   }
   expect(words).toContain('nothing is ranked');
   expect(words).not.toContain('bill differently'); // no billing claim when nothing was comparable

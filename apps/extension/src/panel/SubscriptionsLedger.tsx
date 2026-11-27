@@ -12,7 +12,7 @@
  *  - Delete is local (the panel's RecordStore) and asks for a second click first.
  * Reads the RecordStore only; nothing is sent anywhere.
  */
-import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { formatMoney, type Currency, type Instant } from '@sd/domain';
 import {
   DEFAULT_OVERLAP_WINDOW_SEC, buildPortfolio, filterLedgerRows, horizonAt, loadLedger, shiftHorizon,
@@ -88,6 +88,11 @@ export function contingentWords(k: ContingentTotal | null): string {
 
 // ── Pieces ────────────────────────────────────────────────────────────────────────────────────
 const ZONE_NOTE = 'the merchant’s time zone was not stated, so this is the earliest it could be';
+/**
+ * Shown next to a deadline whose record has a user-reported cancellation confirmation. The deadline
+ * is kept, not removed: the report is the user's own and nothing has confirmed it.
+ */
+export const CANCEL_REPORTED_NOTE = 'You reported a cancellation; this reminder may no longer be needed. It stays listed because the merchant has not confirmed it.';
 
 function NextChargeText({ n }: { n: NextCharge }): ReactNode {
   if (n.kind === 'known') {
@@ -133,7 +138,7 @@ function RecordItem({ row, currency, overlaps, labels, pending, busy, onAskDelet
   return (
     <li className="sd-ledger__record" data-receipt-id={row.receiptId}>
       <p><strong>{row.merchantLabel}</strong> — {row.planLabel}</p>
-      <dl className="sd-receipt__facts">
+      <dl className="sd-ledger__facts">
         {own ? <><dt>Next charge in the saved terms</dt><dd><NextChargeText n={row.nextCharge} /></dd></> : null}
         {own ? (
           <>
@@ -141,6 +146,7 @@ function RecordItem({ row, currency, overlaps, labels, pending, busy, onAskDelet
             <dd className={near.length > 0 ? 'sd-ledger__overlap' : undefined}>
               <CutoffText c={row.cutoff} />
               {near.length > 0 ? <strong> Close to another deadline: {near.map((id) => labels.get(id) ?? 'another record').join(', ')}</strong> : null}
+              {row.cutoff.kind === 'known' && row.reported.cancelConfirmationSeen ? <span className="sd-ledger__reported" data-reported="confirmation"> {CANCEL_REPORTED_NOTE}</span> : null}
             </dd>
           </>
         ) : null}
@@ -182,6 +188,14 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
 
   /** Bumped by Refresh and after a delete here: re-read the store. */
   const [tick, setTick] = useState(0);
+  // A save/report/delete elsewhere (version bump) also re-reads the clock, so a record saved after the
+  // panel opened is never judged against the earlier opening time (still never polled).
+  const seenVersion = useRef(version);
+  useEffect(() => {
+    if (seenVersion.current === version) return;
+    seenVersion.current = version;
+    setNow(clock());
+  }, [version, clock]);
 
   const compute = useCallback(async (): Promise<{ ledger: Ledger; portfolio: Portfolio }> => {
     const h = shiftHorizon(horizonAt(kind, now, zone), offset);
@@ -214,6 +228,7 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
   const periodWords = `in ${period}`;
   const rows = filterLedgerRows(ledger.rows, { currency: currency === '' ? null : currency });
   const labels = new Map(ledger.rows.map((r) => [r.receiptId, `${r.merchantLabel} (${r.planLabel})`]));
+  const cancelReported = new Set(ledger.rows.filter((r) => r.reported.cancelConfirmationSeen).map((r) => r.receiptId));
   const overlaps = new Map<string, string[]>();
   for (const o of portfolio.overlaps) {
     overlaps.set(o.a, [...(overlaps.get(o.a) ?? []), o.b]);
@@ -239,7 +254,7 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
         <button type="button" className="sd-button sd-button--secondary" aria-pressed={kind === 'year'} onClick={() => { setKind('year'); setOffset(0); }}>Yearly</button>
         <button type="button" className="sd-button sd-button--secondary" onClick={() => setOffset((o) => o - 1)}>Earlier</button>
         <button type="button" className="sd-button sd-button--secondary" onClick={() => setOffset((o) => o + 1)}>Later</button>
-        <span aria-live="polite"> {period}</span>
+        <span className="sd-ledger__period" aria-live="polite">{period}</span>
       </div>
       <div className="sd-field">
         <label htmlFor={`${id}-cur`}>Currency</label>
@@ -276,6 +291,7 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
               <TimeText at={c.earliest} /> — {labels.get(c.receiptId) ?? 'a saved record'}
               {c.exact ? null : <span className="sd-muted"> ({ZONE_NOTE})</span>}
               {overlaps.has(c.receiptId) ? <strong> Within {windowHours} hours of another deadline</strong> : null}
+              {cancelReported.has(c.receiptId) ? <span className="sd-ledger__reported" data-reported="confirmation"> {CANCEL_REPORTED_NOTE}</span> : null}
             </li>
           ))}
         </ol>

@@ -9,8 +9,8 @@ import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { Instant } from '@sd/domain';
 import { EphemeralRecordStore } from '@sd/records';
-import { SubscriptionsLedger, contingentWords } from '../src/panel/SubscriptionsLedger.js';
-import { charge, variant } from '../../../packages/records/test/ledger-fixtures.js';
+import { CANCEL_REPORTED_NOTE, SubscriptionsLedger, contingentWords } from '../src/panel/SubscriptionsLedger.js';
+import { charge, evt, variant } from '../../../packages/records/test/ledger-fixtures.js';
 import { contingentReceipt } from '../../../packages/records/test/contingent-fixtures.js';
 
 const A = 'rcpt_wp6aaaaaaa01', B = 'rcpt_wp6bbbbbbb01', C = 'rcpt_wp6ccccccc01';
@@ -92,5 +92,41 @@ describe('F46 possible charges per record', () => {
       .toBe('none named in the saved terms (some saved terms were unclear, so this is not an upper limit)');
     expect(contingentWords({ currency: 'USD', kind: 'range', lo: { currency: 'USD', minor: '0' }, hi: { currency: 'USD', minor: '2998' }, count: 2, complete: true }))
       .toBe('between $0.00 and $29.98 (up to 2 possible charges, each depending on something the page left open)');
+  });
+});
+
+describe('judge walkthrough fixes', () => {
+  it('a reported cancellation confirmation keeps the deadline listed, clearly marked (never silently removed)', async () => {
+    const store = new EphemeralRecordStore('real');
+    await store.saveReceipt(variant({ id: A, label: 'Fictional Streams', cutoffAt: '2027-01-10T12:00:00Z' }));
+    await store.saveReceipt(variant({ id: B, label: 'Fictional Gym', cutoffAt: '2027-01-20T12:00:00Z' }));
+    await store.appendEvent(evt(A, { eventType: 'CANCEL_EFFECTIVE_OBSERVED', occurredAt: '2026-12-05T00:00:00Z' }));
+    const el = await render(store, () => '2026-12-10T00:00:00Z');
+    const items = [...el.querySelectorAll('section.sd-ledger > ol > li')];
+    expect(items).toHaveLength(2);
+    const streams = items.find((li) => text(li).includes('Fictional Streams'));
+    const gym = items.find((li) => text(li).includes('Fictional Gym'));
+    expect(text(streams)).toContain(CANCEL_REPORTED_NOTE);
+    expect(text(gym)).not.toContain('You reported a cancellation');
+    expect(dd(record(el, A), 'Cancellation deadline in the saved terms')).toContain('this reminder may no longer be needed');
+    expect(CANCEL_REPORTED_NOTE).not.toMatch(/\bcancell?ed\b/i);
+  });
+
+  it('a save after the panel opened re-reads the clock (version bump): the new record is judged at the current time', async () => {
+    const store = new EphemeralRecordStore('real');
+    let now: Instant = '2026-12-10T00:00:00Z';
+    host = document.createElement('main');
+    document.body.append(host);
+    const r = createRoot(host);
+    root = r;
+    const el = host;
+    act(() => r.render(<StrictMode><SubscriptionsLedger records={store} clock={() => now} zone="UTC" version={0} /></StrictMode>));
+    await flush();
+    now = '2027-01-11T00:00:00Z';
+    await store.saveReceipt(variant({ id: A, label: 'Fictional Streams', cutoffAt: '2027-01-10T12:00:00Z' }));
+    act(() => r.render(<StrictMode><SubscriptionsLedger records={store} clock={() => now} zone="UTC" version={1} /></StrictMode>));
+    await flush();
+    expect(dd(record(el, A), 'Cancellation deadline in the saved terms')).toContain('already passed');
+    expect(text(el)).toContain('January 2027');
   });
 });

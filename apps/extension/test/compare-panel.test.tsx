@@ -154,7 +154,7 @@ describe('ComparePanel (F45)', () => {
     expect(text(ranked[0])).toContain('the page said: “$9.99/month, billed monthly”'.replace(/[“”]/g, '')); // quote shown with the figure
     const not = (rid: string) => text(el.querySelector(`li.sd-compare__not[data-entry="${rid}/plan"]`));
     expect(not(EURO)).toMatch(/Different currency: Amounts are in EUR, not USD; no conversion is made\./);
-    expect(not(FEES)).toMatch(/An amount is not known: .*unknown is not zero\..*\(extra fees \(shipping or tax\)\)/);
+    expect(not(FEES)).toMatch(/An amount is not known: .*unknown is not zero\..*\(shipping or tax\)/);
     expect(not(FEES)).not.toMatch(/\$0\.00/);
     expect(not(ONCE)).toMatch(/Different billing structure/);
     expect(text(el)).toContain('Compared in USD only (nothing is converted)');

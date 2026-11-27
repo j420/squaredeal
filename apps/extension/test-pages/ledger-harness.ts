@@ -44,7 +44,7 @@ async function main(): Promise<void> {
     await store.appendEvent(charge(IDS.gym, null, 499)), // date not given
   ];
   const seed = document.getElementById('seed');
-  if (seed) seed.textContent = JSON.stringify({ appended });
+  if (seed) seed.textContent = JSON.stringify({ appended }, null, 1); // breakable at panel width
   const root = document.getElementById('root');
   if (!root) throw new Error('harness root missing');
   createRoot(root).render(createElement(StrictMode, null, createElement(SubscriptionsLedger, { records: store, clock: () => globalThis.__sdHarnessNow, zone: 'UTC' })));

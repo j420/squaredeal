@@ -20,3 +20,15 @@ h1 { font-size: 16px; margin: 0 16px 8px; }
 .sd-disarm__sheet { display: grid; gap: 8px; border: 1px solid var(--sd-line); border-radius: 6px; padding: 8px; }
 .sd-disarm__actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .sd-disarm__result p { margin: 2px 0; }
+/* My subscriptions / Compare saved offers (WP6): label above value at panel width (360–420px), so a
+   long label never squeezes its value to one word per line; two columns only on wide layouts. */
+.sd-ledger__facts { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; }
+.sd-ledger__facts dt { color: var(--sd-muted); font-size: 13px; margin-top: 6px; }
+.sd-ledger__facts dd { margin: 0; min-width: 0; overflow-wrap: break-word; }
+@media (min-width: 640px) {
+  .sd-ledger__facts { grid-template-columns: minmax(12em, 18em) minmax(0, 1fr); gap: 2px 12px; }
+  .sd-ledger__facts dt { margin-top: 0; }
+}
+.sd-ledger__controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sd-ledger__period { flex-basis: 100%; font-weight: 600; }
+.sd-ledger__reported { display: block; font-weight: 600; }

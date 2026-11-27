@@ -162,7 +162,7 @@ const det = <T>(f: { kind: string; value?: T }): boolean => f.kind === 'observed
 const noModel = (r: ReceiptRecord): boolean => r.decision.worlds.length === 0 || r.decision.state === 'STALE' || r.decision.state === 'UNAVAILABLE';
 const shiftOf = (r: ReceiptRecord): bigint => (r.decision.zoneEvidenced ? 0n : ZONE_SHIFT_SEC);
 
-/** The next modeled charge after `now`, agreed by every saved scenario; otherwise unknown with the reason. */
+/** The next non-zero modeled charge after `now`, agreed by every saved scenario; otherwise unknown with the reason. */
 export function nextKnownCharge(r: ReceiptRecord, now: Instant): NextCharge {
   if (noModel(r)) return { kind: 'unknown', reason: 'no_saved_model' };
   if (!r.decision.coverageComplete) return { kind: 'unknown', reason: 'saved_terms_incomplete' };
@@ -170,7 +170,8 @@ export function nextKnownCharge(r: ReceiptRecord, now: Instant): NextCharge {
   if (nowS >= endS) return { kind: 'unknown', reason: 'beyond_saved_period' };
   type W = { at: bigint; amount: Money } | 'none' | 'uncertain' | 'mixed';
   const perWorld: W[] = r.decision.worlds.map((w) => {
-    const future = w.cashflows.filter((c) => c.kind !== 'refund' && epochSec(c.at) + shift > nowS);
+    // A $0 line (e.g. "$0.00 due today" at purchase) is not a charge: the next charge is the first non-zero one.
+    const future = w.cashflows.filter((c) => c.kind !== 'refund' && BigInt(c.amount.minor) > 0n && epochSec(c.at) + shift > nowS);
     let first: bigint | null = null;
     for (const c of future) { const t = epochSec(c.at); if (first === null || t < first) first = t; }
     // A possible (uncertain) charge that could come first means the next charge is not known.

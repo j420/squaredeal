@@ -119,11 +119,12 @@ export const REASON_TEXT: Readonly<Record<NotComparableCode, string>> = {
   billing_differs: 'Different billing structure',
 };
 const FIELD_TEXT: Readonly<Record<string, string>> = {
-  dueNow: 'price due now', extraFees: 'extra fees (shipping or tax)', fixedCharges: 'follow-on charges', recurring: 'repeating charge',
-  minimumTermPeriods: 'minimum term', exitFee: 'exit fee', quantity: 'quantity', optional: 'whether an add-on is optional', amount: 'add-on amount',
+  dueNow: 'the price due today', extraFees: 'shipping or tax', fixedCharges: 'the payments scheduled after the first',
+  recurring: 'the price that repeats', minimumTermPeriods: 'how long you must stay', exitFee: 'the fee for leaving early',
+  quantity: 'how many you get', optional: 'whether an add-on can be removed', amount: 'the add-on price',
 };
 /** Plain words for an engine field id; never shows the raw id. */
-export const fieldText = (f: string): string => FIELD_TEXT[f.split('.').pop() ?? ''] ?? 'other term';
+export const fieldText = (f: string): string => FIELD_TEXT[f.split('.').pop() ?? ''] ?? 'another term';
 const FAIL_TEXT: Readonly<Record<Extract<SavedComparison, { ok: false }>['reason'], string>> = {
   too_few: 'Select at least two saved offers to compare.',
   too_many: `Select at most ${MAX_COMPARE_OFFERS} saved offers.`,
@@ -150,7 +151,7 @@ function Ranked({ r, label }: { r: RankedOffer; label: string }): ReactNode {
   return (
     <li className="sd-compare__ranked" data-entry={r.entryId}>
       <p><strong>{r.tiedWithPrevious ? `Tied at position ${r.rank}` : `Position ${r.rank}`}</strong> — {label}</p>
-      <dl className="sd-receipt__facts">
+      <dl className="sd-ledger__facts">
         <dt>Highest possible total in the period, by the saved terms</dt><dd>{formatMoney(r.worstTotal.value)}<Quotes refs={r.worstTotal.refs} /></dd>
         <dt>Due at the start</dt><dd>{r.dueNow.value === null ? 'none listed' : formatMoney(r.dueNow.value)}</dd>
         <dt>Billing</dt><dd>{r.billing.value}</dd>

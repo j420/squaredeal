@@ -33,12 +33,21 @@ const REASON_TEXT: Record<NotComparableCode, string> = {
   billing_differs: 'Different billing structure',
 };
 
+/** Plain words for the terms an offer leaves unknown (never the engine's field ids). */
 const FIELD_TEXT: Record<string, string> = {
-  dueNow: 'price due now', extraFees: 'extra fees (shipping or tax)', fixedCharges: 'follow-on charges', recurring: 'recurring charge',
-  minimumTermPeriods: 'minimum term', exitFee: 'exit fee', quantity: 'quantity', optional: 'whether an add-on is optional', amount: 'add-on amount',
+  dueNow: 'the price due today', extraFees: 'shipping or tax', fixedCharges: 'the payments scheduled after the first',
+  recurring: 'the price that repeats', minimumTermPeriods: 'how long you must stay', exitFee: 'the fee for leaving early',
+  quantity: 'how many you get', optional: 'whether an add-on can be removed', amount: 'the add-on price',
 };
-/** Plain words for an engine field id; never shows the raw id. */
-const fieldText = (f: string): string => FIELD_TEXT[f.split('.').pop() ?? ''] ?? 'other term';
+const fieldText = (f: string): string => FIELD_TEXT[f.split('.').pop() ?? ''] ?? 'another term';
+
+/** Display name of a fictional demo merchant ("fictional-fitness-plus" → "Fictional Fitness Plus"); the slug itself is never shown. */
+export function merchantName(key: string): string {
+  return key.split(/[-_]+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+}
+/** The studio has no checkout page: the engine's "as selected on the page" reads "as offered" here (meaning unchanged). */
+export const studioWording = (s: string): string => s.replace(/the plan as selected on the page/g, 'the plan as offered, with no changes');
+const who = (merchantKey: string, optionLabel: string): string => `${merchantName(merchantKey)} — ${optionLabel}`;
 
 type Entry = { key: string; label: string; input: CompareOfferInput };
 type IntentChoice = { key: string; label: string; intent: Intent };
@@ -47,7 +56,7 @@ function useSynthetic(now: Instant): { entries: Entry[]; intents: IntentChoice[]
   return useMemo(() => ({
     entries: DEMO_CASES.flatMap((c) => {
       const offer = c.offer(now);
-      return offer.options.map((o) => ({ key: `${offer.id}/${o.id}`, label: `${c.merchantKey} · ${o.label}`, input: { offer, optionId: o.id } }));
+      return offer.options.map((o) => ({ key: `${offer.id}/${o.id}`, label: who(c.merchantKey, o.label), input: { offer, optionId: o.id } }));
     }),
     intents: DEMO_CASES.flatMap((c) => c.intents.map((i, n) => ({ key: `${c.docId}#${n}`, label: i.label, intent: i.intent(now) }))),
   }), [now]);
@@ -63,14 +72,14 @@ const noteId = (idx: number, k: string): string => `cmp-${idx}-${k}`;
 
 /** Evidence footnotes for one ranked offer (the same ids the figures link to). */
 function notesOf(r: RankedOffer, idx: number): Note[] {
-  const who = `${r.merchantKey} · ${r.optionLabel}`;
+  const name = who(r.merchantKey, r.optionLabel);
   const out: Note[] = [
-    { id: noteId(idx, 'total'), label: `${who}: worst-case total`, refs: r.worstTotal.refs },
-    ...(r.dueNow.value === null ? [] : [{ id: noteId(idx, 'due'), label: `${who}: due now`, refs: r.dueNow.refs }]),
-    { id: noteId(idx, 'qty'), label: `${who}: quantity`, refs: r.quantity.refs },
-    { id: noteId(idx, 'bill'), label: `${who}: billing`, refs: r.billing.refs },
+    { id: noteId(idx, 'total'), label: `${name}: worst-case total`, refs: r.worstTotal.refs },
+    ...(r.dueNow.value === null ? [] : [{ id: noteId(idx, 'due'), label: `${name}: due now`, refs: r.dueNow.refs }]),
+    { id: noteId(idx, 'qty'), label: `${name}: quantity`, refs: r.quantity.refs },
+    { id: noteId(idx, 'bill'), label: `${name}: billing`, refs: r.billing.refs },
   ];
-  if (r.changes !== null && r.changes > 0) out.push({ id: noteId(idx, 'chg'), label: `${who}: cancellation terms behind the change`, refs: r.changeRefs });
+  if (r.changes !== null && r.changes > 0) out.push({ id: noteId(idx, 'chg'), label: `${name}: cancellation terms behind the change`, refs: r.changeRefs });
   return out;
 }
 
@@ -79,16 +88,16 @@ function RankedRow({ r, idx }: { r: RankedOffer; idx: number }) {
   const cutShort = 'The plan search was cut short by a limit';
   const plan = r.planBasis === 'as_selected'
     ? r.noPlanReason === 'search_incomplete'
-      ? `As selected on the page. ${cutShort} before a plan meeting your intent was found; one may still exist.`
-      : 'As selected on the page; the complete plan search found no plan meeting your intent in the model.'
-    : (r.plan.cancelRequestAt === null ? 'As selected on the page; meets your intent in the model.' : `With a cancellation request at ${formatInstantUTC(r.plan.cancelRequestAt)}; meets your intent in the model.`)
+      ? `As offered, with no changes. ${cutShort} before a plan meeting your intent was found; one may still exist.`
+      : 'As offered, with no changes; the complete plan search found no plan meeting your intent in the model.'
+    : (r.plan.cancelRequestAt === null ? 'As offered, with no changes; meets your intent in the model.' : `With a cancellation request at ${formatInstantUTC(r.plan.cancelRequestAt)}; meets your intent in the model.`)
       + (r.searchComplete ? '' : ` ${cutShort}; a plan with fewer changes may exist.`);
   const changes = r.changes === null
     ? (r.noPlanReason === 'search_incomplete' ? 'not settled (search cut short)' : 'no plan meeting your intent found')
     : r.changes === 0 ? 'none' : null;
   return (
     <li className="card" data-entry={r.entryId}>
-      <p><strong>{r.tiedWithPrevious ? `Tied at position ${r.rank}` : `Position ${r.rank}`}</strong> · {r.merchantKey} · {r.optionLabel}</p>
+      <p><strong>{r.tiedWithPrevious ? `Tied at position ${r.rank}` : `Position ${r.rank}`}</strong> · {who(r.merchantKey, r.optionLabel)}</p>
       <dl className="figures">
         <dt>Worst-case total in the horizon</dt><dd><Fig id={noteId(idx, 'total')}>{formatMoney(r.worstTotal.value)}</Fig></dd>
         <dt>Due now</dt><dd>{r.dueNow.value === null ? 'none listed' : <Fig id={noteId(idx, 'due')}>{formatMoney(r.dueNow.value)}</Fig>}</dd>
@@ -108,7 +117,7 @@ export function ComparisonView({ result, note }: { result: ComparisonResult; not
   return (
     <>
       <section aria-labelledby="cmp-ranked-h">
-        <h3 id="cmp-ranked-h">Comparable offers</h3>
+        <h2 id="cmp-ranked-h">Comparable offers</h2>
         <p className="muted">
           Compared on: {b.currency} · bought {formatInstantUTC(b.purchaseAt)} · horizon to {formatInstantUTC(b.horizonEnd)} (end exclusive) ·
           quantity {b.quantity === null ? 'not settled (selected offers differ)' : b.quantity === 'not_applicable' ? 'not applicable' : String(b.quantity)} ·
@@ -122,12 +131,12 @@ export function ComparisonView({ result, note }: { result: ComparisonResult; not
         {result.ranked.length === 1 ? <p className="muted">Only one offer is in this group; there is nothing to rank it against.</p> : null}
       </section>
       <section aria-labelledby="cmp-nc-h">
-        <h3 id="cmp-nc-h">Not comparable</h3>
+        <h2 id="cmp-nc-h">Not comparable</h2>
         {result.notComparable.length === 0 ? <p className="muted">Every selected offer is in the comparable group.</p> : (
           <ul className="cards" aria-label="Not comparable offers">
             {result.notComparable.map((x) => (
               <li key={x.entryId} className="card rejected" data-entry={x.entryId}>
-                <p><strong>{x.merchantKey} · {x.optionLabel}</strong> (not ranked)</p>
+                <p><strong>{who(x.merchantKey, x.optionLabel)}</strong> (not ranked)</p>
                 <ul>
                   {x.reasons.map((r) => (
                     <li key={r.code} data-reason={r.code}>
@@ -143,7 +152,7 @@ export function ComparisonView({ result, note }: { result: ComparisonResult; not
       </section>
       {notes.length > 0 ? (
         <section aria-labelledby="cmp-ev-h">
-          <h3 id="cmp-ev-h">Evidence behind each figure</h3>
+          <h2 id="cmp-ev-h">Evidence behind each figure</h2>
           <ol className="notes">
             {notes.map((n) => (
               <li key={n.id} id={n.id}>
@@ -156,7 +165,7 @@ export function ComparisonView({ result, note }: { result: ComparisonResult; not
       ) : null}
       <details>
         <summary>Modeled assumptions</summary>
-        <ul>{result.assumptions.map((a) => <li key={a}>{a}</li>)}</ul>
+        <ul>{result.assumptions.map((a) => <li key={a}>{studioWording(a)}</li>)}</ul>
       </details>
     </>
   );
