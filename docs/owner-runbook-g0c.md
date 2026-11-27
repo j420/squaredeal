@@ -13,6 +13,7 @@
 
 ## 0. Decide billing (ADR-0005)
 - **Option B (recommended if you can approve a small budget):** Blaze plan + reCAPTCHA Enterprise. Before linking billing, set a budget alert. Note that alerts do not cap spend; the kill switch is Remote Config / disabling the API.
+  - *Observed in the G0c run, 27 Nov 2026:* the project showed "Blaze plan". The owner reported that the console would not let them create a budget alert because the billing account is funded by granted credits. So no budget alert exists for this run. Limit spend by hand: check the credit balance on the Cloud billing page, and if usage looks wrong, turn off the AI Logic API (the kill switch).
 - **Option A:** Spark (no billing) + Gemini Developer API free tier. Only synthetic/public text is ever sent. Quota may run out during judging.
 
 **App Check provider (both options).** The studio code supports only reCAPTCHA Enterprise: `apps/web/studio/src/firebase.ts` always calls `initializeAppCheck` with `ReCaptchaEnterpriseProvider` and the site key from `VITE_APPCHECK_SITE_KEY`. There is no reCAPTCHA v3 switch. So option A and option B both need a reCAPTCHA Enterprise key (§3). Whether reCAPTCHA Enterprise can be enabled on your project under option A without a billing account is not verified from here; check it in the console first. If it cannot, G0c cannot run on option A with the current code: record G0c as BLOCKED, or choose option B.
