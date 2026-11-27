@@ -1,7 +1,7 @@
 /** packToEngineHints against the REAL deterministic engine (no model involved). */
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { money, type PolicyPack, type ScenarioCandidate } from '@sd/domain';
+import { HIDDEN_NEXT_TO_CITED_REASON, money, type PolicyPack, type ScenarioCandidate } from '@sd/domain';
 import { buildPack, packToEngineHints, validateCloudClauseFacts, validateScenarioCandidates } from '../src/pack/index.js';
 import { FITNESS, NOW, Q, cancelTiming, engine, fitnessOffer, goodC1, intent, scope } from './pack-fixtures.js';
 
@@ -147,7 +147,7 @@ describe('trial-end anchor: "no trial" only when the page evidences it (unknown 
     expect((await candidateFor(fitnessOffer())).status).toBe('tested');
   });
   it('renewal unknown (e.g. possibly-hidden text next to it) → trial end not evidenced, NOT "no free trial"', async () => {
-    const c = await candidateFor(withOpt({ recurring: { kind: 'unknown', missing: 'recurring', reason: 'possibly hidden text next to the cited text' } }));
+    const c = await candidateFor(withOpt({ recurring: { kind: 'unknown', missing: 'recurring', reason: HIDDEN_NEXT_TO_CITED_REASON } }));
     expect(c).toMatchObject({ status: 'not_applicable', reason: 'trial_end_not_evidenced' });
   });
   it("today's charge unknown → trial end not evidenced", async () => {
@@ -179,7 +179,7 @@ describe('next-charge anchor: an evidenced "no next charge" is not "couldn\'t be
     expect(await candidateFor(withOpt({ recurring: na, fixedCharges: na }))).toMatchObject({ status: 'not_applicable', reason: 'offer_has_no_next_charge' });
   });
   it('renewal unknown → next_charge_not_evidenced (could not be read)', async () => {
-    const c = await candidateFor(withOpt({ recurring: { kind: 'unknown', missing: 'recurring', reason: 'possibly hidden text next to the cited text' }, fixedCharges: na }));
+    const c = await candidateFor(withOpt({ recurring: { kind: 'unknown', missing: 'recurring', reason: HIDDEN_NEXT_TO_CITED_REASON }, fixedCharges: na }));
     expect(c).toMatchObject({ status: 'not_applicable', reason: 'next_charge_not_evidenced' });
   });
 });

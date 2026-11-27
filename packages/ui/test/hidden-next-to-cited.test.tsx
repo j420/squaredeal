@@ -25,9 +25,9 @@ function renderAll(c: ReturnType<typeof hiddenPriceB>): string {
 describe('ADR-0010: unknown because of possibly-hidden text next to the cited text', () => {
   it('crash test, plain-language view and before-you-pay say it cannot be relied on, never "not stated"', () => {
     const text = renderAll(hiddenPriceB());
-    expect(text).toContain('Can’t rely on the renewal price and schedule: text that may be hidden sits next to it on the page.');
+    expect(text).toContain('Can’t rely on the renewal price and schedule: text that may be hidden is on this page.');
     expect(text).toContain(HIDDEN_NEXT_TO_CITED_COPY);
-    expect(text).toContain('Can’t rely on whether it renews: text that may be hidden sits next to the renewal terms on the page.');
+    expect(text).toContain('Can’t rely on whether it renews: text that may be hidden is on this page.');
     expect(text).not.toContain('Not stated on the page: the renewal price and schedule');
     expect(text).not.toContain('Whether it renews isn’t stated clearly on the page.');
     expect(text).not.toContain('$119.88');
@@ -71,7 +71,7 @@ describe('ADR-0010 review item 4: no "doesn’t say" / "aren’t stated" copy fo
     expect(c.decision.state).toBe('UNRESOLVED');
     expect(d.headline).toBe(HIDDEN_DEPENDS_HEADLINE);
     const b = beforeYouPayView({ total: c.total, offer: c.offer, decision: c.decision, exitPlan: c.exitPlan });
-    expect(b.cost).toMatch(/^Unknown — can’t rely on some charges: text that may be hidden sits next to them on the page\. Known minimum: /);
+    expect(b.cost).toMatch(/^Unknown — can’t rely on some charges: text that may be hidden is on this page\. Known minimum: /);
     const m = missingPriceB();
     expect(decisionView({ decision: m.decision, offer: m.offer, intent: m.intent, exitPlan: m.exitPlan }).headline).toBe('Depends on something the page doesn’t say');
     expect(beforeYouPayView({ total: m.total, offer: m.offer, decision: m.decision, exitPlan: m.exitPlan }).cost).toMatch(/^Unknown — some charges aren’t stated clearly\./);
@@ -83,7 +83,7 @@ describe('ADR-0010 review item 4: no "doesn’t say" / "aren’t stated" copy fo
     const decision = evaluate({ offer, intent: caseBIntent(), now: B_NOW, plans: [caseBPlan()] });
     const { container } = render(<BeforeYouPay total={total} offer={offer} decision={decision} />);
     const text = container.textContent ?? '';
-    expect(text).toContain('Can’t rely on today’s charge: text that may be hidden sits next to part of it on the page.');
+    expect(text).toContain('Can’t rely on today’s charge: text that may be hidden is on this page.');
     expect(text).not.toContain('part of it isn’t stated on the page');
     expect(bannedIn(text)).toEqual([]);
   });
@@ -93,7 +93,7 @@ describe('ADR-0010 review item 4: no "doesn’t say" / "aren’t stated" copy fo
     const hidden = hiddenPriceB().offer;
     const t = testPromise({ offer: hidden, intent: caseBIntent(), now: B_NOW, promise });
     const v = promiseTestView(t, hidden);
-    expect(v.cases.every((x) => x.sentence === 'Can’t rely on the first renewal: text that may be hidden sits next to it on the page, so this time can’t be tested.')).toBe(true);
+    expect(v.cases.every((x) => x.sentence === 'Can’t rely on the first renewal: text that may be hidden is on this page, so this time can’t be tested.')).toBe(true);
     const plain = missingPriceB().offer;
     const u = promiseTestView(testPromise({ offer: plain, intent: caseBIntent(), now: B_NOW, promise }), plain);
     expect(u.cases.every((x) => x.sentence.startsWith('The page doesn’t say when or how much the first renewal is'))).toBe(true);

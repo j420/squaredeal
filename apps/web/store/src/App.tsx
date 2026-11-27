@@ -96,8 +96,9 @@ function Checkout({ page, st, dispatch, tk, clauseText }: CheckoutProps): ReactE
 
       <section aria-labelledby="plans-h" className="card">
         <h2 id="plans-h">Choose your plan</h2>
-        <fieldset className="plans">
-          <legend className="visually-hidden">Plan</legend>
+        {/* ADR-0010 v3: the radio group is named by the visible heading, not by a visually-hidden legend
+            (possibly-hidden text with words makes every fact on the page unknown). */}
+        <fieldset className="plans" aria-labelledby="plans-h">
           {page.plans.map((p) => (
             <div className="plan" key={p.id}>
               <input type="radio" id={`plan-${p.id}`} name="plan" value={p.id} checked={p.id === plan.id}

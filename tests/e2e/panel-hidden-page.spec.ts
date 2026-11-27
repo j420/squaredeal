@@ -1,14 +1,15 @@
 /**
- * ADR-0010 single neighbour rule (run sequence, structure-free), real browser. Every possibly-hidden
- * case comes with a visible control: the same page with the qualifier shown.
- * - Hidden: the price snippet carries `block` or `nearHidden`, the capture marks its run data
- *   (`coverage.possiblyHiddenRuns`), and the panel shows no definite $119.88 renewal.
- * - Control: the price carries no linkage, a wholly visible page has no linkage field at all, and the
- *   panel never says "Can't rely on".
+ * ADR-0010 v3 page-level rule, real browser. Possibly-hidden text with a letter or digit ANYWHERE on
+ * the page (unless it is exactly an allowlisted benign phrase) makes every definite fact unknown.
+ * Every hidden case has a visible control: the same page with the hidden text shown.
+ * - Hidden: the capture counts it (`coverage.hiddenWordedRuns`) and the panel shows no definite
+ *   $119.88 renewal, no "Conflicts", and the "Can't rely on" renewal copy.
+ * - Control: nothing is counted and the panel never says "Can't rely on".
  * Real Chromium, real unpacked TEST build, real content script and panel; fictional synthetic pages.
  */
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { countsAsHiddenText } from '@sd/domain';
 import { launch, teardown, openFixture, capture, type Env } from '../fixtures/pages/_support/env.js';
 
 let e: Env;
@@ -54,13 +55,27 @@ async function check(fixture: string): Promise<{ panel: Page; text: string; erro
   return { panel, text, errors };
 }
 
-const RENEWAL_UNRELIABLE = 'Can’t rely on the renewal price and schedule: text that may be hidden sits next to it on the page.';
-type Snip = { text: string; visibility: string; block?: number; nearHidden?: true };
-type Cov = { possiblyHiddenRuns?: number; truncated: boolean };
+const RENEWAL_UNRELIABLE = 'Can’t rely on the renewal price and schedule: text that may be hidden is on this page.';
+type Snip = { text: string; visibility: string };
+type Cov = { hiddenWordedRuns?: number; truncated: boolean };
 
-// [hidden page, visible control]
+// [hidden page, visible control]. Some controls keep ONLY allowlisted hidden text: hv-benign, and
+// rvc-vis-navfirst with its 45 hidden "(opens in a new tab)" hints. rvc-vis-nav is NOT a control under v3:
+// the real visibility verdict also marks one nav link ("Help topic 14") possibly hidden; see the test below.
 const PAIRS: [string, string][] = [
-  // Confirmation review of a161f85 (block-structure bypasses): nested, child-after, footnote marks.
+  // Review of cfaa4f0: letter footnote marks and lead-in words, digits-only qualifiers, CSS reordering, link duplicates.
+  ['hv-supa.html', 'hv-supa-vis.html'],
+  ['hv-sup.html', 'hv-sup-vis.html'],
+  ['hv-terms.html', 'hv-terms-vis.html'],
+  ['hv-note.html', 'hv-note-vis.html'],
+  ['hv-hidnum.html', 'hv-hidnum-vis.html'],
+  ['hv-plusdigits.html', 'hv-plusdigits-vis.html'],
+  ['hv-flexorder.html', 'hv-flexorder-vis.html'],
+  ['hv-abs.html', 'hv-abs-vis.html'],
+  ['hv-plink.html', 'hv-plink-vis.html'],
+  ['hv-plink2.html', 'hv-plink2-vis.html'],
+  ['hv-benign-plus.html', 'hv-benign.html'],
+  // Earlier rounds, re-checked under the page-level rule.
   ['hr-nestfwd.html', 'hr-nestfwd-vis.html'],
   ['hr-childafter.html', 'hr-childafter-vis.html'],
   ['hr-childbetween.html', 'hr-childbetween-vis.html'],
@@ -71,7 +86,6 @@ const PAIRS: [string, string][] = [
   ['hr-footdigit3.html', 'hr-footdigit3-vis.html'],
   ['hr-inlineedge.html', 'hr-inlineedge-vis.html'],
   ['hr-longmid.html', 'hr-longmid-vis.html'],
-  // Earlier ADR-0010 cases, re-checked under the single rule.
   ['hq-mixed-dot.html', 'hq-mixed-dot-vis.html'],
   ['hq-mixed-star.html', 'hq-mixed-star-vis.html'],
   ['hq-mixed-word.html', 'hq-mixed-word-vis.html'],
@@ -81,21 +95,17 @@ const PAIRS: [string, string][] = [
   ['plink-v14.html', 'plink-v14-vis.html'],
   ['plink-v15.html', 'plink-v15-vis.html'],
   ['rvc-hid-foot.html', 'rvc-vis-foot.html'],
-  ['rvc-hid-nav.html', 'rvc-vis-nav.html'],
+  ['rvc-hid-nav.html', 'rvc-vis-navfirst.html'],
   ['rvc-hid-navfirst.html', 'rvc-vis-navfirst.html'],
   ['panel-hidden-qualifier.html', 'panel-visible-qualifier.html'],
 ];
 
+const controlsSeen = new Set<string>();
 for (const [hid, vis] of PAIRS) {
-  test(`hidden: ${hid} — the price is linked and the panel shows no definite $119.88 renewal`, async () => {
+  test(`hidden: ${hid} — counted on the page; the panel shows no definite $119.88 renewal`, async () => {
     const { tabId } = await openFixture(e, hid);
     const r = await capture(e, tabId);
-    const snippets = r.snippets as Snip[];
-    const cov = r.coverage as Cov;
-    expect(cov.possiblyHiddenRuns ?? 0).toBeGreaterThan(0);
-    const price = snippets.filter((s) => s.visibility === 'visible' && s.text.includes('$119.88'));
-    expect(price.length).toBeGreaterThan(0);
-    for (const p of price) expect(p.block !== undefined || p.nearHidden === true, p.text.slice(0, 60)).toBe(true);
+    expect((r.coverage as Cov).hiddenWordedRuns ?? 0).toBeGreaterThan(0);
     const { panel, text, errors } = await check(hid);
     console.log(`[observation] ${hid}: ${(await panel.locator('.sd-crash').first().innerText()).split('\n').slice(0, 3).join(' | ')}`);
     expect(text).not.toContain('renews automatically at $119.88');
@@ -104,18 +114,18 @@ for (const [hid, vis] of PAIRS) {
     expect(errors).toEqual([]);
     await panel.close();
   });
-  test(`control: ${vis} — the qualifier visible: no linkage, never "Can't rely on"`, async () => {
+  if (controlsSeen.has(vis)) continue;
+  controlsSeen.add(vis);
+  test(`control: ${vis} — nothing counted, never "Can't rely on"`, async () => {
     const { tabId } = await openFixture(e, vis);
     const r = await capture(e, tabId);
     const snippets = r.snippets as Snip[];
-    const price = snippets.filter((s) => s.visibility === 'visible' && s.text.includes('$119.88'));
-    expect(price.length).toBeGreaterThan(0);
-    for (const p of price) expect([p.block, p.nearHidden], p.text.slice(0, 60)).toEqual([undefined, undefined]);
-    if (snippets.every((s) => s.visibility === 'visible')) {
-      // A wholly visible page: no linkage field and no run-data marker at all.
-      expect(snippets.filter((s) => s.block !== undefined || s.nearHidden !== undefined)).toEqual([]);
-      expect((r.coverage as Cov).possiblyHiddenRuns).toBeUndefined();
-    } else expect(vis).toMatch(/^rvc-vis-nav/); // the caps controls keep 45 hidden nav runs far from the price
+    expect((r.coverage as Cov).hiddenWordedRuns).toBeUndefined();
+    // Any hidden text left on a control is an allowlisted benign phrase (hv-benign, rvc-vis-nav*), else none.
+    const sus = snippets.filter((s) => s.visibility !== 'visible').map((s) => s.text);
+    expect(sus.filter((t) => countsAsHiddenText(t))).toEqual([]);
+    if (vis === 'hv-benign.html' || vis === 'rvc-vis-navfirst.html') expect(sus.length).toBeGreaterThan(0);
+    else expect(sus).toEqual([]);
     const { panel, text, errors } = await check(vis);
     console.log(`[observation] ${vis}: ${(await panel.locator('.sd-crash').first().innerText()).split('\n').slice(0, 3).join(' | ')}; definite $119.88 renewal shown: ${text.includes('renews automatically at $119.88')}`);
     expect(text).not.toContain('Can’t rely on');
@@ -123,3 +133,16 @@ for (const [hid, vis] of PAIRS) {
     await panel.close();
   });
 }
+
+test('rvc-vis-nav.html: one nav link the real verdict marks possibly hidden is counted; no definite $119.88 renewal', async () => {
+  const { tabId } = await openFixture(e, 'rvc-vis-nav.html');
+  const r = await capture(e, tabId);
+  expect((r.coverage as Cov).hiddenWordedRuns).toBe(1);
+  const counted = (r.snippets as Snip[]).filter((s) => s.visibility !== 'visible' && countsAsHiddenText(s.text)).map((s) => s.text);
+  expect(counted).toEqual(['Help topic 14(opens in a new tab)']);
+  const { panel, text, errors } = await check('rvc-vis-nav.html');
+  expect(text).not.toContain('renews automatically at $119.88');
+  await expect(panel.getByText('Depends on something we can’t rely on: text that may be hidden is on this page').first()).toBeVisible();
+  expect(errors).toEqual([]);
+  await panel.close();
+});

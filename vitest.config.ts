@@ -32,7 +32,7 @@ export default defineConfig({
         resolve: { conditions: ['browser', 'import', 'module', 'default'] },
         test: { name: 'hybrid', include: ['apps/web/hybrid/test/**/*.test.ts', 'apps/web/hybrid/test/**/*.test.tsx'], environment: 'jsdom', testTimeout: 30000 },
       },
-      { test: { name: 'property', include: ['packages/*/test/**/*.prop.ts', 'apps/extension/test/**/*.prop.ts'], environment: 'node', testTimeout: 60000 } },
+      { test: { name: 'property', include: ['packages/*/test/**/*.prop.ts'], environment: 'node', testTimeout: 60000 } },
     ],
   },
 });

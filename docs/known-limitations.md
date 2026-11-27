@@ -211,39 +211,29 @@ See [`prominence-rubric.md`](prominence-rubric.md).
   text can be read as visible. A round-3 attempt to flag it split visible qualifiers off (the
   problem above) and was reverted in round 4.
 
-### Possibly-hidden text next to cited text (ADR-0010)
+### Possibly-hidden text on the page (ADR-0010 v3)
 
-Text the visibility check marks as possibly hidden is never used as evidence. Since ADR-0010, it also makes facts
-unreliable when it sits next to the text they cite. Those facts become unknown, and the panel says "Can't rely on …: text
-that may be hidden sits next to it on the page".
+Text the visibility check marks as possibly hidden is never used as evidence. Since ADR-0010 v3 it also makes the **whole
+page** unreliable. One possibly-hidden run anywhere on the page is enough, if it has a letter or a digit and is not exactly
+one of a small reviewed list of accessibility phrases. That list covers skip links, "opens in a new tab", "external link",
+menu, close and search button names, "loading" and "required". When that happens:
+- every definite fact becomes unknown;
+- the panel says "Can't rely on …: text that may be hidden is on this page";
+- no definite result is shown.
 
-**The rule:** the capture lists every rendered text run of the page in document order, visible and possibly hidden. Runs
-without a letter are skipped: digits, symbols and footnote marks such as `¹ † *`. If a visible run's nearest letter-bearing
-neighbour before or after it is possibly hidden, every snippet holding that visible run becomes unreliable. A snippet whose
-own block mixes visible and possibly-hidden text is unreliable too. Page layout, nesting and paragraph boundaries are
-ignored.
-
-This is deliberately fail-closed, and it has these effects:
-
-- Any possibly-hidden run with a letter makes its visible neighbours on **both** sides unknown, even when they sit in
-  different paragraphs, cells or columns. Hidden text that closes the price paragraph also makes the next block's "Due
-  today" unknown.
-  - The fictional store's hidden-injection scenario (`trial-annual-i`) therefore shows "Depends", not "Conflicts". Its
-    clipped paragraph sits right before the fine print.
-- A paragraph longer than 600 characters is affected as a whole, not only its nearest chunk.
-- Benign visually-hidden accessibility text counts too. Examples: a 1px-clipped "(opens in a new tab)", a skip link, an
-  `.sr-only` heading. Real merchant pages may therefore show "Depends" more often than the fixtures do. No allowlist exists,
-  because the merchant controls that text.
-- It follows every evidence reference of a fact, including supporting ones.
-- The capture limits (200 snippets, 40 possibly-hidden ones) can drop the hidden text itself, but not the marker on its
-  visible neighbour. The fact is still downgraded, and the capture is reported as incomplete.
-- Hidden text further away than the nearest letter-bearing run does not downgrade facts. A hidden run without a letter
-  (a lone `*`, `$5`) does not either. Such text is only reported page-wide ("a term we can't model yet") when it
-  mentions prices, renewal, trials, fees or cancelling.
-- Older captures without the run data are checked by a snippet-level fallback with weaker, structure-based rules.
-- Text the capture never reads at all can still hide a qualifier. This includes shadow-root internals, iframes, `::before` and
-  `::after` content, `visibility:hidden` text and `title` tooltips. ADR-0010 cannot see such text. Wider capture coverage is a
-  separate follow-up.
+This is deliberately fail-closed:
+- **Real merchant pages with any other visually-hidden text show "Depends".** That includes an `.sr-only` heading, a hidden
+  footnote, a low-contrast label, or a link the verdict flags. The rule cannot tell them from a hidden qualifier, and the
+  allowlist is not widened for text that only "looks benign".
+  - The fictional store's hidden-injection scenario (`trial-annual-i`) shows "Depends", not "Conflicts".
+- The count covers the whole page before the capture limits (200 snippets, 40 possibly-hidden ones), so dropping the hidden
+  text cannot hide it.
+- An Evidence Hunter selection from a page that holds counted hidden text is not used ("Text that may be hidden is on that
+  page …").
+- Hidden text without a letter or a digit (`★`, `—`, `·`) does not count.
+- Text the capture never reads at all can still hide a qualifier. This includes shadow-root internals, iframes, `::before`
+  and `::after` content, `visibility:hidden` text and `title` tooltips. ADR-0010 cannot see such text. Wider capture
+  coverage is a separate follow-up.
 
 ## Records and reminders
 

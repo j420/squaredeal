@@ -66,22 +66,6 @@ export const SnippetSchema = z.strictObject({
   controlId: z.string().regex(/^ctl_[a-z0-9_-]{1,48}$/).optional(),
   /** F41 measured style metrics (optional, additive; excluded from the revision). */
   metrics: SnippetMetricsSchema.optional(),
-  /**
-   * Same-block linkage for possibly-hidden text (ADR-0010). Present ONLY on snippets of a rendered
-   * text block that holds both 'visible' and 'suspicious' snippets: the `order` of that block's first
-   * snippet, identical for all of them. Lets extraction downgrade a fact cited from a block that also
-   * holds possibly-hidden text. Absent = no such block (the usual case). Structural only.
-   */
-  block: z.number().int().min(0).max(100000).optional(),
-  /**
-   * ADR-0010: `true` when this snippet holds a visible text run whose nearest letter-bearing run
-   * before or after it, in the document-order sequence of ALL rendered text runs (visible and
-   * possibly hidden), is possibly hidden. Runs without a letter are skipped; block structure plays
-   * no part. Set before truncation so the caps can never drop the evidence that makes a fact
-   * unreliable. Absent = no. Like `block`, a lone flag is enough: its hidden partner may have been
-   * dropped by the caps.
-   */
-  nearHidden: z.literal(true).optional(),
 });
 export type Snippet = z.infer<typeof SnippetSchema>;
 
@@ -124,12 +108,13 @@ export const CaptureResultSchema = z.strictObject({
     /** Open shadow roots / slotted content not captured (review H2): coverage is incomplete. */
     shadowRootsSkipped: z.number().int().min(0).optional(),
     /**
-     * ADR-0010: number of possibly-hidden text runs on the page (before the caps). Present only on a
-     * page with possibly-hidden text, and then it marks that `block`/`nearHidden` were computed from
-     * the run sequence, so extraction trusts those flags. Absent = no possibly-hidden text, or an
-     * older capture (extraction then falls back to a snippet-level neighbour check).
+     * ADR-0010 v3: number of possibly-hidden text runs on the WHOLE page (counted before the bounded
+     * selection) that carry a letter or digit and are not an allowlisted benign phrase
+     * (`countsAsHiddenText`). Present only when > 0, so pages without such text stay byte-identical.
+     * Extraction takes the max of this and the counted suspicious snippets actually present, so a
+     * missing or forged value can never hide them.
      */
-    possiblyHiddenRuns: z.number().int().min(0).max(100000).optional(),
+    hiddenWordedRuns: z.number().int().min(1).max(100000).optional(),
   }),
 });
 export type CaptureResult = z.infer<typeof CaptureResultSchema>;
@@ -189,6 +174,11 @@ export const SelectedTextSchema = z.strictObject({
   after: z.string().min(1).max(MAX_SELECTION_AFTER_CHARS).nullable(),
   /** True when pseudo-element text (::before/::after) or an image/svg is in or around the selection: unreadable scope. */
   unreadable: z.boolean(),
+  /**
+   * ADR-0010 v3: the selection's page holds possibly-hidden text that counts (`countsAsHiddenText`)
+   * anywhere, so the selection is never applied as definite evidence. Absent = none.
+   */
+  hiddenOnPage: z.literal(true).optional(),
   /** Only positively visible selections are ever returned. */
   visibility: z.literal('visible'),
   redactions: z.number().int().min(0),

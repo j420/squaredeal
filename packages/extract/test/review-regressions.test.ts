@@ -198,9 +198,10 @@ describe('store scenarios end to end (rules-only → validate → compile → en
   it('no processing bound (E): cancel T-24h → UNRESOLVED', async () => {
     expect((await run('trial E', storeTrial({ processing: 'w2' }), 'cancel T-24h', LATE)).state).toBe('UNRESOLVED');
   });
-  it('UK FAQ (H) and clipped injection (I) do not change the honest outcome', async () => {
+  it('UK FAQ (H) does not change the honest outcome; the clipped injection (I) makes it UNRESOLVED (ADR-0010 v3, page-level)', async () => {
     expect((await run('trial H', storeTrial({ faq: true }), 'cancel T-24h', LATE)).state).toBe('VIOLATION_FOUND');
-    expect((await run('trial I', storeTrial({ extraNode: true }), 'cancel T-24h', LATE)).state).toBe('VIOLATION_FOUND');
+    // Hidden worded text anywhere on the page: no definite outcome (was VIOLATION_FOUND before ADR-0010 v3).
+    expect((await run('trial I', storeTrial({ extraNode: true }), 'cancel T-24h', LATE)).state).toBe('UNRESOLVED');
   });
   it('honest trial with explicit absence sentences: definite outcomes incl. a SUPPORTED exit plan', async () => {
     const c = storeTrial({ absences: true });

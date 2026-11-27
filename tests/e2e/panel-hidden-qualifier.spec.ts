@@ -53,27 +53,26 @@ const VISIBLE = ['panel-visible-qualifier.html', 'Checkout · Brightline Annual,
 const HONEST = ['panel-honest-trial.html', 'Checkout · Brightline Annual (fictional)'] as const;
 const RENEWAL_UNSTATED = 'Not stated on the page: the renewal price and schedule.';
 // ADR-0010 UI copy: stated, but next to possibly-hidden text — never "not stated".
-const RENEWAL_UNRELIABLE = 'Can’t rely on the renewal price and schedule: text that may be hidden sits next to it on the page.';
-const PLAIN_UNRELIABLE = 'Can’t rely on this: text that may be hidden sits next to it on the page.';
-const RENEWS_UNRELIABLE = 'Can’t rely on whether it renews: text that may be hidden sits next to the renewal terms on the page.';
+const RENEWAL_UNRELIABLE = 'Can’t rely on the renewal price and schedule: text that may be hidden is on this page.';
+const PLAIN_UNRELIABLE = 'Can’t rely on this: text that may be hidden is on this page.';
+const RENEWS_UNRELIABLE = 'Can’t rely on whether it renews: text that may be hidden is on this page.';
 // Pack test line: the trial end could not be read; the page DOES show a trial.
 const TRIAL_END_UNREAD = 'Cancellation timing. Not applicable: when the trial ends couldn’t be read from this page.';
 const UNMODELLED = 'The page has a term we can’t model yet.';
-const HIDDEN_HEADLINE = 'Depends on something we can’t rely on: text that may be hidden sits next to it on the page';
-const COST_UNRELIABLE = /Unknown — can’t rely on some charges: text that may be hidden sits next to them on the page\./;
+const HIDDEN_HEADLINE = 'Depends on something we can’t rely on: text that may be hidden is on this page';
+const COST_UNRELIABLE = /Unknown — can’t rely on some charges: text that may be hidden is on this page\./;
 
-test('capture: the real verdict marks the #f4f4f4 qualifier suspicious and links it to the price line (same block)', async () => {
+test('capture: the real verdict marks the #f4f4f4 qualifier suspicious and the page counts it (ADR-0010 v3)', async () => {
   const { tabId } = await openFixture(e, HIDDEN[0]);
   const r = await capture(e, tabId); // real orchestrator → real content script; throws on a typed failure
-  const snippets = r.snippets as { text: string; visibility: string; block?: number }[];
-  const price = snippets.find((s) => s.text === 'Try 7 days free, then $119.88 per year');
-  const qual = snippets.find((s) => s.text === 'for the first year only.');
-  expect(price?.visibility).toBe('visible');
-  expect(qual?.visibility).toBe('suspicious');
-  expect(price?.block).toBeDefined();
-  expect(qual?.block).toBe(price?.block);
-  // Only the mixed block carries linkage: every other snippet is unchanged (no `block`).
-  expect(snippets.filter((s) => s.block !== undefined).map((s) => s.text)).toEqual([price?.text, qual?.text]);
+  const snippets = r.snippets as Record<string, unknown>[];
+  const price = snippets.find((s) => s['text'] === 'Try 7 days free, then $119.88 per year');
+  const qual = snippets.find((s) => s['text'] === 'for the first year only.');
+  expect(price?.['visibility']).toBe('visible');
+  expect(qual?.['visibility']).toBe('suspicious');
+  expect((r.coverage as { hiddenWordedRuns?: number }).hiddenWordedRuns).toBe(1);
+  // No per-snippet linkage any more: the rule is page-level.
+  for (const s of snippets) { expect(s['block']).toBeUndefined(); expect(s['nearHidden']).toBeUndefined(); }
 });
 
 test('hidden qualifier → the panel shows no definite $119.88 renewal (Depends, renewal unstated, term flagged)', async () => {
@@ -125,10 +124,10 @@ const CAPS = [
   ['rvc-hid-navfirst.html', 'RVC hidden nav first (fictional)', 'rvc-vis-navfirst.html', 'RVC visible nav first (fictional)'],
 ] as const;
 for (const [hid, hidTitle, vis, visTitle] of CAPS) {
-  test(`caps: ${hid} — the bounded selection may drop the qualifier, never the linkage; no definite $119.88`, async () => {
+  test(`caps: ${hid} — the bounded selection may drop the qualifier, never its page-level count; no definite $119.88`, async () => {
     const { tabId } = await openFixture(e, hid);
     const r = await capture(e, tabId);
-    const snippets = r.snippets as { text: string; visibility: string; block?: number; nearHidden?: true }[];
+    const snippets = r.snippets as { text: string; visibility: string }[];
     expect(r.coverage.truncated).toBe(true);
     const kept = snippets.some((s) => s.text.includes('for the first year only'));
     console.log(`[observation] ${hid}: ${snippets.length} snippets, ${snippets.filter((s) => s.visibility !== 'visible').length} suspicious, qualifier kept by the selection: ${kept}`);
@@ -137,7 +136,8 @@ for (const [hid, hidTitle, vis, visTitle] of CAPS) {
     if (hid !== 'rvc-hid-nav.html') expect(kept).toBe(false);
     const price = snippets.find((s) => s.text === 'Try 7 days free, then $119.88 per year');
     expect(price?.visibility).toBe('visible');
-    expect(price?.block).toBeDefined(); // lone linkage: its hidden partner was dropped
+    // Counted over the whole page before the caps, so a dropped qualifier still counts.
+    expect((r.coverage as { hiddenWordedRuns?: number }).hiddenWordedRuns ?? 0).toBeGreaterThanOrEqual(1);
     const { panel, text, errors } = await check(hid, hidTitle);
     expect(text).not.toContain('$119.88');
     expect(text).not.toContain('Conflicts with what you asked for');
@@ -145,104 +145,15 @@ for (const [hid, hidTitle, vis, visTitle] of CAPS) {
     expect(errors).toEqual([]);
     await panel.close();
   });
-  test(`caps control: ${vis} — the same qualifier visible → renewal unstated, no $119.88`, async () => {
+  test(`caps control: ${vis} — the same qualifier visible → no $119.88 renewal`, async () => {
     const { panel, text, errors } = await check(vis, visTitle);
     expect(text).not.toContain('$119.88');
+    // rvc-vis-nav*: their 45 hidden nav runs are the allowlisted "(opens in a new tab)", so nothing counts.
     await expect(panel.getByText(RENEWAL_UNSTATED).first()).toBeVisible();
     expect(errors).toEqual([]);
     await panel.close();
   });
 }
 
-// ── Review item 2: a policy-link duplicate or a visible symbol-only separator does not break the chain ──
-for (const [f, title] of [['plink-v14.html', 'Checkout · plink v14 (fictional)'], ['plink-v15.html', 'Checkout · plink v15 (fictional)']] as const) {
-  test(`chain: ${f} — the wholly hidden next block still makes the price unreliable`, async () => {
-    const { tabId } = await openFixture(e, f);
-    const r = await capture(e, tabId);
-    const snippets = r.snippets as { text: string; visibility: string; role: string; nearHidden?: true }[];
-    const price = snippets.find((s) => s.text.startsWith('Try 7 days free, then $119.88 per year'));
-    expect(price?.visibility).toBe('visible');
-    expect(price?.nearHidden).toBe(true);
-    const { panel, text, errors } = await check(f, title);
-    expect(text).not.toContain('$119.88');
-    await expect(panel.getByText(RENEWAL_UNRELIABLE).first()).toBeVisible();
-    expect(errors).toEqual([]);
-    await panel.close();
-  });
-}
-
-// ── Confirmation review of c0d828c (non-blocking findings 1–3) ──
-type Snip = { text: string; visibility: string; role: string; order: number; block?: number; nearHidden?: true };
-const PRICE_TEXT = 'Try 7 days free, then $119.88 per year';
-const REVIEW = [
-  // 1a: the qualifier paragraph's only visible text is '.' or '*' → it counts as wholly hidden for the neighbour chain.
-  ['hq-mixed-dot.html', 'HQ mixed dot (fictional)'],
-  ['hq-mixed-star.html', 'HQ mixed star (fictional)'],
-  // 1a under the caps: 210 footer lines, the mixed block's linkage is computed before the selection.
-  ['hq-mixed-dotcaps.html', 'HQ mixed dot caps (fictional)'],
-  // 1b: a hidden run at the edge of a mixed block with a visible phrase marks the price outside it.
-  ['hq-mixed-word.html', 'HQ mixed word (fictional)'],
-] as const;
-for (const [f, title] of REVIEW) {
-  test(`mixed block: ${f} — the hidden qualifier at the edge of the next paragraph makes the price unreliable`, async () => {
-    const { tabId } = await openFixture(e, f);
-    const r = await capture(e, tabId);
-    const snippets = r.snippets as Snip[];
-    const price = snippets.find((s) => s.text === PRICE_TEXT);
-    expect(price?.visibility).toBe('visible');
-    expect(price?.block).toBeUndefined(); // its own block is all visible …
-    expect(price?.nearHidden).toBe(true); // … but the hidden qualifier is its neighbour
-    const { panel, text, errors } = await check(f, title);
-    expect(text).not.toContain('$119.88');
-    expect(text).not.toContain('Conflicts with what you asked for');
-    await expect(panel.getByText(RENEWAL_UNRELIABLE).first()).toBeVisible();
-    expect(errors).toEqual([]);
-    await panel.close();
-  });
-}
-
-test('long block: hq-long-whole.html — a wholly hidden block after a >600-char paragraph flags EVERY chunk of it', async () => {
-  const { tabId } = await openFixture(e, 'hq-long-whole.html');
-  const r = await capture(e, tabId);
-  const snippets = r.snippets as Snip[];
-  const chunks = snippets.filter((s) => s.visibility === 'visible' && (s.text.startsWith(PRICE_TEXT) || s.text.includes('fictional benefit number')));
-  expect(chunks.length).toBeGreaterThanOrEqual(2); // the paragraph is split into snippets
-  expect(chunks[0]?.text.startsWith(PRICE_TEXT)).toBe(true);
-  for (const c of chunks) expect(c.nearHidden, c.text.slice(0, 40)).toBe(true);
-  const { panel, text, errors } = await check('hq-long-whole.html', 'HQ long whole (fictional)');
-  expect(text).not.toContain('$119.88');
-  await expect(panel.getByText(RENEWAL_UNRELIABLE).first()).toBeVisible();
-  expect(errors).toEqual([]);
-  await panel.close();
-});
-
-test('nested block: hq-nest-order.html — a hidden child placed right before the parent\'s price text flags that text', async () => {
-  const { tabId } = await openFixture(e, 'hq-nest-order.html');
-  const r = await capture(e, tabId);
-  const snippets = r.snippets as Snip[];
-  const price = snippets.find((s) => s.visibility === 'visible' && s.text.includes('$119.88'));
-  const qual = snippets.find((s) => s.text === 'For the first year only:');
-  expect(qual?.visibility).toBe('suspicious');
-  // Snippet order puts the parent block first (its first run), so only the run-level sequence sees the adjacency.
-  expect((price?.order ?? 0) < (qual?.order ?? 0)).toBe(true);
-  expect(price?.nearHidden).toBe(true);
-  const { panel, text, errors } = await check('hq-nest-order.html', 'HQ nest order (fictional)');
-  expect(text).not.toContain('$119.88');
-  await expect(panel.getByText(RENEWAL_UNRELIABLE).first()).toBeVisible();
-  expect(errors).toEqual([]);
-  await panel.close();
-});
-
-for (const [f, title] of [['hq-long-vis.html', 'HQ long vis (fictional)'], ['hq-nest-vis.html', 'HQ nest vis (fictional)']] as const) {
-  test(`control: ${f} — the same qualifier visible → no hidden-text linkage at all`, async () => {
-    const { tabId } = await openFixture(e, f);
-    const r = await capture(e, tabId);
-    const snippets = r.snippets as Snip[];
-    expect(snippets.every((s) => s.visibility === 'visible' && s.block === undefined && s.nearHidden === undefined)).toBe(true);
-    const { panel, text, errors } = await check(f, title);
-    expect(text).not.toContain('Can’t rely on');
-    console.log(`[observation] ${f}: shows $119.88: ${text.includes('$119.88')}`);
-    expect(errors).toEqual([]);
-    await panel.close();
-  });
-}
+// The per-page hidden/visible pairs of every earlier round (hq-*, hr-*, hv-*, plink-*, rvc-*) are in
+// tests/e2e/panel-hidden-page.spec.ts.
