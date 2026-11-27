@@ -125,7 +125,7 @@ export function modeled(c: DisarmCandidate, op: DisarmOp): { from: Money; to: Mo
   return op === 'untick' ? { from: c.totalBefore, to: c.totalAfter } : { from: c.totalAfter, to: c.totalBefore };
 }
 
-export type MismatchWhy = 'value_unchanged' | 'total_differs' | 'total_unreadable' | 'other_controls_changed' | 'page_changed_more' | 'control_lost' | 'page_unverifiable';
+export type MismatchWhy = 'value_unchanged' | 'total_differs' | 'total_unreadable' | 'other_controls_changed' | 'page_changed_more' | 'control_lost' | 'page_unverifiable' | 'not_restored';
 export type Verification =
   | { kind: 'verified'; observedTotal: Money; afterControlId: string; after: CaptureResult; afterLabel: string }
   | { kind: 'mismatch'; observedTotal: Money | null; why: MismatchWhy;
@@ -197,8 +197,13 @@ export function unexpectedTextChanges(c: DisarmCandidate, op: DisarmOp, before: 
   return unconsumedLines(longer, shorter, kind).map((k) => k.split('\u0000')[1] ?? '');
 }
 
-/** Exact-cents comparison of what the page shows AFTER the change with the modeled total. */
-export function verifyObserved(c: DisarmCandidate, op: DisarmOp, r: Extract<DisarmResult, { status: 'performed' }>, before: CaptureResult): Verification {
+/**
+ * Exact-cents comparison of what the page shows AFTER the change with the modeled total.
+ * `originRevision` (retick/Undo only): the semantic revision of the page as Square Deal FIRST read
+ * it, captured before the untick preview. An Undo is "Verified" only if the page is back to exactly
+ * that revision; anything else is 'not_restored' (the box may be ticked, but the page is not as read).
+ */
+export function verifyObserved(c: DisarmCandidate, op: DisarmOp, r: Extract<DisarmResult, { status: 'performed' }>, before: CaptureResult, originRevision: string | null = null): Verification {
   const observed = dueTodayTotal(r.after)?.amount ?? null;
   const want = op === 'untick' ? 'unchecked' : 'checked';
   const afterCtl = r.afterControlId ? r.after.controls.find((x) => x.controlId === r.afterControlId) : undefined;
@@ -235,6 +240,7 @@ export function verifyObserved(c: DisarmCandidate, op: DisarmOp, r: Extract<Disa
   if (!observed) return mismatch('total_unreadable');
   const target = modeled(c, op).to;
   if (observed.currency !== target.currency || observed.minor !== target.minor) return mismatch('total_differs');
+  if (op === 'retick' && (originRevision === null || r.after.revision !== originRevision)) return mismatch('not_restored');
   return { kind: 'verified', observedTotal: observed, afterControlId: r.afterControlId, after: r.after, afterLabel: afterLabel ?? beforeLabel };
 }
 
@@ -248,6 +254,7 @@ export function mismatchCopy(why: MismatchWhy): string {
     case 'page_changed_more': return 'The page changed more than expected: other text on the page changed too. Square Deal changed only this one box — look at the page before you continue.';
     case 'total_differs': return 'The page total isn’t what Square Deal modeled. Square Deal changed only this one box — look at the page before you continue.';
     case 'total_unreadable': return 'Square Deal couldn’t read one clear total after the change. It changed only this one box — look at the page.';
+    case 'not_restored': return 'The box is ticked again, but the page isn’t back to exactly how Square Deal first read it. Square Deal changed only this one box — look at the page before you continue.';
   }
 }
 

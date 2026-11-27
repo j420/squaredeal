@@ -114,6 +114,16 @@ describe('verifyObserved (exact cents)', () => {
   ])('mismatch: %s', (_n, r, why) => {
     expect(verifyObserved(cand, 'untick', r, store())).toMatchObject({ kind: 'mismatch', why });
   });
+  it('Undo (retick) is Verified only when the page is back to the ORIGINAL revision read before the preview', () => {
+    const undoCand: DisarmCandidate = { ...cand, revision: REV2 };
+    const back = store(); // the page exactly as first read
+    const r = res(back, { op: 'retick', observedState: 'checked' });
+    expect(verifyObserved(undoCand, 'retick', r, afterPage('$0.00'), back.revision)).toMatchObject({ kind: 'verified' });
+    const other = `sha256:${'9'.repeat(64)}`;
+    expect(verifyObserved(undoCand, 'retick', r, afterPage('$0.00'), other)).toMatchObject({ kind: 'mismatch', why: 'not_restored' });
+    expect(verifyObserved(undoCand, 'retick', r, afterPage('$0.00'))).toMatchObject({ kind: 'mismatch', why: 'not_restored' }); // origin unknown: fail closed
+    expect(mismatchCopy('not_restored')).toContain('isn’t back to exactly how Square Deal first read it');
+  });
   it('a mismatch records whether Square Deal\'s change took effect (Undo is offered then)', () => {
     expect(verifyObserved(cand, 'untick', res(afterPage('$0.00'), { otherControlsChanged: true }), store())).toMatchObject({ changed: true });
     expect(verifyObserved(cand, 'untick', res(afterPage('$0.00', 'checked'), { observedState: 'checked' }), store())).toMatchObject({ changed: false });

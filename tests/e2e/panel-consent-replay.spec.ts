@@ -19,7 +19,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { launch, teardown, startFixtureServer, resolverArgs, SHOP, type Env } from '../fixtures/pages/_support/env.js';
+import { launch, teardown, startFixtureServer, resolverArgs, openFixture, SHOP, type Env } from '../fixtures/pages/_support/env.js';
 import { startSink, type Hit } from '../security/sink.js';
 
 const TITLE = 'Fictional demo store — Square Deal test checkout';
@@ -196,3 +196,77 @@ for (const { scenario, label, meal } of SCENARIOS) {
     await panel.close(); await store.close();
   });
 }
+
+/*
+ * F14 'could not be read' path in the REAL panel: a fictional page with two plan radios and NEITHER
+ * selected (the page's selection cannot be observed) and an add-on mentioned in text only. Every
+ * choice must say the page's selected option "could not be read, so it can't be compared" — never
+ * "Same as what the page had selected." and never "the page had … selected" — with zero page
+ * mutations and zero egress. (A text-only add-on is not proposed by the rules extractor, so the
+ * real rules-only panel never lists it as a choice; its 'could not be read' sentence stays covered
+ * on the real compiler in packages/ui/test/consent-replay-observed.test.tsx.)
+ */
+test('F14 panel, selection not observed (both plan radios unchecked): every choice "could not be read, so it can’t be compared", never "Same…"; page unchanged (0 mutations); zero egress', async () => {
+  const sinkBefore = e.sink.hits.length;
+  const udpBefore = e.sink.udp.length;
+  const reqBefore = e.fixtures.requests.length;
+  const { page } = await openFixture(e, 'replay-unread.html');
+  await page.evaluate(() => {
+    const w: Watch = { mutations: [] };
+    globalThis.__sdReplayWatch = w;
+    new MutationObserver((rs) => { for (const r of rs) w.mutations.push(`${r.type}:${r.attributeName ?? ''}:${(r.target as Element).nodeName}`); })
+      .observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  });
+  const before = await storeState(page);
+  expect(before.checked).toBe('plan-intro:false,plan-onetime:false');
+  const { panel, errors } = await openPanel();
+  const title = 'Replay unread selection (fictional)';
+  await panel.getByRole('button', { name: 'Refresh tab list' }).click();
+  await panel.getByRole('combobox', { name: 'Tab to check' }).selectOption({ label: `${title} — ${SHOP}` });
+  await panel.getByRole('button', { name: 'Check this page' }).click();
+  await expect(panel.getByText(`Read: ${title}`)).toBeVisible({ timeout: 15_000 });
+  await panel.getByLabel('Most you want to pay in total (US dollars, optional)').fill('30.00');
+  await panel.getByLabel('Check charges up to (UTC)').fill(HORIZON);
+  await panel.getByRole('button', { name: 'Review requirements' }).click();
+  await panel.getByRole('button', { name: 'Confirm requirements' }).click();
+  await expect(panel.locator('.sd-crash').first()).toBeVisible();
+
+  await panel.locator('summary', { hasText: 'Choose for yourself, with nothing preselected' }).click();
+  const replay = panel.locator('.sd-replay');
+  await expect(replay).toBeVisible();
+  const radios = replay.getByRole('radio');
+  const n = await radios.count();
+  expect(n).toBe(2);
+  for (const c of await radios.all()) await expect(c).not.toBeChecked();
+  const result = replay.getByTestId('replay-result');
+  const seen: string[] = [];
+  for (let i = 0; i < n; i++) {
+    if (i > 0) await replay.getByRole('button', { name: 'Choose again' }).click();
+    await radios.nth(i).check();
+    await replay.getByRole('button', { name: 'Confirm my choice' }).click();
+    await expect(result).toContainText('The page’s selected option could not be read, so it can’t be compared.');
+    seen.push(((await result.textContent()) ?? '').replace(/\s+/g, ' '));
+  }
+  console.log(`[observation] replay-unread per-option results: ${JSON.stringify(seen)}`);
+  for (const s of seen) {
+    expect(s).toMatch(/You chose “[^”]+”\. The page’s selected option could not be read, so it can’t be compared\./);
+    expect(s).not.toContain('Same as what the page had selected.');
+    expect(s).not.toMatch(/the page had [^.]* selected/i);
+    expect(s).not.toMatch(/score|manipulat|dark pattern|trick|decept|misleading/i);
+  }
+
+  // The page is unchanged: zero mutations, byte-identical DOM, both radios still unchecked.
+  await panel.waitForTimeout(1000);
+  expect((await watched(page)).mutations).toEqual([]);
+  expect(await storeState(page)).toEqual(before);
+  // Zero egress: nothing reached the sink (every non-fixture host resolves to it), and the fixture
+  // server saw only this page and its stylesheet.
+  expect(e.sink.hits.slice(sinkBefore).map((h) => `${hostOf(h)} ${h.first}`)).toEqual([]);
+  expect(e.sink.udp.slice(udpBefore)).toEqual([]);
+  expect(e.fixtures.requests.slice(reqBefore).filter((r) => !/^shop\.sd-fixture\.test\/(replay-unread\.html|fixture\.css|favicon\.ico)$/.test(r))).toEqual([]);
+  expect(errors).toEqual([]);
+  // Sensitivity: the same observer does see a change the page itself makes.
+  await page.evaluate(() => { document.body.setAttribute('data-sd-test-probe', '1'); });
+  await expect.poll(async () => (await watched(page)).mutations.length).toBeGreaterThan(0);
+  await panel.close(); await page.close();
+});
