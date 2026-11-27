@@ -446,7 +446,8 @@ test.describe('F13 option search on the real store (WP-C)', () => {
       // The search compared the other option on the page (only options the capture holds).
       expect(offer.options.length).toBeGreaterThan(1);
       expect(new Set(ps?.candidates.map((x) => x.plan.optionId))).toEqual(new Set(offer.options.map((o) => o.id)));
-      expect(offer.optionsComplete).toBe(false);
+      // WP3 F13: the meal-kit page's one radio group is read completely, so the option list is complete.
+      expect(offer.optionsComplete).toBe(true);
       // Rendered recommendation follows the engine exactly.
       if (ps?.recommended) {
         const rec = ps.recommended;
@@ -455,20 +456,17 @@ test.describe('F13 option search on the real store (WP-C)', () => {
       } else {
         expect(plan).toBe('');
       }
-      // Incomplete option list: never a switch to another option, and the list is labelled whenever
-      // a switch could matter (the option shown has no working plan, or another option fits).
-      expect(changesOption(ps)).toBe(false);
-      expect(plan).not.toMatch(/^Switch to /);
-      const shownWorks = ps?.recommended ? ps.recommended.optionId === ps.baseline.optionId : false;
-      const otherFits = (ps?.candidates ?? []).some((k) => k.plan.optionId !== ps?.baseline.optionId && k.violated.length === 0);
-      if (!shownWorks || otherFits) expect(text).toMatch(/the page may have options we didn’t see/i);
-      else expect(text).not.toMatch(/the page may have options we didn’t see/i);
-      // A switch that meets every requirement but rests on the incomplete list is shown as not suggested.
+      // Complete option list (WP3 F13): a switch is shown exactly when the engine recommends one, the
+      // "options we didn't see" note is absent, and no working switch row is marked "Not suggested".
+      expect(plan.startsWith('Switch to ')).toBe(changesOption(ps));
+      if (c.budget === '30.00' && !c.plan) expect(plan).toMatch(/^Switch to One-time box/);
+      if (!c.budget) expect(plan).not.toMatch(/^Switch to /);
+      expect(text).not.toMatch(/the page may have options we didn’t see/i);
       for (const k of ps?.candidates ?? []) {
-        if (k.plan.optionId === ps?.baseline.optionId || k.violated.length > 0 || k.unresolved.length > 0 || !k.coverageComplete) continue;
+        if (k.plan.optionId === ps?.baseline.optionId || !k.robust) continue;
         const label = offer.options.find((o) => o.id === k.plan.optionId)?.label ?? '';
         const row = exit.locator('.sd-table tbody tr', { hasText: `Switch to ${label}` }).first();
-        await expect(row).toContainText('Not suggested: the page may have options we didn’t see');
+        await expect(row).not.toContainText('Not suggested');
       }
       expect(text).toContain('Discounts that depend on other choices aren’t modeled.');
       // Copy and controls: nothing switches, selects or changes the merchant page.
@@ -493,7 +491,7 @@ test.describe('F13 option search on the real store (WP-C)', () => {
     console.log(`[observation] F13 trial-annual-a: options=${offer.options.length} option search capped=${searchedCapped} text="${text.slice(0, 400)}"`);
     expect(offer.options.length).toBeGreaterThan(1);
     expect(searchedCapped).toBe(true);
-    expect(text).toContain('We didn’t compare the other options on this page (too many combinations)');
+    expect(text).toContain('We didn’t compare the other option on this page (Monthly): checking every cancellation time for both options would go over our limit of 64 plans.');
     expect(text).toContain('for the option shown');
     expect(text).not.toContain('No plan works');
     const plan = (await exit.locator('.sd-plan').count()) > 0 ? ((await exit.locator('.sd-plan').textContent()) ?? '') : '';

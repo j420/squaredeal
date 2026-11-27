@@ -40,7 +40,8 @@ const page = (anytime: string, effective = 'Cancellation takes effect at the tim
 ];
 const STREAM_B = page('You can cancel at any time.');
 const STREAM_C = page('You can cancel at any time.', 'Cancellation takes effect when processing is complete.');
-const PARAPHRASE = page('Cancel whenever you like.');
+// WP3 F03: 'Cancel whenever you like.' is now a reviewed variant; this wording is not on the list.
+const PARAPHRASE = page('Leave whenever it suits you.');
 
 const cap = (snips: S[], revision = REV1): CaptureResult => CaptureResultSchema.parse({
   type: 'sd.captureResult', requestId: 'req_test0001', sanitizedUrl: 'https://store.example.test/checkout', revision,

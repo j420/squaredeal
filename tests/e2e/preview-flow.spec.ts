@@ -273,29 +273,28 @@ async function freeEditRenewalTo5(page: Page, m: 'none' | 'remove-price'): Promi
 }
 
 test.describe('F28 free edit of the renewal amount (web preview)', () => {
-  test('today (documented gap), original page: the clause says $5.00 but the result still models $119.88 from the price line, with no amount conflict shown', async ({ page }) => {
+  // WP3 F28 fix: the clause's $5.00 is read; with the $119.88 price line it is a conflict, so the total is unknown.
+  test('original page: the $5.00 clause conflicts with the $119.88 price line → the projection becomes unknown', async ({ page }) => {
     const r = await freeEditRenewalTo5(page, 'none');
-    expect(r.after.total).toContain('If you don’t cancel, up to 1 Dec 2027, 00:00 UTC=$119.88');
-    expect(r.after.total).toBe(r.before.total);
-    expect(r.crashText).not.toContain('$5.00');
-    expect(r.pill).toBe('Conflicts'); // the budget conflict; not "Depends" on the two amounts
-  });
-
-  test('today (documented gap), "Remove the price": the only amount on the page is the clause’s $5.00, yet the renewal stays unknown', async ({ page }) => {
-    const r = await freeEditRenewalTo5(page, 'remove-price');
+    expect(r.before.total).toContain('If you don’t cancel, up to 1 Dec 2027, 00:00 UTC=$119.88');
     expect(r.after.total).toContain('If you don’t cancel, up to 1 Dec 2027, 00:00 UTC=unknown');
-    expect(r.after.total).toBe(r.before.total);
-    expect(r.crashText).not.toContain('$5.00');
-    expect(r.pill).toBe('Depends');
   });
 
-  test.fail('KNOWN GAP F28 (original page): the $5.00 clause changes the computed result — modeled, or shown as a conflict', async ({ page }) => {
-    const r = await freeEditRenewalTo5(page, 'none');
-    expect(r.crashText.includes('$5.00') || r.pill === 'Depends').toBe(true);
-  });
-
-  test.fail('KNOWN GAP F28 ("Remove the price"): the $5.00 clause is modeled as the renewal amount', async ({ page }) => {
+  test('"Remove the price": the only amount is the clause’s $5.00 → the crash test shows a $5.00 renewal charge', async ({ page }) => {
     const r = await freeEditRenewalTo5(page, 'remove-price');
+    expect(r.crashText).toContain('A renewal charge of $5.00 falls on 3 Dec 2026, 12:00 UTC');
+    expect(r.pill).toBe('Conflicts');
+  });
+
+  test('F28 (original page): the $5.00 clause changes the computed result — modeled, or shown as a conflict', async ({ page }) => {
+    const r = await freeEditRenewalTo5(page, 'none');
+    expect(r.crashText.includes('$5.00') || r.pill === 'Depends' || r.after.total !== r.before.total).toBe(true);
+  });
+
+  // Still a known gap: the total stays unknown (shipping, fees and follow-on charges are unknown on this page).
+  test.fail('KNOWN GAP F28 ("Remove the price"): the $5.00 renewal makes the projected total definite', async ({ page }) => {
+    const r = await freeEditRenewalTo5(page, 'remove-price');
+    expect(r.crashText).toContain('A renewal charge of $5.00');
     expect(r.after.total).toContain('$5.00');
   });
 });

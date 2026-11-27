@@ -63,9 +63,10 @@ describe('F13 optionsComplete signal', () => {
     expect((await compileOffer(one, c, CTX)).offer.optionsComplete).toBe(false);
   });
 
-  it('trial page (one group, both plans read) is complete too, but only one option per radio', async () => {
+  it('trial page: its price list sentence names two plans and an add-on at once (not one option\'s own text) → fail closed, not complete', async () => {
     const offer = await compile(full(storeTrial()));
-    expect(offer.optionsComplete).toBe(offer.options.length === 2);
+    expect(offer.options).toHaveLength(2);
+    expect(offer.optionsComplete).toBe(false);
   });
 });
 
@@ -95,4 +96,33 @@ describe('F13 discount wording → unknown dependency (fail closed)', () => {
       expect(offer.options.every((o) => o.discountDependency === undefined)).toBe(true);
     });
   }
+});
+
+describe('WP3 review blocking 2: priced plan-like text outside the radio group → not complete', () => {
+  const withSnip = (c: CaptureResult, text: string, role: 'notice' | 'price' | 'other' = 'notice'): CaptureResult =>
+    ({ ...c, snippets: [...c.snippets, { evidenceId: 'ev_extra', role, text, visibility: 'visible', order: 60 }] });
+  for (const [label, text, role] of [
+    ['"Also available" notice', 'Also available: Family box, $19.99 for 4 meals.', 'notice'],
+    ['card-style plan without a radio', 'Starter box $14.99', 'price'],
+    ['a sentence naming no option', 'Weekly delivery from $12.50 a box.', 'other'],
+  ] as const) {
+    it(`${label} → optionsComplete false; at $30 no switch, UNRESOLVED with options_incomplete`, async () => {
+      const offer = await compile(withSnip(full(mealKit()), text, role));
+      expect(offer.optionsComplete).toBe(false);
+      const d = planExits({ offer, intent: intent('3000'), now: NOW, searchOptions: true });
+      expect(d.state).toBe('UNRESOLVED');
+      expect(d.coverage.gaps).toContainEqual({ kind: 'options_incomplete' });
+      expect(d.planSearch?.recommended?.optionId ?? null).not.toBe(offer.options.find((o) => /one/i.test(o.label))?.id);
+    });
+  }
+  it('controls: text without an amount, or naming exactly one option, keeps it complete', async () => {
+    expect((await compile(withSnip(full(mealKit()), 'Boxes arrive in insulated packaging.'))).optionsComplete).toBe(true);
+    expect((await compile(withSnip(full(storeMeal()), 'The One-time box costs $26.99.'))).optionsComplete).toBe(true);
+    expect((await compile(withSnip(full(storeMeal()), 'Starter box $14.99'))).optionsComplete).toBe(false);
+    expect((await compile(full(mealKit()))).optionsComplete).toBe(true);
+  });
+  it('non-blocking: possibly-hidden text on the page → not complete', async () => {
+    const c = full(mealKit());
+    expect((await compile({ ...c, coverage: { ...c.coverage, hiddenWordedRuns: 1 } })).optionsComplete).toBe(false);
+  });
 });

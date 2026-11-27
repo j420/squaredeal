@@ -122,11 +122,12 @@ test('stream-monthly-c (completion-effective, up to 72 h): renewal−1 s fails c
   expect(w.errors).toEqual([]);
 });
 
-test('paraphrased terms ("Cancel whenever you like") are not tested', async ({ page }) => {
+// WP3 F03: "Cancel whenever you like." is now a reviewed variant, so the store's paraphrase wording is tested.
+test('"Cancel whenever you like" (reviewed variant) is tested like "cancel anytime"', async ({ page }) => {
   const w = watch(page);
   await run(page, 'stream-monthly-b', 'paraphrase');
-  await expect(promises(page)).toContainText('nothing to test');
-  await expect(promises(page).locator('.sd-promise-case')).toHaveCount(0);
+  await expect(promises(page)).toContainText('“Cancel whenever you like.”');
+  await expect(promises(page).locator('.sd-promise-case')).not.toHaveCount(0);
   expect(w.external).toEqual([]);
   expect(w.errors).toEqual([]);
 });

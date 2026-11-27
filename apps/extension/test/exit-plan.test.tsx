@@ -71,7 +71,7 @@ describe('exitPlanFor (F13)', () => {
     const v = exitPlanView(d, offer);
     expect(v.pill.word).toBe('Depends');
     expect(v.headline).toBe('Depends: no plan works for the option shown, and other options weren’t compared');
-    expect(v.reasons[0]).toBe('We didn’t compare the other options on this page (too many combinations): Free trial and Paid trial 2. This result is for the option shown.');
+    expect(v.reasons[0]).toBe('We didn’t compare the other options on this page (Free trial and Paid trial 2): checking every cancellation time for every option would go over our limit of 64 plans. This result is for the option shown.');
     expect(v.reasons).toContain('Our check was limited in size (the number of plans compared), so not every case was checked.');
 
     const t = exitCardText(<ExitPlan decision={d} offer={offer} />);
@@ -96,7 +96,7 @@ describe('exitPlanFor (F13)', () => {
     const v = exitPlanView(d, offer);
     expect(v.pill.word).toBe('Matches for the option shown');
     expect(v.headline).toBe('A plan that works in every modeled case for the option shown');
-    expect(v.reasons[0]).toBe('We didn’t compare the other options on this page (too many combinations): Free trial and Paid trial 2. This plan is for the option shown.');
+    expect(v.reasons[0]).toBe('We didn’t compare the other options on this page (Free trial and Paid trial 2): checking every cancellation time for every option would go over our limit of 64 plans. This plan is for the option shown.');
     expect(v.plan?.text.startsWith('Buy the option shown')).toBe(true);
     const t = exitCardText(<ExitPlan decision={d} offer={offer} />);
     expect(t).not.toMatch(/\bbest\b|\bonly plan\b/i);
