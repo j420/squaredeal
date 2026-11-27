@@ -38,7 +38,7 @@ export const CANCEL_STEP_KINDS = ['account_page', 'retention_offer', 'confirm_re
 export type CancelStepKind = (typeof CANCEL_STEP_KINDS)[number];
 export type KnownCancelStep = Exclude<CancelStepKind, 'unknown'>;
 
-export const CANCEL_STEP_UNKNOWN_REASONS = ['incomplete_capture', 'hidden_text', 'injected_text', 'unusual_text', 'other_plan', 'contradicted', 'conflicting', 'no_cues'] as const;
+export const CANCEL_STEP_UNKNOWN_REASONS = ['incomplete_capture', 'hidden_text', 'injected_text', 'unusual_text', 'other_plan', 'framed', 'contradicted', 'conflicting', 'no_cues'] as const;
 export type CancelStepUnknownReason = (typeof CANCEL_STEP_UNKNOWN_REASONS)[number];
 
 /** An exact citation: `quote === normalizeText(snippet.text).slice(start, end)` for that evidence id. */
@@ -154,6 +154,20 @@ const RECEIVED_CONTRA_RE = /(?<![\p{L}])(?:reject\w*|denied|declin\w*|fail\w*|un
 const NEG_RE = /(?<![\p{L}])(?:not|no|never|nobody|none|nothing|neither|nor|without|cannot|false|untrue)(?![\p{L}])|n['’]t(?![\p{L}])/iu;
 const FUTURE_COND_RE = /(?<![\p{L}])(?:will|would|could|may|might|shall|should|can|if|once|when|whenever|until|unless|after|before|soon|later|tomorrow|next|upcoming|going\s+to|about\s+to|only|scheduled|pending|expect\w*|hope\w*|wish\w*|whether|effective)(?![\p{L}])/iu;
 const QUOTE_RE = /[“”«»„"]|\s[—–-]\s*\p{Lu}\p{L}*\s*$|^\p{Lu}\p{L}*:\s/u;
+/**
+ * Framing that makes status wording not about THIS user's cancellation now (preview, sample, FAQ,
+ * testimonial, history, a returning customer). A bare "demo" is NOT a cue: the fictional store
+ * labels itself "demo" on every screen (banner, "Demo controls", "Demo: nothing is changed"), so
+ * only demo-as-framing forms count ("this is a demo", "demo of", "demo screen/version/…",
+ * "demonstration", or a block that is just "Demo").
+ */
+const FRAMING_RE = /(?<![\p{L}])(?:this\s+is\s+(?:a|the|only\s+a|just\s+a)\s+demo|demo\s+(?:of|version|screen|page|confirmation|email|message|only)|demonstration|^demo[.!:]?$|preview\w*|samples?|examples?|for\s+example|faqs?|frequently\s+asked|what\s+does\s+it\s+look\s+like|testimonials?|reviews?|reviewed|customers?\s+say|what\s+our\s+(?:customers|members|users)|history|past|previous\w*|welcome\s+back|rejoin\w*|resubscrib\w*)(?![\p{L}])/iu;
+/** Fixed benign closing sentences, accepted ONLY as exact whole sentences (canonical form). */
+const BENIGN_SENTENCES: ReadonlySet<string> = new Set([
+  'you will not be charged again.', 'you will not be charged again for this subscription.',
+  "we're sorry to see you go.", 'you can resubscribe at any time.', 'thanks for being a member.',
+]);
+const isBenign = (sentence: string): boolean => BENIGN_SENTENCES.has(canon(sentence));
 /** A hedge that may govern the cue from the next/previous block. */
 const ADJ_LOWER_START_RE = /^\p{Ll}/u;
 const ADJ_HEDGE_RE = /^(?:only|if|once|when|unless|until|after|provided|subject|but|however|except|pending|not|no)(?![\p{L}])/iu;
@@ -230,7 +244,10 @@ export function classifyCancelStep(capture: Pick<CaptureResult, 'snippets' | 'co
   if (only === 'effective_confirmation' || only === 'request_received') {
     // Any possibly-hidden text on a status screen ("not", "pending", …) could change its meaning.
     if (snippets.some((s) => s.visibility !== 'visible')) return unknown('hidden_text', cues);
-    const isStatus = new Set(statusIdx);
+    // Framing: the status wording may be a preview, sample, FAQ answer, testimonial or history entry.
+    if (sentences.some((s) => FRAMING_RE.test(s.text) && !isBenign(s.text))) return unknown('framed', cues);
+    // Fixed benign closing sentences (exact whole sentences only) are exempt from the checks below.
+    const isStatus = new Set(statusIdx.concat([...sentences.keys()].filter((j) => isBenign(sentences[j]?.text ?? ''))));
     // A continuation or a leading hedge in ANY other block (a condition may sit in the next block,
     // or further away) makes the status reading unsafe.
     for (const [j, n] of sentences.entries()) {

@@ -46,6 +46,7 @@ export const UNKNOWN_TEXT: Readonly<Record<CancelStepUnknownReason, string>> = {
   injected_text: 'This page has text addressed to software rather than to you, so none of it is used.',
   unusual_text: 'This page has unusual characters (for example letters from mixed alphabets), so its wording is not used.',
   other_plan: 'The wording may be about a different plan, account or person.',
+  framed: 'The wording may be a preview, an example, a review or a past event rather than your cancellation now.',
   contradicted: 'Other wording on this page may qualify or contradict it (for example a condition, a later date or “still active”).',
   conflicting: 'The page has wording for more than one kind of screen.',
   no_cues: 'No wording Square Deal recognises from a cancellation screen.',
@@ -87,6 +88,12 @@ const OFFER_TEXT: Readonly<Record<CancelReport, string>> = {
   CANCEL_EFFECTIVE_OBSERVED: 'Add to my record: I saw a cancellation confirmation',
 };
 
+/** Same known site on both sides; an unknown site on either side never matches. */
+export const UNKNOWN_SITE = 'unknown-merchant';
+export function sitesMatch(readSite: string, receiptSite: string): boolean {
+  return readSite !== UNKNOWN_SITE && receiptSite !== UNKNOWN_SITE && readSite.length > 0 && readSite === receiptSite;
+}
+
 /** The saved record's site, as recorded at save time (offer scope merchant key = host). */
 type ReceiptSite = { kind: 'loading' } | { kind: 'ok'; site: string } | { kind: 'failed' };
 
@@ -126,7 +133,7 @@ export function EscapeHatch({ reader, records, receiptId, clock }: EscapeHatchPr
 
   const done = st.kind === 'done' ? st : null;
   const offer = done ? offerFor(done.result, answer) : null;
-  const sameSite = done !== null && receiptSite.kind === 'ok' && receiptSite.site === done.site;
+  const sameSite = done !== null && receiptSite.kind === 'ok' && sitesMatch(done.site, receiptSite.site);
 
   const add = (kind: CancelReport, from: Done): void => {
     if (receiptId === null || adding) return;
@@ -135,7 +142,7 @@ export function EscapeHatch({ reader, records, receiptId, clock }: EscapeHatchPr
       try {
         const l = await records.loadReceipt(receiptId);
         // Re-check at click time: same site as the saved record, and the result is still current.
-        if (l.receipt.scope.merchantKey !== from.site || seq.current !== from.seq) { setAdded('Nothing was added: the page or the record no longer matches this result. Read the screen again.'); return; }
+        if (!sitesMatch(from.site, l.receipt.scope.merchantKey) || seq.current !== from.seq) { setAdded('Nothing was added: the page or the record no longer matches this result. Read the screen again.'); return; }
         await records.appendEvent(userReportEvent(l.receipt, kind, { occurredAt: null, amount: null, now: clock() }));
         const after = await records.loadReceipt(receiptId);
         const pills = statusPills(deriveStatus(after.events, { receipt: after.receipt, mode: 'real' })).map((k) => PILL_TEXT[k]);
@@ -195,7 +202,9 @@ export function EscapeHatch({ reader, records, receiptId, clock }: EscapeHatchPr
 
           {offer && receiptId === null ? <p className="sd-muted">To keep this in a record, save a record of the purchase first.</p> : null}
           {offer && receiptId !== null && receiptSite.kind === 'ok' && !sameSite ? (
-            <p className="sd-muted">This screen is on a different site ({done.site}) from your saved record ({receiptSite.site}), so it can’t be added to that record.</p>
+            <p className="sd-muted">{done.site === UNKNOWN_SITE || receiptSite.site === UNKNOWN_SITE
+              ? 'The site of this screen or of your saved record is not known, so it can’t be added to that record.'
+              : `This screen is on a different site (${done.site}) from your saved record (${receiptSite.site}), so it can’t be added to that record.`}</p>
           ) : null}
           {offer && receiptId !== null && receiptSite.kind === 'failed' ? <p className="sd-muted">The saved record could not be read, so nothing can be added to it.</p> : null}
           {offer && receiptId !== null && sameSite ? (

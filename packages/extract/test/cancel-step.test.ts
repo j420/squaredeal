@@ -263,3 +263,77 @@ describe('F36 determinism', () => {
     for (const s of [ACCOUNT, RETENTION, CONFIRM, RECEIVED, EFFECTIVE]) expect(JSON.stringify(screen(s))).not.toMatch(/https?:|href|selector|step/i);
   });
 });
+
+describe('F36 re-review (c2ce7e6): framing, benign neighbours', () => {
+  const h = (text: string): Sn => ({ role: 'heading', text });
+  const p = (text: string): Sn => ({ text });
+  it('preview / sample / testimonial / FAQ / history framing → unknown (framed)', () => {
+    const screens: Sn[][] = [
+      [h('Preview'), p('This is a preview of the confirmation email.'), p('Your plan has been cancelled.')],
+      [h('Sample confirmation screen'), p('Your plan has been cancelled.')],
+      [h('What our customers say'), p('Your subscription has been cancelled.'), p('Jane, Ohio')],
+      [h('FAQ'), p('What does it look like?'), p('Cancellation complete')],
+      [h('Frequently asked questions'), p('Your subscription has been cancelled.')],
+      [h('Account history'), p('Your plan was cancelled on 1 Jan 2020.'), p('Welcome back.')],
+      [h('Example'), p('We’ve received your cancellation request.')],
+      [h('Reviews'), p('We’ve received your cancellation request.')],
+      [p('Your plan has been cancelled.'), p('You rejoined in March.')],
+      [p('Your plan has been cancelled.'), p('Previously on your account')],
+    ];
+    for (const s of screens) expect(classifyCancelStep(cap([BANNER, MERCHANT, ...s])), JSON.stringify(s)).toMatchObject({ kind: 'unknown', reason: 'framed' });
+  });
+  it('the store’s own banner ("Fictional demo store …") is not framing', () => {
+    expect(screen(EFFECTIVE).kind).toBe('effective_confirmation');
+  });
+  it('benign closing sentences are allowed next to a cue, but only as exact whole sentences', () => {
+    for (const b of ['You will not be charged again.', 'You will not be charged again for this subscription.', 'We’re sorry to see you go.', "We're sorry to see you go.", 'You can resubscribe at any time.', 'Thanks for being a member.']) {
+      expect(kindOf([...EFFECTIVE, { text: b }]), b).toBe('effective_confirmation');
+      expect(kindOf([...RECEIVED, { text: b }]), b).toBe('request_received');
+    }
+  });
+  it('variants of the benign sentences still give unknown', () => {
+    for (const v of [
+      'You will not be charged again until 1 Jan.', 'You will be charged again.', 'You will not be charged again for this subscription until it ends.',
+      'You will not be charged again for your other subscription.', 'You can resubscribe at any time before it ends.', 'You won’t be charged again.',
+      'You will not be charged again, unless you rejoin.', 'Thanks for being a member until now.',
+    ]) expect(kindOf([...EFFECTIVE, { text: v }]), v).toBe('unknown');
+  });
+  it('the store’s c5 wording (with "You will not be charged again for this subscription.") is effective', () => {
+    expect(kindOf([{ role: 'heading', text: 'Cancellation complete' }, { text: 'Your subscription has been cancelled.' }, { text: 'Cancellation took effect on Fri 4 Dec 2026, 00:00 UTC.' }, { text: 'You will not be charged again for this subscription.' }])).toBe('effective_confirmation');
+  });
+  it('KNOWN LIMIT (reported, not over-blocked): a separate brand-name block is not detected as another merchant', () => {
+    // "Acme TV" vs the store's own "Fictional Stream Box" block cannot be told apart from text alone.
+    expect(kindOf([{ text: 'Acme TV' }, { text: 'Your subscription has been cancelled.' }])).toBe('effective_confirmation');
+  });
+});
+
+describe('F36 re-review: the reviewer’s exact repros and demo framing', () => {
+  const h = (text: string): Sn => ({ role: 'heading', text });
+  const p = (text: string): Sn => ({ text });
+  it('every verified repro → unknown (framed), with and without the store banner', () => {
+    const repros: Sn[][] = [
+      [h('Preview'), p('This is a preview of the confirmation email.'), p('Your plan has been cancelled.')],
+      [h('Sample confirmation screen'), p('Your subscription has been cancelled.')],
+      [h('What our customers say'), p('Your subscription has been cancelled.'), p('Jane, Ohio')],
+      [h('FAQ'), p('What does it look like?'), p('Your plan has been cancelled.')],
+      [h('Account history'), p('Your plan was cancelled on 1 Jan 2020.'), p('Welcome back.')],
+    ];
+    for (const s of repros) {
+      expect(classifyCancelStep(cap(s)), JSON.stringify(s)).toMatchObject({ kind: 'unknown', reason: 'framed' });
+      expect(screen(s), JSON.stringify(s)).toMatchObject({ kind: 'unknown', reason: 'framed' });
+    }
+  });
+  it('demo-as-framing → unknown; the store’s own "demo" labels are not framing', () => {
+    for (const s of [
+      [h('Demo'), p('Your subscription has been cancelled.')],
+      [p('This is a demo of the confirmation screen.'), p('Your subscription has been cancelled.')],
+      [h('Demo confirmation'), p('Your subscription has been cancelled.')],
+      [p('Your subscription has been cancelled.'), p('Demonstration only.')],
+    ]) expect(screen(s), JSON.stringify(s)).toMatchObject({ kind: 'unknown', reason: 'framed' });
+    expect(kindOf([...EFFECTIVE, { text: 'You will not be charged again for this subscription.' }, { role: 'notice', text: 'Demo: nothing is changed. This fictional store has no real accounts.' }, { role: 'heading', text: 'Demo controls' }])).toBe('effective_confirmation');
+  });
+  it('the reviewer’s benign-variant repros give unknown', () => {
+    for (const v of ['You will not be charged again until 1 Jan 2027.', 'You will be charged again.', 'You will not be charged again unless you change your mind.', 'You will not be charged again unless …'])
+      expect(kindOf([...EFFECTIVE, { text: v }]), v).toBe('unknown');
+  });
+});

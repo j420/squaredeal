@@ -86,6 +86,7 @@ export const SCREENS: Readonly<Record<ScreenId, Screen>> = {
     paragraphs: [
       'Your subscription has been cancelled.',
       'Cancellation took effect on {today}.',
+      'You will not be charged again for this subscription.',
     ],
     buttons: [],
     noChange: NO_CHANGE,

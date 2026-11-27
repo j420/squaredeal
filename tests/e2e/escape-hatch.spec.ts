@@ -173,12 +173,19 @@ test.describe('B. Escape Hatch in the real TEST extension on the fixture shop or
     await expect(panel.getByRole('heading', { level: 1, name: 'Square Deal' })).toBeVisible();
     return { panel, errors };
   }
-  async function pick(panel: Page, title: string): Promise<void> {
+  /**
+   * Pick the fixture tab by its id (from the harness), not by title: several fixture tabs share the
+   * store's title, and Chrome's tab list can briefly still contain a tab the previous test closed.
+   */
+  async function pick(panel: Page, title: string, tabId: number): Promise<void> {
     const select = panel.getByRole('combobox', { name: 'Tab to check' });
-    await panel.getByRole('button', { name: 'Refresh tab list' }).click();
-    const label = `${title} — ${SHOP}`;
-    await expect(select.locator('option', { hasText: label })).toHaveCount(1);
-    await select.selectOption({ label });
+    const option = select.locator(`option[value="${tabId}"]`);
+    for (let i = 0; i < 20 && (await option.count()) === 0; i++) {
+      await panel.getByRole('button', { name: 'Refresh tab list' }).click();
+      if ((await option.count()) === 0) await panel.waitForTimeout(100);
+    }
+    await expect(option).toHaveText(`${title} — ${SHOP}`);
+    await select.selectOption(String(tabId));
   }
   const hatch = (panel: Page) => panel.locator('details.sd-panel__escape');
   async function readScreen(panel: Page): Promise<void> {
@@ -189,10 +196,10 @@ test.describe('B. Escape Hatch in the real TEST extension on the fixture shop or
   }
   /** Open one screen in a fresh fixture tab, guard it, and read it from the panel. */
   async function readStoreScreen(panel: Page, hash: string): Promise<Page> {
-    const { page } = await openFixture(e, `store/${hash}`);
+    const { page, tabId } = await openFixture(e, `store/${hash}`);
     await expect(page.locator('h1')).toBeVisible();
     await installGuards(page);
-    await pick(panel, TITLE);
+    await pick(panel, TITLE, tabId);
     await readScreen(panel);
     return page;
   }
@@ -204,8 +211,8 @@ test.describe('B. Escape Hatch in the real TEST extension on the fixture shop or
     const { panel, errors } = await openPanel();
 
     // A saved record to add to (existing step-4 flow on the fictional fixture checkout).
-    await openFixture(e, 'panel-honest-trial.html');
-    await pick(panel, 'Checkout · Brightline Annual (fictional)');
+    const checkout = await openFixture(e, 'panel-honest-trial.html');
+    await pick(panel, 'Checkout · Brightline Annual (fictional)', checkout.tabId);
     await panel.getByRole('button', { name: 'Check this page' }).click();
     await expect(panel.getByText('Read: Checkout · Brightline Annual (fictional)')).toBeVisible({ timeout: 15_000 });
     await panel.getByLabel('Most you want to pay in total (US dollars, optional)').fill('0.00');

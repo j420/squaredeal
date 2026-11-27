@@ -9,14 +9,14 @@ import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { CaptureResultSchema, type CaptureResult, type Snippet } from '@sd/domain';
 import { EphemeralRecordStore } from '@sd/records';
-import { ASK_TEXT, CHANGED_TEXT, EscapeHatch, offerFor, type EscapeHatchReader } from '../src/panel/EscapeHatch.js';
+import { ASK_TEXT, CHANGED_TEXT, EscapeHatch, offerFor, sitesMatch, type EscapeHatchReader } from '../src/panel/EscapeHatch.js';
 import { receiptFor, RID } from '../../../packages/records/test/fixtures.js';
 
 const NOW = '2026-12-01T00:00:00Z';
 type Sn = { id: string; role?: Snippet['role']; text: string; vis?: 'visible' | 'suspicious' };
 /** Same site as the fixture receipt (merchantKey 'fictional-streams'). */
 const page = (snips: Sn[], site = 'fictional-streams'): CaptureResult => CaptureResultSchema.parse({
-  type: 'sd.captureResult', requestId: 'req_test0001', sanitizedUrl: `https://${site}/manage`, revision: `sha256:${'ef'.repeat(32)}`,
+  type: 'sd.captureResult', requestId: 'req_test0001', sanitizedUrl: site === '' ? 'not a url' : `https://${site}/manage`, revision: `sha256:${'ef'.repeat(32)}`,
   capturedAt: NOW, language: 'en', title: 'Fictional account', controls: [],
   snippets: snips.map((s, i) => ({ evidenceId: `ev_${s.id}`, role: s.role ?? 'other', text: s.text, visibility: s.vis ?? 'visible', order: i })),
   coverage: { crossOriginFrames: 0, truncated: false, excludedSensitiveFields: 0 },
@@ -229,5 +229,23 @@ describe('F36 EscapeHatch: result bound to the page revision and the record’s 
     expect(listeners.size).toBeGreaterThan(0);
     act(() => root?.unmount()); root = null;
     expect(listeners.size).toBe(0);
+  });
+});
+
+describe('F36 EscapeHatch: unknown site never binds', () => {
+  it('sitesMatch refuses unknown-merchant on either side', () => {
+    expect(sitesMatch('fictional-streams', 'fictional-streams')).toBe(true);
+    expect(sitesMatch('unknown-merchant', 'unknown-merchant')).toBe(false);
+    expect(sitesMatch('unknown-merchant', 'fictional-streams')).toBe(false);
+    expect(sitesMatch('fictional-streams', 'unknown-merchant')).toBe(false);
+    expect(sitesMatch('', '')).toBe(false);
+  });
+  it('a page whose site is unknown → no add button, explained', async () => {
+    const { el, records } = await setup(page(RECEIVED.snippets.map((s) => ({ id: s.evidenceId.slice(3), role: s.role, text: s.text })), ''));
+    await readScreen(el);
+    await flush();
+    expect(text(el)).toContain('The site of this screen or of your saved record is not known');
+    expect(buttonNames(el)).toEqual(['Read this screen']);
+    expect(await events(records)).toEqual([]);
   });
 });
