@@ -62,6 +62,7 @@ export function PromiseTests({ tests, offer, ...shared }: PromiseTestsProps): Re
           <ul className="sd-scenarios" aria-label={PROMISE_COPY.casesLabel}>
             {v.cases.map((c) => <CaseItem key={c.key} c={c} shared={shared} />)}
           </ul>
+          <p className="sd-muted sd-promise__scope" role="note">{PROMISE_COPY.scope}</p>
         </div>
       ))}
       <p className="sd-muted">{PROMISE_COPY.footer}</p>
