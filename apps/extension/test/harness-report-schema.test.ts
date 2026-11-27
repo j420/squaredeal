@@ -134,6 +134,22 @@ describe('harness report schema (F21)', () => {
     expect(checkReport({ ...G0B, inferenceSource: 'in_cloud', outcome: 'failed', failureReason: null })).toContain('failed/unavailable outcome needs a failureReason');
   });
 
+  it('review of a161f85: sdk.version must be strict semver MAJOR.MINOR.PATCH; 0.0.0 rejected with or without a pre-release', () => {
+    const SDK = 'G0b/G0c reports need sdk.name firebase with a real semver version';
+    const PH = 'G0b/G0c reports cannot name SDK version 0.0.0 (placeholder, not a real SDK release)';
+    const at = (version: string) => checkReport({ ...G0C_SHAPE, sdk: { name: 'firebase', version } });
+    for (const v of ['01.2.3', '1.02.3', '1.2.03', '00.0.1', '1.2.3-01', '1.2.3-rc..1', '1.2.3-', '1.2.3-rc.01']) expect(at(v), v).toContain(SDK);
+    for (const v of ['0.0.0', '0.0.0-rc.1', '0.0.0-alpha', '0.0.0-0']) expect(at(v), v).toContain(PH);
+    for (const v of ['13.4.0', '0.0.1', '1.0.0-rc.1', '12.10.0-beta.2', '1.2.3-alpha.beta.1', '1.2.3-0', '1.2.3-x-1']) expect(at(v), v).toEqual([]);
+  });
+
+  it('review of a161f85: notes are normalised (case, whitespace, hyphens, underscores) before the fake-phrase check', () => {
+    const msg = 'G0b/G0c reports cannot say they are a fake adapter or not real inference';
+    for (const n of ['Fake-Adapter replay', 'FAKE_ADAPTER', 'fake   adapter', 'fake\tadapter', 'fake\nadapter', 'not-real-inference', 'NOT_REAL__INFERENCE', 'not  real inference', 'fake - adapter'])
+      expect(checkReport({ ...G0C_SHAPE, notes: n }), JSON.stringify(n)).toContain(msg);
+    expect(checkReport({ ...G0C_SHAPE, notes: 'real run on the owner machine; adapter: firebase' })).toEqual([]);
+  });
+
   it('the timestamp must be a real instant that round-trips', () => {
     const msg = 'timestamp is not a real UTC instant (it must round-trip)';
     expect(checkReport({ ...G0C_SHAPE, timestamp: '2026-02-30T10:00:00Z' })).toContain(msg);

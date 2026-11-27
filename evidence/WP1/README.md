@@ -10,5 +10,7 @@ Firebase AI Logic (G0c) run: those are **NOT RUN** (owner-blocked).
 | `harness-report.fake-adapter.sample.json` | **fake adapter, not real inference.** A sample harness report that passes `evidence/schema/harness-report.schema.json`. | `apps/extension/test/harness-report-schema.test.ts`. |
 
 The schema for real harness reports is `evidence/schema/harness-report.schema.json`; check a report
-with `node evidence/schema/validate-harness-report.mjs <report.json>`. Real C2 envelopes recorded
+with `node evidence/schema/validate-harness-report.mjs <report.json>`. The checker is a consistency check, not proof of
+a real run: real G0b/G0c runs are produced by the owner on their own hardware and account, with their evidence
+(saved harness JSON, screenshots of the SDK source badge, console logs) recorded next to the report. Real C2 envelopes recorded
 after G0c go in `packages/extract/test/fixtures/c2-real-envelope/` (see its README).

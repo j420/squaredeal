@@ -74,11 +74,12 @@ export const SnippetSchema = z.strictObject({
    */
   block: z.number().int().min(0).max(100000).optional(),
   /**
-   * ADR-0010: `true` when, in the FULL capture before the bounded snippet selection, a wholly
-   * possibly-hidden block with a letter or digit is this snippet's neighbour in document order
-   * (skipping policy-link duplicates, symbol-only text and hidden runs of a mixed block). Set before
-   * truncation so the caps can never drop the evidence that makes a fact unreliable. Absent = no.
-   * Like `block`, a lone flag is enough: its hidden partner may have been dropped by the caps.
+   * ADR-0010: `true` when this snippet holds a visible text run whose nearest letter-bearing run
+   * before or after it, in the document-order sequence of ALL rendered text runs (visible and
+   * possibly hidden), is possibly hidden. Runs without a letter are skipped; block structure plays
+   * no part. Set before truncation so the caps can never drop the evidence that makes a fact
+   * unreliable. Absent = no. Like `block`, a lone flag is enough: its hidden partner may have been
+   * dropped by the caps.
    */
   nearHidden: z.literal(true).optional(),
 });
@@ -122,6 +123,13 @@ export const CaptureResultSchema = z.strictObject({
     redactions: z.number().int().min(0).optional(),
     /** Open shadow roots / slotted content not captured (review H2): coverage is incomplete. */
     shadowRootsSkipped: z.number().int().min(0).optional(),
+    /**
+     * ADR-0010: number of possibly-hidden text runs on the page (before the caps). Present only on a
+     * page with possibly-hidden text, and then it marks that `block`/`nearHidden` were computed from
+     * the run sequence, so extraction trusts those flags. Absent = no possibly-hidden text, or an
+     * older capture (extraction then falls back to a snippet-level neighbour check).
+     */
+    possiblyHiddenRuns: z.number().int().min(0).max(100000).optional(),
   }),
 });
 export type CaptureResult = z.infer<typeof CaptureResultSchema>;

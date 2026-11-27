@@ -6,3 +6,5 @@ export declare function unsupportedKeywords(schema: JsonSchema, path?: string): 
 export declare function validate(schema: JsonSchema, value: unknown, path?: string): string[];
 export declare function semanticIssues(report: Record<string, unknown>): string[];
 export declare function checkReport(value: unknown): string[];
+export declare const SEMVER: RegExp;
+export declare function normaliseNotes(notes: string): string;

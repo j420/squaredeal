@@ -18,35 +18,37 @@ Near-invisible text is exactly where a merchant would put a qualifier. CLAUDE.md
 definite assurance.
 
 ## Decision
-1. **Linkage, capture side (read-only, additive contract fields).** Both are in `packages/domain/src/capture.ts`.
+1. **Linkage, capture side (read-only, additive contract fields).** All three are in `packages/domain/src/capture.ts`.
    - `Snippet.block?: number` is emitted **only** on snippets of a rendered text block that holds both `visible` and
      `suspicious` snippets. Its value is the `order` of that block's first snippet, the same for all of them. The items of a
      line that is not merged count as one block.
-   - `Snippet.nearHidden?: true` is emitted on a visible snippet whose neighbour in document order is a wholly hidden block
-     containing a letter or digit. The neighbour search skips the same transparent snippets as rule 2.
+   - `Snippet.nearHidden?: true` comes from **one structure-free rule** (`apps/extension/src/content/hidden-runs.ts`, review of
+     a161f85). The capture lists **all** rendered text runs (text nodes) of the page in document order, visible and
+     suspicious alike, before they merge into snippets. A run with **no letter** (`\p{L}`) is transparent: digits only,
+     symbols, separators and footnote marks such as `¹ † *`. For every visible run with a letter, the capture looks at its
+     nearest letter-bearing run before it and after it. If either is suspicious, every snippet that holds the visible run gets
+     `nearHidden`. That includes all chunks of a block longer than `MAX_SNIPPET_CHARS`, since they hold the same runs.
+     Blocks, nesting and snippet boundaries play no part. Policy-link duplicates and `aria-label`-only names are not page
+     runs.
+   - `coverage.possiblyHiddenRuns?: number` (the count of suspicious runs) marks a capture whose flags come from the run
+     sequence. It is present only on a page with possibly-hidden text.
 
-   Both are computed over **all** candidates **before** the bounded selection (`MAX_SNIPPETS` = 200, `MAX_SUSPICIOUS` = 40).
-   The caps can therefore drop the hidden run, but never the linkage that makes its neighbour unreliable (review of 8559c00,
-   BLOCKING). Policy-link duplicates and accessible names that come only from `aria-label` are not block text, so they never
-   carry `block`. Pages without hidden text next to visible text produce byte-identical captures and revisions.
+   All of this is computed over **all** candidates and runs **before** the bounded selection (`MAX_SNIPPETS` = 200,
+   `MAX_SUSPICIOUS` = 40). The caps can therefore drop the hidden run, but never the linkage that makes its neighbour
+   unreliable (review of 8559c00, BLOCKING). Pages with no possibly-hidden text produce byte-identical captures and
+   revisions (`tests/e2e/capture-no-hidden-identical.spec.ts`: 64 fixture pages against digests recorded on f75f9b8).
 
-   `collect.ts` still makes no DOM writes, and `visibility.ts` is **unchanged**. The capture changes are all in stage 4,
-   right after `orderOf`: the `blockMix`/`blockLink` and `chainC`/`nearHidden` blocks, plus two lines in the snippet mapping
-   that set `s.block` and `s.nearHidden`.
+   `collect.ts` still makes no DOM writes, and `visibility.ts` is **unchanged**. The capture records each run once while it
+   walks (no extra DOM reads). Stage 4 then sets `block` and `nearHidden`.
 2. **Shadowing, extract side (pure).** `packages/extract/src/hidden-adjacency.ts`, function `shadowedEvidence`. A visible
-   snippet is *shadowed* when any of these holds:
-   - it carries `block` or `nearHidden`. A lone flag is enough, because by contract its hidden partner may have been dropped
-     by the caps;
-   - a wholly hidden snippet that contains a letter or digit is its immediate neighbour in document order. This check is
-     defence in depth for captures without the flags.
+   snippet is *shadowed* when it carries `block` or `nearHidden`. A lone flag is enough, because by contract its hidden
+   partner may have been dropped by the caps. A capture **with** run data is trusted as is.
 
-   These are skipped as **transparent** in the neighbour chain, at both ends:
-   - policy-link duplicates;
-   - text with no letter or digit, hidden or visible (icons, separators, a lone `*`), since on its own it cannot qualify anything;
-   - hidden runs linked to a mixed block, which qualify their own block only.
-
-   A wholly hidden block may qualify the text on either side of it. The transparency rules keep the check monotone, because
-   adding hidden text never removes a neighbour.
+   Only a capture **without** run data (an older capture, or a synthetic test fixture) gets the snippet-level **fallback**.
+   It checks the snippet's neighbours in snippet order. Letter-free text, policy-link duplicates and the hidden runs of a
+   mixed block with visible letters are transparent. A mixed block whose visible part has no letter counts as wholly
+   hidden. A hidden run at the edge of a mixed block also reaches across the block boundary. Runs of long chunks of one
+   role count as one block.
 3. **Fail-closed downgrade.** `compileOffer` changes every fact whose evidence refs touch a shadowed snippet:
    - `observed`, `derived`, `not_applicable` or `alternatives` becomes `unknown`, with `missing` set to the field name and the
      reason "possibly hidden text next to the cited text";
@@ -80,11 +82,12 @@ definite assurance.
    `offer_has_no_next_charge` ("this checkout states there is no next charge …"), not "couldn't be read".
 5. **Unchanged.** Suspicious text is still never positive evidence (`checkCite`), and it is still never sent to N1.
 
-## Not over-triggering
-A suspicious snippet in another block that is not next to any cited snippet changes nothing. Tests:
+## What does not trigger
+A suspicious snippet that is not the nearest letter-bearing neighbour of any visible run changes nothing. Neither does a
+letter-free hidden run. Tests:
 - the far-away and symbol-only cases in `packages/extract/test/hidden-adjacency.test.ts`;
-- a qualifier in the middle of a block leaves the next block's "Due today" `observed`. A qualifier at the edge of a block
-  does not; see the confirmation review below.
+- `apps/extension/test/hidden-runs.test.ts`;
+- the visible controls in `tests/e2e/panel-hidden-runs.spec.ts`.
 
 ## Effect on the existing fixtures
 Only one existing fixture outcome changed: store scenario `trial-annual-i`, the hidden injection. Its clipped
@@ -96,54 +99,60 @@ All other store scenarios and fixture pages give the same results in the full Pl
 expectations are unchanged. To keep the more specific reason, the F42 scan now checks `hidden_text_near_price` before
 `renewal_not_determined`.
 
-## Confirmation review of c0d828c (27 Nov 2026)
-Three findings, all fail-open, are fixed. The capture is still read-only, and pages with no possibly-hidden text give
-byte-identical captures and revisions (`tests/e2e/capture-no-hidden-identical.spec.ts`: 64 fixture pages against
-digests recorded on f75f9b8).
-1. **Mixed blocks.** A mixed block whose visible part has no letter or digit (`<p><span hidden>for the first year
-   only</span>.</p>`) counts as **wholly hidden** in the neighbour chain. Before, its hidden run was transparent and the
-   price before it stayed definite. Also, a hidden run at the edge of a worded mixed block (its first or last worded
-   snippet) flags the nearest worded visible snippet **outside** the block in that direction. Policy links, symbol-only
-   text and other hidden runs are skipped on the way. Both rules apply in `collect.ts` (before the caps) and in
-   `shadowedEvidence`.
-2. **Long blocks.** Linkage is per rendered block. `nearHidden` reaches every visible snippet of a flagged block, so all
-   chunks of a paragraph longer than `MAX_SNIPPET_CHARS` get it, not only the chunk next to the hidden block. The
-   extractor fallback, for captures without flags, spreads a shadow over a run of consecutive visible snippets of one
-   role. In that run, each snippet but the last is at least half the snippet limit. Hidden snippets are ignored when
-   forming the run, so adding hidden text never splits it.
-3. **Nested blocks.** A snippet's order comes from its block's first run. So a hidden child block placed right before the
-   parent's later text was not that text's neighbour. The capture now also builds the neighbour chain over the
-   document-order sequence of **text runs**, before they merge into snippets, with the same transparency rules. A block
-   holding a run whose run-level neighbour is a wholly hidden worded block gets `nearHidden` on all its visible
-   snippets. The snippet-level chain is kept as well, as a union.
+## History of the neighbour rule
+- **c0d828c (confirmation review).** Three block-structure patches: a symbol-only mixed block counts as hidden, a hidden
+  edge run reaches outside its block, and the linkage spreads per block. A union with a run-level chain over wholly
+  hidden blocks was added.
+- **a161f85 (confirmation review, BLOCKING).** Three more bypasses, each with a definite ✕ on the panel:
+  - a hidden span ending a nested `<p>` right before the parent's price text (`hr-nestfwd.html`);
+  - a hidden span in the parent right after a nested price `<p>` (`hr-childafter.html`);
+  - a footnote mark `¹`/`†` as the only visible part of a mixed block. `\p{N}` matched U+00B9, so it counted as a word
+    (`hr-footdigit*.html`).
 
-Tests: `packages/extract/test/hidden-adjacency.test.ts` (`confirmation review` block), and the `mixed block`, `long
-block`, `nested block` and visible-control cases in `tests/e2e/panel-hidden-qualifier.spec.ts` (fixtures `hq-*.html`).
-Each fails on f75f9b8.
+  Instead of a third round of block patches, the neighbour logic was **replaced** by the single run-sequence rule above.
+
+  Removed from the capture:
+  - the snippet-level chain (`chainC`);
+  - the block-key run chain over "wholly hidden worded blocks";
+  - the edge-of-mixed-block rule;
+  - the per-block spreading of flags.
+
+  Why they could go: every snippet's text is made of page runs, so the rule sees each of their neighbours directly, at
+  run level and in true document order:
+  - a wholly hidden block is a sequence of suspicious runs;
+  - a hidden edge run is a suspicious run next to the outside text;
+  - a symbol-only or footnote-only visible part is transparent;
+  - a nested child is just a run between the parent's runs.
+
+  Chunks of one block hold the same runs, so they are flagged together. Only aria-label-only names and policy-link
+  duplicates were seen by the old chain and not by the new rule. Neither is page text, so neither may qualify a
+  neighbour. `block` is kept as an extra trigger.
+
+## Over-triggering (accepted, fail-closed)
+The rule fires on **any** possibly-hidden run that contains a letter and is the nearest letter-bearing run next to visible
+text, in document order, whatever the structure. In particular:
+- hidden text at the start or end of a paragraph degrades the nearest visible text outside it. On the repro page
+  `panel-hidden-qualifier.html`, the hidden qualifier closes the price paragraph, so the next block's "Due today" is
+  unknown too;
+- a hidden run between two visible runs degrades the snippets holding **both**, even when they sit in different blocks,
+  table cells or columns that are far apart on screen;
+- benign visually-hidden accessibility text, such as a 1px-clipped "(opens in a new tab)", a skip link or an `.sr-only`
+  heading, degrades its neighbours. Real merchant pages may therefore show "Depends" more often than the fixtures do.
+  No allowlist exists, because the merchant controls that text;
+- every snippet holding the neighbouring visible run is flagged. For a long paragraph made of one text node, that is all
+  of its chunks.
 
 ## Known limits
-- **Edge of a mixed block.** Hidden text that opens or closes a paragraph with visible words also degrades the nearest
-  visible text outside that paragraph. Example: the repro's price paragraph ends with the hidden qualifier, so the next
-  block's "Due today" is now unknown too. Only hidden text in the middle of a paragraph stays confined to that
-  paragraph. The earlier test "an in-block qualifier leaves the next block's Due today observed" now uses a mid-block
-  qualifier.
-- **Fallback chunk runs.** Without capture flags, two long same-role paragraphs in a row are treated as one block. This is
-  fail-closed.
+- **Effects at a distance.** Hidden text further away than the nearest letter-bearing run is not linked. It is only
+  reported by the page-level `suspicious_material_text_ignored` flag (material keywords only). The property test
+  (`apps/extension/test/hidden-runs.prop.ts`) therefore leaves out standalone claims that conflict across the page.
+- **Letter-free qualifiers.** A hidden run with no letter, such as a hidden `*` or `$5`, is transparent and links nothing.
+- **Fallback only for older captures.** Without `coverage.possiblyHiddenRuns`, extraction uses the snippet-level
+  fallback, which has the structural limits described in the history above.
 - **It follows every evidence ref, supporting ones too.** A fact is downgraded when any snippet it cites is shadowed, not
-  only the snippet that states the value. Example: on an otherwise honest page, a skip link ("Skip to content") or a
-  visually-hidden heading next to the plan heading, which a renewal fact also cites, makes that renewal unknown. This is
-  deliberate. Nothing can tell a benign hidden run from a hidden qualifier, so no benign-pattern blocklist is used.
-- A wholly hidden block between two blocks degrades facts cited from **both** of them. This is fail-closed and accepted.
-- Suspicious accessible names that come only from `aria-label` sort after all page text. If such a name carries words, it
-  degrades the last captured page snippet. No current fixture store has one.
-- Hidden text further away than one snippet, in another block, is still only reported by the existing page-level
-  `suspicious_material_text_ignored` flag (material keywords only). Facts are not downgraded for it.
-- Benign visually-hidden accessibility text also counts as possibly hidden: a `.sr-only` "(opens in a new tab)" is clipped
-  to 1px. Real pages can therefore degrade more often than the fixtures do. This is deliberate: the merchant controls that text,
-  so nothing can tell a benign run from a hidden qualifier. If this needs tuning, it needs a new ADR, not an allowlist.
-- Evidence Hunter selections (F08) are appended after the checkout's snippets (`combineCapture`). If the checkout's last
-  snippet is a wholly hidden block with words, the first appended selection is its "neighbour" and is degraded. This is
-  fail-closed and not fixed here, because the panel code is unchanged.
+  only the snippet that states the value. This is deliberate.
+- Text the capture never reads (shadow roots, iframes, `::before`/`::after`, `visibility:hidden`, `title`) is not a run, so
+  this rule cannot see it.
 - The cancel-step classifier is not covered by this addendum. It already returns `unknown` on any hidden text.
 
 ## Proof
@@ -161,3 +170,13 @@ Each fails on f75f9b8.
   - the honest baseline still shows the $119.88 renewal.
 
   Without the fix this spec fails.
+- Run-sequence rule (review of a161f85):
+  - `apps/extension/test/hidden-runs.test.ts` (the pure rule);
+  - `apps/extension/test/hidden-runs.prop.ts`. Over random run sequences with nested blocks and simulated caps, it uses the
+    real rule and the real rules extraction. Hiding any letter-bearing run is never more definite than showing it, either
+    as captured or read together with its nearest neighbour run. It fails if the before or after neighbour is dropped, or if
+    digits or symbols count as letters;
+  - `tests/e2e/panel-hidden-runs.spec.ts`: 22 hidden pages, each with a visible control. These are `hr-*` (nestfwd,
+    childafter, childbetween, depth3, depth4, footdigit 1–3, inlineedge, longmid) and every `hq-*`, `plink-*` and `rvc-*`
+    case. `hr-nestfwd`, `hr-childafter` and `hr-footdigit*` give a definite result at 4cbe3a3;
+  - `tests/e2e/capture-no-hidden-identical.spec.ts` (byte-identical hidden-free captures).

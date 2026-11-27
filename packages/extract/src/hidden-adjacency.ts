@@ -5,21 +5,17 @@
  * definite: "then $119.88 per year" + an imperceptible "for the first year only." must not be read
  * as an unqualified annual renewal, when the same qualifier in visible text makes the price unknown.
  *
- * A visible snippet is SHADOWED when
- *  - it carries capture `block` (its rendered block mixes visible and possibly-hidden text) or
- *    `nearHidden` (a wholly hidden block was its neighbour) — both set by the capture BEFORE the
- *    bounded selection, so a lone flag counts even when the caps dropped the hidden partner; or
- *  - a wholly possibly-hidden snippet with a letter or digit is its immediate neighbour in document
- *    order among the captured snippets, skipping policy-link duplicates, symbol-only text and
- *    hidden runs of a mixed block whose visible part has a letter or digit (defence in depth for
- *    captures without the flags). A mixed block whose visible part is only symbols counts as wholly
- *    hidden; or
- *  - a hidden run at the edge (first or last worded snippet) of a worded mixed block is next to it
- *    across the block boundary; or
- *  - it is a chunk of the same over-long rendered block as a shadowed snippet (consecutive visible
- *    chunks of one role, fallback for captures without the flags).
- * Hidden text inside a mixed block qualifies that block, and the text right outside its edge; a
- * wholly hidden block may qualify the text on either side of it.
+ * A visible snippet is SHADOWED when it carries capture `block` (its rendered block mixes visible and
+ * possibly-hidden text) or `nearHidden` (one of its visible runs has a possibly-hidden letter-bearing
+ * run as its nearest letter-bearing neighbour in the page's document-order run sequence). Both are
+ * set by the capture BEFORE the bounded selection, so a lone flag counts even when the caps dropped
+ * the hidden partner. A capture that carries run data (`coverage.possiblyHiddenRuns`) is trusted
+ * as is: no snippet-level guessing is added on top.
+ *
+ * FALLBACK, only for captures without run data (older captures, synthetic fixtures): a snippet-level
+ * neighbour check over the captured snippets in order, with letter-free text, policy-link duplicates
+ * and hidden runs of a worded mixed block transparent; the edge of a worded mixed block; and long
+ * same-role chunk runs treated as one block.
  * Every offer fact whose evidence refs touch a shadowed snippet is downgraded: observed / derived /
  * not_applicable / alternatives → unknown; conflict and unknown stay as they are. Nothing is dropped
  * silently: the downgraded fact keeps its field name in `missing` and says why, and the compiler
@@ -30,13 +26,24 @@ import { HIDDEN_NEXT_TO_CITED_REASON, MAX_SNIPPET_CHARS, type CaptureResult, typ
 export { HIDDEN_NEXT_TO_CITED_REASON };
 export const HIDDEN_NEXT_TO_CITED = 'hidden_text_next_to_cited_text';
 
-/** Symbol-only runs (icons, separators, a lone "*") cannot carry a qualifier on their own. */
-const CARRIES_WORDS = /[\p{L}\p{N}]/u;
+/** Letter-free runs (digits, icons, separators, footnote marks ¹ † *) cannot carry a qualifier on their own. */
+const CARRIES_WORDS = /\p{L}/u;
 
 /** Evidence ids of visible snippets that have possibly-hidden text in their block or next to them. */
-export function shadowedEvidence(capture: Pick<CaptureResult, 'snippets'>): ReadonlySet<string> {
+export function shadowedEvidence(capture: Pick<CaptureResult, 'snippets'> & { readonly coverage?: { readonly possiblyHiddenRuns?: number | undefined } }): ReadonlySet<string> {
+  if (capture.coverage?.possiblyHiddenRuns !== undefined) {
+    // Run data present: the capture's flags are authoritative.
+    const out = new Set<string>();
+    for (const s of capture.snippets) if (s.visibility === 'visible' && (s.block !== undefined || s.nearHidden === true)) out.add(s.evidenceId);
+    return out;
+  }
+  return fallbackShadowed(capture.snippets);
+}
+
+/** Snippet-level fallback for captures WITHOUT run data. */
+function fallbackShadowed(all: CaptureResult['snippets']): ReadonlySet<string> {
   const seen = new Set<string>();
-  const snippets = capture.snippets.filter((s) => (seen.has(s.evidenceId) ? false : (seen.add(s.evidenceId), true)))
+  const snippets = all.filter((s) => (seen.has(s.evidenceId) ? false : (seen.add(s.evidenceId), true)))
     .sort((a, b) => a.order - b.order || (a.evidenceId < b.evidenceId ? -1 : a.evidenceId > b.evidenceId ? 1 : 0));
   type Sn = (typeof snippets)[number];
   const hidden = (s: Sn | undefined): boolean => s !== undefined && s.visibility !== 'visible';

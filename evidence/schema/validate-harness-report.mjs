@@ -60,17 +60,28 @@ export function validate(schema, value, path = '$') {
   return errs;
 }
 
-const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+/**
+ * Strict SemVer 2.0.0 MAJOR.MINOR.PATCH with an optional pre-release (no build metadata): no leading
+ * zeros in numeric parts or numeric pre-release identifiers, no empty identifiers.
+ */
+const PRE_ID = '(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)';
+export const SEMVER = new RegExp(`^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-${PRE_ID}(?:\\.${PRE_ID})*)?$`);
+/** 0.0.0, with or without a pre-release, is a placeholder, never a released SDK. */
+const PLACEHOLDER_VERSION = /^0\.0\.0(?:-|$)/;
 const REAL = new Set(['G0b-nano-local', 'G0c-cloud-policy']);
-/** The source a passing real run must report (copied from the SDK outcome). */
 /** A model id naming a fake/mock/stub/dummy anywhere, and notes that describe a fake, never pass as real. */
 const FAKE_MODEL = /(fake|mock|stub|dummy)/i;
-const FAKE_NOTES = /fake adapter|not real inference/i;
+const FAKE_NOTES = /fake adapter|not real inference/;
+/** Lower case; hyphens and underscores become spaces; whitespace runs collapse to one space. */
+export const normaliseNotes = (s) => s.toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+/** The source a passing real run must report (copied from the SDK outcome). */
 const EXPECTED_SOURCE = { 'G0b-nano-local': 'on_device', 'G0c-cloud-policy': 'in_cloud' };
 
 /**
  * Cross-field rules the schema cannot state with the keywords above. They stop a relabelled fake,
- * or a run whose source was not proven, from passing as a real G0b/G0c result.
+ * or a run whose source was not proven, from passing as a real G0b/G0c result. This is a CONSISTENCY
+ * check, not authentication: a report that passes is not proof of a real run. Real runs are produced
+ * by the owner on their own hardware/account, with their evidence recorded alongside the report.
  */
 export function semanticIssues(r) {
   const out = [];
@@ -82,8 +93,8 @@ export function semanticIssues(r) {
   if (REAL.has(r.harness)) {
     if (sdk.name !== 'firebase' || typeof sdk.version !== 'string' || !SEMVER.test(sdk.version)) out.push('G0b/G0c reports need sdk.name firebase with a real semver version');
     if (typeof r.modelId === 'string' && FAKE_MODEL.test(r.modelId)) out.push('G0b/G0c reports cannot name a fake model');
-    if (sdk.version === '0.0.0') out.push('G0b/G0c reports cannot name SDK version 0.0.0 (placeholder, not a real SDK release)');
-    if (typeof r.notes === 'string' && FAKE_NOTES.test(r.notes)) out.push('G0b/G0c reports cannot say they are a fake adapter or not real inference');
+    if (typeof sdk.version === 'string' && PLACEHOLDER_VERSION.test(sdk.version)) out.push('G0b/G0c reports cannot name SDK version 0.0.0 (placeholder, not a real SDK release)');
+    if (typeof r.notes === 'string' && FAKE_NOTES.test(normaliseNotes(r.notes))) out.push('G0b/G0c reports cannot say they are a fake adapter or not real inference');
     const expected = EXPECTED_SOURCE[r.harness];
     if (r.outcome === 'ok' && r.inferenceSource !== expected) out.push(`an ok ${r.harness} run must report inferenceSource ${expected}; otherwise record it as failed or unavailable with a failureReason`);
   }

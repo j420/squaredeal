@@ -201,3 +201,33 @@ describe('ADR-0010 confirmation review of c0d828c (findings 1 and 2, extractor f
     expect(s.has('ev_p')).toBe(false);
   });
 });
+
+describe('ADR-0010 run-sequence rule: captures with run data are trusted as is', () => {
+  const PRICE: S = { id: 'p', role: 'price', text: 'Try 7 days free, then $119.88 per year' };
+  const QUAL: S = { id: 'q', role: 'other', text: 'for the first year only.', vis: 'suspicious' };
+  const withRuns = (c: CaptureResult, flags: Record<string, { nearHidden?: true; block?: number }> = {}) => CaptureResultSchema.parse({
+    ...c, coverage: { ...c.coverage, possiblyHiddenRuns: 1 }, snippets: c.snippets.map((x) => ({ ...x, ...(flags[x.evidenceId] ?? {}) })),
+  });
+  it('run data + the capture flag → shadowed; run data and NO flag → the snippet-level guess is not added', async () => {
+    const plain = capture([...HEAD, PRICE, QUAL, ...TAIL]);
+    expect(shadowedEvidence(plain).has('ev_p')).toBe(true); // fallback (no run data): adjacency guessed
+    const trusted = withRuns(plain);
+    expect([...shadowedEvidence(trusted)]).toEqual([]); // the capture saw no run-level neighbour
+    const flagged = withRuns(plain, { ev_p: { nearHidden: true } });
+    expect([...shadowedEvidence(flagged)]).toEqual(['ev_p']);
+    expect((await compiled(flagged)).offer.options[0]?.recurring.kind).toBe('unknown');
+    expect((await compiled(trusted)).offer.options[0]?.recurring.kind).toBe('observed');
+  });
+  it('run data: `block` alone still shadows; hidden snippets themselves are never in the set', () => {
+    const c = withRuns(capture([...HEAD, PRICE, QUAL, ...TAIL]), { ev_p: { block: 2 }, ev_q: { block: 2 } });
+    expect([...shadowedEvidence(c)]).toEqual(['ev_p']);
+  });
+  it('fallback: a footnote mark (¹, †) as the only visible part of a mixed block is letter-free, so the block counts as wholly hidden', async () => {
+    for (const mark of ['¹', '†', '¹ †', '²']) {
+      const block = HEAD.length + 1;
+      const c = withBlock(capture([...HEAD, PRICE, { id: 'fn', role: 'other', text: mark }, QUAL, ...TAIL]), ['ev_fn', 'ev_q'], block);
+      expect(shadowedEvidence(c).has('ev_p'), mark).toBe(true);
+      expect((await compiled(c)).offer.options[0]?.recurring.kind, mark).toBe('unknown');
+    }
+  });
+});

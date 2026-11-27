@@ -213,39 +213,34 @@ See [`prominence-rubric.md`](prominence-rubric.md).
 
 ### Possibly-hidden text next to cited text (ADR-0010)
 
-Text the visibility check marks as possibly hidden is never used as evidence. Since ADR-0010, it also makes
-facts unreliable when it sits in the same block as, or directly next to, the text they cite. Those facts
-become unknown, and the panel says "Can't rely on …: text that may be hidden sits next to it on the page".
+Text the visibility check marks as possibly hidden is never used as evidence. Since ADR-0010, it also makes facts
+unreliable when it sits next to the text they cite. Those facts become unknown, and the panel says "Can't rely on …: text
+that may be hidden sits next to it on the page".
+
+**The rule:** the capture lists every rendered text run of the page in document order, visible and possibly hidden. Runs
+without a letter are skipped: digits, symbols and footnote marks such as `¹ † *`. If a visible run's nearest letter-bearing
+neighbour before or after it is possibly hidden, every snippet holding that visible run becomes unreliable. A snippet whose
+own block mixes visible and possibly-hidden text is unreliable too. Page layout, nesting and paragraph boundaries are
+ignored.
+
 This is deliberately fail-closed, and it has these effects:
 
-- A wholly hidden block between two blocks makes the facts cited from **both** neighbours unknown.
-  - A paragraph whose only visible text is a symbol (`.`, `*`, `…`) counts as wholly hidden.
-  - Every snippet of the neighbouring block is affected, so a paragraph longer than 600 characters is affected as a whole,
-    not only its last chunk.
-  - Adjacency is read from the order of the text itself, so a hidden child paragraph placed between two parts of a
-    parent block's text affects that parent's text too.
-- Hidden text at the start or end of a paragraph that also has visible words makes that paragraph unknown, and also the
-  nearest visible text just outside it on that side. Example: a hidden "for the first year only" opening the paragraph
-  after the price, or closing the price paragraph, also makes the next block's "Due today" unknown. Hidden text in the
-  middle of a paragraph still affects that paragraph only.
-- Without the capture's markers (older captures), extraction treats consecutive long snippets of one role as one block.
-  Two long paragraphs of the same kind in a row can therefore both become unknown.
+- Any possibly-hidden run with a letter makes its visible neighbours on **both** sides unknown, even when they sit in
+  different paragraphs, cells or columns. Hidden text that closes the price paragraph also makes the next block's "Due
+  today" unknown.
   - The fictional store's hidden-injection scenario (`trial-annual-i`) therefore shows "Depends", not "Conflicts". Its
     clipped paragraph sits right before the fine print.
-- Benign visually-hidden accessibility text counts too. For example, a 1px-clipped "(opens in a new tab)" inside a
-  terms paragraph makes that paragraph's facts unknown. Real merchant pages may therefore show "Depends" more often than
-  the fixtures do. No allowlist exists, because the merchant controls that text.
-- A control whose only name is an `aria-label` is sorted after all page text. If that name has words, it can make
-  the last captured snippet unreliable.
-- Evidence Hunter selections are appended after the checkout text. If the checkout ends with a wholly hidden block
-  that has words, the first applied selection is treated as its neighbour and becomes unknown.
-- It follows every evidence reference of a fact, including supporting ones. For example, a skip link or a visually-hidden
-  heading next to the plan heading makes the renewal unknown on an otherwise honest page. No benign-pattern blocklist is
-  used, because nothing can tell such text from a hidden qualifier.
+- A paragraph longer than 600 characters is affected as a whole, not only its nearest chunk.
+- Benign visually-hidden accessibility text counts too. Examples: a 1px-clipped "(opens in a new tab)", a skip link, an
+  `.sr-only` heading. Real merchant pages may therefore show "Depends" more often than the fixtures do. No allowlist exists,
+  because the merchant controls that text.
+- It follows every evidence reference of a fact, including supporting ones.
 - The capture limits (200 snippets, 40 possibly-hidden ones) can drop the hidden text itself, but not the marker on its
   visible neighbour. The fact is still downgraded, and the capture is reported as incomplete.
-- Hidden text further away, in another block and not next to any cited text, does not downgrade facts. It is only
-  reported page-wide ("a term we can't model yet") when it mentions prices, renewal, trials, fees or cancelling.
+- Hidden text further away than the nearest letter-bearing run does not downgrade facts. A hidden run without a letter
+  (a lone `*`, `$5`) does not either. Such text is only reported page-wide ("a term we can't model yet") when it
+  mentions prices, renewal, trials, fees or cancelling.
+- Older captures without the run data are checked by a snippet-level fallback with weaker, structure-based rules.
 - Text the capture never reads at all can still hide a qualifier. This includes shadow-root internals, iframes, `::before` and
   `::after` content, `visibility:hidden` text and `title` tooltips. ADR-0010 cannot see such text. Wider capture coverage is a
   separate follow-up.

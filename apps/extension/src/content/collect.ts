@@ -48,6 +48,7 @@ import { VisibilityOracle, type Rgba, type Verdict } from './visibility.js';
 import { addCounts, redact, zeroCounts, type RedactionCounts } from './redact.js';
 import { canonicalJson, sha256Hex, type Json } from './digest.js';
 import { lazyGetter } from './lazy.js';
+import { visibleRunsNextToHidden } from './hidden-runs.js';
 
 export const MAX_TEXT_NODES = 20_000;
 export const MAX_SUSPICIOUS = 40;
@@ -99,7 +100,7 @@ const CONTROL_SELECTOR = 'input[type="checkbox" i], input[type="radio" i], selec
 
 export type Snapshot = {
   snippets: Snippet[]; controls: ControlObs[]; revision: string; title: string; language: string; sanitizedUrl: string;
-  coverage: { crossOriginFrames: number; truncated: boolean; excludedSensitiveFields: number; redactions: number; shadowRootsSkipped: number };
+  coverage: { crossOriginFrames: number; truncated: boolean; excludedSensitiveFields: number; redactions: number; shadowRootsSkipped: number; possiblyHiddenRuns?: number };
   /** Per-type breakdown (diagnostics; the contract carries the total in coverage.redactions). */
   redactionsByType: RedactionCounts;
   /**
@@ -446,9 +447,9 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
     return w.nextNode() !== null;
   };
   let orphanKey = -1; const orphanRuns: Run[] = [];
-  // ADR-0010: every text run in document order with the key of the block it lands in, so the neighbour
-  // linkage can see a hidden child block placed between two runs of its parent (review finding 3).
-  const runSeq: { vis: Verdict; text: string; key: number }[] = [];
+  // ADR-0010: every rendered text run (visible and possibly hidden) in document order, for the
+  // structure-free neighbour rule (content/hidden-runs.ts).
+  const runSeq: Run[] = [];
 
   if (body) {
     const walker = treeWalker(doc, body, (n: Node) => {
@@ -494,8 +495,8 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
         let entry = blocks.get(b);
         if (!entry) { entry = { key: counter, runs: [] }; blocks.set(b, entry); }
         entry.runs.push(run);
-        runSeq.push({ vis, text: run.text, key: entry.key });
-      } else { if (orphanKey < 0) orphanKey = counter; orphanRuns.push(run); runSeq.push({ vis, text: run.text, key: orphanKey }); }
+      } else { if (orphanKey < 0) orphanKey = counter; orphanRuns.push(run); }
+      runSeq.push(run);
       let a = linkOf.get(parent);
       if (a === undefined) { a = closest(parent, 'a[href], area[href]'); linkOf.set(parent, a); }
       if (a) links.get(a)?.runs.push(run);
@@ -606,61 +607,29 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   cands.sort((x, y) => x.key[0] - y.key[0] || x.key[1] - y.key[1]);
   cands.forEach((c, i) => { (c as Cand & { order: number }).order = i; });
   const orderOf = (c: Cand): number => (c as Cand & { order: number }).order;
-  // ADR-0010 linkage, all computed over ALL candidates BEFORE the bounded selection, so the caps can
-  // never drop the hidden text that makes its neighbour unreliable.
-  // Same-block linkage: a text block (one key[0]; the items of an unmerged line share it) holding both
-  // visible and suspicious runs → every snippet of it carries `block` = its first order.
-  const WORDS = /[\p{L}\p{N}]/u;
-  const blockMix = new Map<number, { first: number; vis: boolean; sus: boolean; visWords: boolean }>();
+  // ADR-0010 linkage, computed over ALL candidates and ALL runs BEFORE the bounded selection, so the
+  // caps can never drop the hidden text that makes its neighbour unreliable.
+  // (1) Same-block linkage: a text block (one key[0]; the items of an unmerged line share it) holding
+  // both visible and suspicious runs → every snippet of it carries `block` = its first order.
+  const blockMix = new Map<number, { first: number; vis: boolean; sus: boolean }>();
   for (const c of cands) {
     if (!c.block) continue; // policy links and aria-label-only names are not block text
-    const m = blockMix.get(c.key[0]) ?? { first: orderOf(c), vis: false, sus: false, visWords: false };
-    if (c.vis === 'visible') { m.vis = true; if (WORDS.test(c.text)) m.visWords = true; } else m.sus = true;
+    const m = blockMix.get(c.key[0]) ?? { first: orderOf(c), vis: false, sus: false };
+    if (c.vis === 'visible') m.vis = true; else m.sus = true;
     blockMix.set(c.key[0], m);
   }
   const blockLink = (c: Cand): number | undefined => { const m = c.block ? blockMix.get(c.key[0]) : undefined; return m && m.vis && m.sus ? Math.min(m.first, 100000) : undefined; };
-  // A mixed block whose visible part has a letter or digit: its hidden runs qualify that block only and
-  // are transparent in the neighbour chain. A mixed block whose visible part is only symbols ('.', '*')
-  // counts as wholly hidden (review finding 1).
-  const wordedMix = (key: number): boolean => { const m = blockMix.get(key); return m !== undefined && m.vis && m.sus && m.visWords; };
-  const hiddenInWordedMix = (c: Cand): boolean => c.vis !== 'visible' && c.block !== null && wordedMix(c.key[0]);
-  // Neighbour linkage. Transparent: policy-link duplicates, text without a letter or digit, and hidden
-  // runs of a worded mixed block. A flag reaches EVERY visible snippet of the flagged rendered block
-  // (all chunks of a paragraph over MAX_SNIPPET_CHARS, review finding 2).
-  // Flags are kept per block key (policy links and aria-label-only names never get one: they are not
-  // in the chains, and their keys never equal a text run's key).
-  const nearKeys = new Set<number>();
-  const flag = (c: Cand): void => { nearKeys.add(c.key[0]); };
-  // (a) snippet-level chain.
-  const chainC = cands.filter((c) => c.role !== 'policy_link' && WORDS.test(c.text) && !hiddenInWordedMix(c));
-  chainC.forEach((c, i) => { if (c.vis === 'visible' && ((chainC[i - 1]?.vis ?? 'visible') !== 'visible' || (chainC[i + 1]?.vis ?? 'visible') !== 'visible')) flag(c); });
-  // (b) run-level chain in document order (review finding 3): a nested block's snippets sort by their
-  // first run, so a hidden child block placed right before the parent's later text is only seen here.
-  const runChain = runSeq.filter((r) => WORDS.test(r.text) && (r.vis === 'visible' || !wordedMix(r.key)));
-  runChain.forEach((r, i) => {
-    if (r.vis === 'visible' && ((runChain[i - 1]?.vis ?? 'visible') !== 'visible' || (runChain[i + 1]?.vis ?? 'visible') !== 'visible')) nearKeys.add(r.key);
-  });
-  // (c) a hidden run at the edge of a worded mixed block (its first or last worded snippet) also flags
-  // the nearest worded visible snippet OUTSIDE its block, in that direction (review finding 1).
-  const edgeOut = (from: number, step: 1 | -1, key: number): void => {
-    for (let j = from; j >= 0 && j < cands.length; j += step) {
-      const o = cands[j] as Cand;
-      if (o.key[0] === key || o.role === 'policy_link' || o.vis !== 'visible' || !WORDS.test(o.text)) continue;
-      flag(o); return;
-    }
-  };
-  for (let i = 0; i < cands.length;) {
-    const key = (cands[i] as Cand).key[0];
-    let j = i; while (j < cands.length && (cands[j] as Cand).key[0] === key) j += 1;
-    if (wordedMix(key)) {
-      const worded = cands.slice(i, j).filter((c) => c.block && WORDS.test(c.text));
-      if (worded[0] && worded[0].vis !== 'visible') edgeOut(i - 1, -1, key);
-      const last = worded[worded.length - 1];
-      if (last && last.vis !== 'visible') edgeOut(j, 1, key);
-    }
-    i = j;
-  }
-  const nearHidden = new Set<Cand>(cands.filter((c) => c.vis === 'visible' && c.role !== 'policy_link' && nearKeys.has(c.key[0])));
+  // (2) Neighbour rule, structure-free: a visible run whose nearest letter-bearing run before or after
+  // it in document order is possibly hidden → every snippet holding that run gets `nearHidden` (all
+  // chunks of a long block hold the same runs). Policy-link duplicates are not page runs.
+  const holders = new Map<Run, Cand[]>();
+  for (const c of cands) if (c.role !== 'policy_link' && c.vis === 'visible') for (const r of c.mruns ?? []) { const h = holders.get(r); if (h) h.push(c); else holders.set(r, [c]); }
+  const nearHidden = new Set<Cand>();
+  for (const i of visibleRunsNextToHidden(runSeq)) for (const c of holders.get(runSeq[i] as Run) ?? []) nearHidden.add(c);
+  // Marker for extraction: this capture carries run-level linkage. Emitted only when the page has
+  // possibly-hidden text, so hidden-free captures stay byte-identical.
+  const hiddenRuns = runSeq.filter((r) => r.vis !== 'visible').length;
+  const hasRunData = hiddenRuns > 0 || cands.some((c) => c.vis !== 'visible');
   let selected = cands;
   const suspiciousCount = cands.filter((c) => c.vis === 'suspicious').length;
   if (cands.length > MAX_SNIPPETS || suspiciousCount > MAX_SUSPICIOUS) {
@@ -756,7 +725,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   const total = redactions.email + redactions.card + redactions.phone + redactions.address + redactions.iban;
   return {
     snippets, controls, revision, title, language, sanitizedUrl: sanitizedUrl.slice(0, 300),
-    coverage: { crossOriginFrames, truncated, excludedSensitiveFields, redactions: total, shadowRootsSkipped }, redactionsByType: redactions,
+    coverage: { crossOriginFrames, truncated, excludedSensitiveFields, redactions: total, shadowRootsSkipped, ...(hasRunData ? { possiblyHiddenRuns: Math.min(hiddenRuns, MAX_TEXT_NODES) } : {}) }, redactionsByType: redactions,
     controlElements,
   };
 }

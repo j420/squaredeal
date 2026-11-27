@@ -1,5 +1,7 @@
 # Owner runbook — G0b real Gemini Nano evidence (≈ 30 min + model download)
 
+> The harness-report checker (`evidence/schema/validate-harness-report.mjs`) is a consistency check, not proof of a real run: real runs are produced by you, the owner, on your own hardware and account, and their evidence (saved harness JSON, screenshots, logs) is recorded with the report.
+
 > **Deadlines**
 >
 > - **Official:** the Submission Period ends **30 Nov 2026, 14:00 PST** (22:00 UTC; 1 Dec 2026, 03:30 IST).
