@@ -8,7 +8,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { GuardedLocalModel } from '@sd/ai-local';
 import { N1_EXTRACT_PROMPT } from '@sd/extract';
-import { EphemeralRecordStore, openRecordsWithFallback, type RecordStore, type RecordsErrorCode } from '@sd/records';
+import { EphemeralRecordStore, openProfileStore, openRecordsWithFallback, type ProfileStore, type RecordStore, type RecordsErrorCode } from '@sd/records';
 import '@sd/ui/ui.css';
 import './panel.css';
 import { CONTENT_SCRIPT_FILE, createCaptureOrchestrator } from '../capture/orchestrator.js';
@@ -134,6 +134,9 @@ async function main(): Promise<void> {
   // by default records live in memory only and the UI says so. Never plaintext on disk.
   const records = await openRecords();
   const reopenRecords = records.store.persistence === 'encrypted' ? openRecords : null;
+  // F11: saved requirements exist only where encrypted persistence is on and working (never plaintext).
+  const profileStore: ProfileStore | null = records.store.persistence === 'encrypted' ? await openProfileStore().catch(() => null) : null;
+  const profiles = profileStore ? { store: profileStore, reopen: () => openProfileStore() } : null;
 
   // F32: the content script is re-injected (idempotent) to learn the top frame's documentId, and the
   // action is sent to exactly that document; a navigated tab cannot receive it.
@@ -156,7 +159,7 @@ async function main(): Promise<void> {
 
   createRoot(root).render(
     <StrictMode>
-      <App controller={controller} local={local} privacy={privacy} target={target} records={records.store} recordsError={records.error} reopenRecords={reopenRecords} clock={() => nowInstant()} disarm={disarm} showOnPage={showOnPage} />
+      <App controller={controller} local={local} privacy={privacy} target={target} records={records.store} recordsError={records.error} reopenRecords={reopenRecords} profiles={profiles} clock={() => nowInstant()} disarm={disarm} showOnPage={showOnPage} />
     </StrictMode>,
   );
 }

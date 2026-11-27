@@ -6,7 +6,7 @@
 import { subtle } from './util.js';
 
 export const ENV_VERSION = 1 as const;
-export const STORE_NAMES = ['receipts', 'events', 'evidence', 'heads'] as const;
+export const STORE_NAMES = ['receipts', 'events', 'evidence', 'heads', 'profileRevisions', 'profileHead'] as const;
 export type DataStoreName = (typeof STORE_NAMES)[number];
 
 /** Stored shape. `rid` (opaque receipt id) is the only plaintext index field, for events/evidence. */

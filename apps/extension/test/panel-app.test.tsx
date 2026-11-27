@@ -203,6 +203,8 @@ function input(el: HTMLElement, label: string): HTMLInputElement {
 describe('F11 (WP4): changing the requirements on one captured page changes the outcome; nothing is persisted', () => {
   type Spied = { mock: { calls: unknown[] } };
   let spies: Spied[] = [];
+  let net: Spied[] = [];
+  let sendMessage: Spied;
   const g = globalThis as unknown as { chrome?: unknown; indexedDB?: unknown };
   let savedChrome: unknown, savedIdb: unknown, hadChrome = false, hadIdb = false;
   beforeEach(() => {
@@ -211,7 +213,17 @@ describe('F11 (WP4): changing the requirements on one captured page changes the 
     // jsdom has no chrome.* and no indexedDB: install spy-only shapes so any write attempt is counted.
     const area = () => ({ set: vi.fn(async () => undefined), get: vi.fn(async () => ({})) });
     const storage = { local: area(), session: area(), sync: area() };
-    g.chrome = { storage };
+    // F11 "no profile is uploaded": every outbound channel a page script has is a counted spy.
+    sendMessage = vi.fn(async () => undefined);
+    g.chrome = { storage, runtime: { sendMessage } };
+    net = [
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('fetch must not be called'); }),
+      vi.spyOn(XMLHttpRequest.prototype, 'open'),
+      vi.spyOn(XMLHttpRequest.prototype, 'send'),
+      ...(typeof navigator.sendBeacon === 'function' ? [vi.spyOn(navigator, 'sendBeacon')] : []),
+      ...(typeof WebSocket === 'function' ? [vi.spyOn(globalThis, 'WebSocket' as never)] : []),
+      sendMessage,
+    ];
     const idb = { open: vi.fn(() => { throw new Error('indexedDB.open must not be called'); }) };
     g.indexedDB = idb;
     spies = [
@@ -230,6 +242,16 @@ describe('F11 (WP4): changing the requirements on one captured page changes the 
   it('F11: intent A → Conflicts; "Change requirements" → intent B (renewing OK, no budget) → a different pill; remount → empty form; zero storage writes', async () => {
     const first = setup();
     await checkPage(first.el, first.controller);
+    // A distinctive synthetic budget (canary): it must not leave the panel through any channel.
+    fill(first.el, 'Most you want to pay in total (US dollars, optional)', '4321.09');
+    fill(first.el, 'Check charges up to (UTC)', '2027-12-01T00:00');
+    await click(button(first.el, 'Review requirements'));
+    await click(button(first.el, 'Confirm requirements'));
+    await flush();
+    const canary = first.controller.state.phase === 'ready' ? first.controller.state.intent : null;
+    expect(canary?.maxTotal).toEqual({ currency: 'USD', minor: '432109' });
+    expect(canary?.revision).toBe('r1');
+    await click(button(first.el, 'Change requirements'));
     await confirmIntent(first.el);
     await flush();
     expect(crashPill(first.el)).toBe('Conflicts');
@@ -251,6 +273,9 @@ describe('F11 (WP4): changing the requirements on one captured page changes the 
     expect(s.capture.revision).toBe(revisionA);
     expect(s.intent?.recurrencePolicy).toBe('recurring_ok');
     expect(s.intent?.maxTotal).toBeUndefined();
+    // F11 revision: canary r1 → A r2 → B r3 on the same mount history; the decision names it.
+    expect(s.intent?.revision).toBe('r3');
+    expect(s.verify?.intentRevision).toBe('r3');
     const pillB = crashPill(first.el);
     expect(pillB).not.toBe('');
     expect(pillB).not.toBe('Conflicts');
@@ -275,6 +300,8 @@ describe('F11 (WP4): changing the requirements on one captured page changes the 
     expect(text(second.el)).toContain('Check a page and confirm what you want to see the crash test.');
 
     expect(writes()).toBe(0);
+    // No network or messaging call at all (so no profile value could be sent).
+    expect(net.map((x) => x.mock.calls.length)).toEqual(net.map(() => 0));
   });
 });
 

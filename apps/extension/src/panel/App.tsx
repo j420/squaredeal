@@ -15,8 +15,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CaptureResult, EvidenceRef, Instant, Intent, LocalCapability } from '@sd/domain';
 import { scanPatterns } from '@sd/extract';
-import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
-import { createReceiptRecord, randomId, type RecordStore, type RecordsErrorCode } from '@sd/records';
+import { DecisionFlow, draftFromIntent, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
+import { createReceiptRecord, randomId, type ProfileRevision, type ProfileStore, type RecordStore, type RecordsErrorCode } from '@sd/records';
+import { SavedRequirements } from './SavedRequirements.js';
 import { SaveRecordPreview, observationFrom, selectedEvidence, type SaveSelection } from './SaveRecordPreview.js';
 import type { PanelController, PanelState } from './controller.js';
 import { observeRecords } from './observed-records.js';
@@ -126,6 +127,11 @@ export type AppProps = {
    */
   reopenRecords?: (() => Promise<{ store: RecordStore; error: RecordsErrorCode | null }>) | null;
   clock: () => Instant;
+  /**
+   * F11 saved requirements (encrypted, on this device). Provided only when encrypted persistence is
+   * on (never in a release build until owner G4); omitted → no card, nothing saved.
+   */
+  profiles?: { store: ProfileStore; reopen: () => Promise<ProfileStore> } | null;
   /** F32 "Untick add-on (preview)"; omitted → the card is not shown. */
   disarm?: DisarmApi | null;
   /** F25 "Show on page"; omitted → no "Show on page" buttons render. */
@@ -244,10 +250,20 @@ function DeleteAllRecords({ records, onDone }: { records: RecordStore; onDone: (
   );
 }
 
-export function App({ controller, local, privacy, target, records: initialRecords, recordsError: initialError = null, reopenRecords = null, clock, disarm = null, showOnPage = null }: AppProps): ReactNode {
+export function App({ controller, local, privacy, target, records: initialRecords, recordsError: initialError = null, reopenRecords = null, clock, profiles = null, disarm = null, showOnPage = null }: AppProps): ReactNode {
   const s = useController(controller);
   const events = useSyncExternalStore(privacy.subscribe, privacy.snapshot);
   const [intent, setIntent] = useState<Intent | null>(null);
+  /** F11 per-purchase override: pre-fill from a saved revision (the user still confirms for this check). */
+  const [prefill, setPrefill] = useState<{ key: string; draft: ReturnType<typeof draftFromIntent>; intentId: string; note: string } | null>(null);
+  const prefillSeq = useRef(0);
+  const applySaved = (rev: ProfileRevision): void => {
+    prefillSeq.current += 1;
+    setPrefill({
+      key: `p${rev.n}.${prefillSeq.current}`, draft: draftFromIntent(rev.intent), intentId: `intent_saved_p${rev.n}`,
+      note: `Filled in from your saved requirements (revision ${rev.n}). Review and confirm them for this check. Changes here apply to this check only and don’t change what is saved.`,
+    });
+  };
   const [save, setSave] = useState<SaveState>({ kind: 'idle' });
   /** The last receipt saved in this session; kept across page changes (a receipt is its own locked snapshot). */
   const [receiptId, setReceiptId] = useState<string | null>(null);
@@ -348,6 +364,7 @@ export function App({ controller, local, privacy, target, records: initialRecord
         <summary>Use a policy pack file (optional)</summary>
         <PackImport api={controller} applied={importApplied} onChange={() => setPackTick((n) => n + 1)} />
       </details>
+      {profiles ? <SavedRequirements store={profiles.store} reopen={profiles.reopen} intent={intent} clock={clock} onUse={applySaved} /> : null}
       {target.mode === 'full_tab' ? <TabPicker target={target} onPick={() => setPickTick((n) => n + 1)} /> : null}
       {modelNote ? <p className="sd-muted sd-panel__note">On-device AI: {modelNote}</p> : null}
       {showOnPage ? <p className="sd-muted sd-panel__note" role="status" data-testid="show-on-page-status">{showStatus ?? ''}</p> : null}
@@ -377,6 +394,8 @@ export function App({ controller, local, privacy, target, records: initialRecord
           void controller.answer(field, value, label);
         }}
         onIntentConfirmed={(i) => { setIntent(i); controller.setIntent(i); }}
+        intentPrefill={prefill}
+        {...(profiles ? { intentSaveNote: 'These apply to this check only; saving them as your default is a separate step.' } : {})}
         onSaveRecord={onSaveRecord}
         promiseTests={result?.promiseTests ?? null}
         consentReplay

@@ -340,3 +340,123 @@ test('F33 crypto/storage failure with the opt-in: ephemeral only, the panel says
   expect((await rawIdb(other)).receipts).toBe(1);
   expect(errors).toEqual([]);
 });
+
+// ── F11 saved requirements (encrypted profile store; TEST build opt-in only) ─────────────────────
+
+async function rawProfile(panel: Page): Promise<{ dbs: string[]; text: string; revisions: number }> {
+  return panel.evaluate(async () => {
+    const dbs = (await indexedDB.databases()).map((d) => d.name ?? '');
+    if (!dbs.includes('sd-profile')) return { dbs, text: '', revisions: 0 };
+    const db = await new Promise<IDBDatabase>((res, rej) => { const r = indexedDB.open('sd-profile'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const all = async (store: string): Promise<unknown[]> => new Promise((res, rej) => { const r = db.transaction(store).objectStore(store).getAll(); r.onsuccess = () => res(r.result as unknown[]); r.onerror = () => rej(r.error); });
+    const flat = (v: unknown): string => {
+      if (ArrayBuffer.isView(v)) return String.fromCharCode(...new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+      if (v instanceof CryptoKey) return `[CryptoKey extractable=${v.extractable}]`;
+      if (Array.isArray(v)) return v.map(flat).join('\n');
+      if (v && typeof v === 'object') return Object.entries(v).map(([k, x]) => `${k}=${flat(x)}`).join('\n');
+      return String(v);
+    };
+    let text = '';
+    for (const s of Array.from(db.objectStoreNames)) text += `\n[${s}]\n${flat(await all(s))}`;
+    const revisions = (await all('profileRevisions')).length;
+    db.close();
+    return { dbs, text, revisions };
+  });
+}
+const profileCard = (panel: Page) => panel.getByRole('region', { name: 'Saved requirements' });
+
+test('F11 (TEST build opt-in): saved requirements are encrypted, survive a browser restart, pre-fill a per-check override that leaves the saved base unchanged', async () => {
+  const env = e ?? await restart();
+  await openFixture(env, FIXTURE);
+  const { panel, errors } = await openPanel(env, '?sdPersistRecords=1');
+  await expect(profileCard(panel).getByText('None saved.')).toBeVisible();
+  await expect(panel.getByText('These apply to this check only; saving them as your default is a separate step.')).toBeVisible();
+  // Confirm a distinctive budget for this check, then save it explicitly as the default.
+  const select = panel.getByRole('combobox', { name: 'Tab to check' });
+  await panel.getByRole('button', { name: 'Refresh tab list' }).click();
+  await select.selectOption({ label: (await select.locator('option', { hasText: TITLE }).textContent()) ?? '' });
+  await panel.getByRole('button', { name: 'Check this page', exact: true }).click();
+  await expect(panel.getByText(`Read: ${TITLE}`)).toBeVisible({ timeout: 15_000 });
+  await panel.getByLabel('Most you want to pay in total (US dollars, optional)').fill('4321.09');
+  await panel.getByLabel('Check charges up to (UTC)').fill('2027-12-01T13:37');
+  await panel.getByRole('button', { name: 'Review requirements' }).click();
+  await panel.getByRole('button', { name: 'Confirm requirements' }).click();
+  await expect(panel.locator('.sd-crash').first()).toBeVisible({ timeout: 15_000 });
+  expect((await rawProfile(panel)).revisions).toBe(0); // confirming never saves
+  await profileCard(panel).getByRole('button', { name: 'Save these requirements as my default' }).click();
+  await expect(profileCard(panel).getByText('Saved as revision 1.')).toBeVisible();
+  const raw = await rawProfile(panel);
+  expect(raw.revisions).toBe(1);
+  for (const p of ['4321.09', '432109', '13:37', 'no_renewal_charge', 'intent_manual', 'USD']) expect(raw.text, `plaintext "${p}" in sd-profile`).not.toContain(p);
+  expect(raw.text).toContain('[CryptoKey extractable=false]');
+  expect(errors).toEqual([]);
+
+  // Real restart: the saved base is decrypted on the same profile.
+  const env2 = await restart();
+  await openFixture(env2, FIXTURE);
+  const { panel: p2, errors: e2 } = await openPanel(env2, '?sdPersistRecords=1');
+  const current = profileCard(p2).getByTestId('profile-current');
+  await expect(current).toHaveAttribute('data-revision', '1');
+  await expect(current).toContainText('Pay at most $4,321.09 in total.');
+  // Nothing is applied by itself: the form is empty until the user asks for the saved values.
+  await expect(p2.getByLabel('Most you want to pay in total (US dollars, optional)')).toHaveValue('');
+  await profileCard(p2).getByRole('button', { name: 'Use my saved requirements for this check' }).click();
+  await expect(p2.getByText('Filled in from your saved requirements (revision 1).', { exact: false })).toBeVisible();
+  await expect(p2.getByLabel('Most you want to pay in total (US dollars, optional)')).toHaveValue('4321.09');
+  await expect(p2.getByLabel('Check charges up to (UTC)')).toHaveValue('2027-12-01T13:37');
+  // Override for this check only: no budget, renewals fine.
+  await p2.getByLabel('Most you want to pay in total (US dollars, optional)').fill('');
+  await p2.getByLabel('Renewing is fine').check();
+  await p2.getByRole('button', { name: 'Review requirements' }).click();
+  await p2.getByRole('button', { name: 'Confirm requirements' }).click();
+  await expect(p2.getByRole('region', { name: 'Your requirements' })).toContainText('No overall budget limit.');
+  await p2.reload();
+  await expect(profileCard(p2).getByTestId('profile-current')).toHaveAttribute('data-revision', '1');
+  await expect(profileCard(p2).getByTestId('profile-current')).toContainText('Pay at most $4,321.09 in total.');
+  expect((await rawProfile(p2)).revisions).toBe(1); // the override changed nothing saved
+  expect(e2).toEqual([]);
+  assertNoEgress();
+});
+
+test('F11 (TEST build opt-in): a changed ciphertext makes saved requirements unreadable (never used); delete crypto-erases them', async () => {
+  const env = e ?? await restart();
+  const { panel } = await openPanel(env, '?sdPersistRecords=1');
+  await expect(profileCard(panel).getByTestId('profile-current')).toBeVisible();
+  await panel.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((res, rej) => { const r = indexedDB.open('sd-profile'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const tx = db.transaction('profileRevisions', 'readwrite');
+    const st = tx.objectStore('profileRevisions');
+    const recs = await new Promise<{ ct: Uint8Array }[]>((res) => { const r = st.getAll(); r.onsuccess = () => res(r.result as { ct: Uint8Array }[]); });
+    const ct = new Uint8Array(recs[0]!.ct); ct[5]! ^= 0x40;
+    st.put({ ...recs[0]!, ct });
+    await new Promise<void>((res) => { tx.oncomplete = () => res(); });
+    db.close();
+  });
+  await panel.reload();
+  await expect(profileCard(panel).getByTestId('profile-unreadable')).toBeVisible();
+  await expect(profileCard(panel).getByRole('button', { name: 'Use my saved requirements for this check' })).toHaveCount(0);
+  await profileCard(panel).getByRole('button', { name: 'Delete saved requirements' }).click();
+  await profileCard(panel).getByRole('button', { name: 'Delete permanently' }).click();
+  await expect(profileCard(panel).getByText('Your saved requirements and their encryption key were deleted from this device.')).toBeVisible();
+  await expect(profileCard(panel).getByText('None saved.')).toBeVisible();
+  const raw = await rawProfile(panel);
+  expect(raw.revisions).toBe(0);
+  expect(raw.text).not.toContain('[profileHead]\nid=');
+});
+
+test('F11 control: without the opt-in there is no saved-requirements card and no profile database is opened', async () => {
+  const env = e ?? await restart();
+  const panel = await env.ctx.newPage();
+  const opened: string[] = [];
+  await panel.exposeFunction('__sdIdbOpen', (n: string) => { opened.push(n); });
+  await panel.addInitScript(() => {
+    const open = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function (this: IDBFactory, name: string, version?: number) { void (globalThis as unknown as { __sdIdbOpen: (n: string) => void }).__sdIdbOpen(name); return open.call(this, name, version); };
+  });
+  await panel.goto(`chrome-extension://${env.id}/panel.html`);
+  await expect(panel.getByRole('heading', { level: 1, name: 'Square Deal' })).toBeVisible();
+  await expect(panel.getByText('Nothing is saved in this version.')).toBeVisible();
+  await expect(panel.getByRole('region', { name: 'Saved requirements' })).toHaveCount(0);
+  await panel.waitForTimeout(500);
+  expect(opened).toEqual([]);
+});
