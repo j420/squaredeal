@@ -44,7 +44,7 @@ test('not configured: honest state under strict CSP, no egress, accessible', asy
   await expect(page.getByRole('button', { name: /interpret policy/ })).toBeDisabled();
   await expect(page.locator('.badge-cloud')).toHaveCount(0);
   await expect(page.locator('textarea, input[type="text"], [contenteditable="true"]')).toHaveCount(0);
-  await expect(page.getByRole('radio')).toHaveCount(2);
+  await expect(page.getByRole('radio')).toHaveCount(3);
   await page.getByRole('radio', { name: /Meal Box/ }).check();
   await expect(page.getByLabel('Document text (read-only)')).toContainText('$9.99 for the first box');
   const axe = await new AxeBuilder({ page }).analyze();
