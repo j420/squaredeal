@@ -37,6 +37,12 @@ function ownerConfig() {
   return { apiKey: c.apiKey, projectId: c.projectId, appId: c.appId, ...(c.authDomain ? { authDomain: c.authDomain } : {}) };
 }
 
+/** F33: 'off' (default) | 'opt-in' (TEST build: `panel.html?sdPersistRecords=1` only) | 'on' (owner G4 build flag). */
+function recordsPersist(variant) {
+  if (process.env.SD_RECORDS_PERSIST === '1') return 'on';
+  return variant === 'test' ? 'opt-in' : 'off';
+}
+
 async function buildVariant(variant) {
   const out = join(here, 'dist', variant);
   rmSync(out, { recursive: true, force: true }); // never leave a stale tree behind (review M2)
@@ -56,6 +62,11 @@ async function buildVariant(variant) {
       __SD_DEMO_STORE_ORIGINS__: JSON.stringify([...new Set(demoStoreOrigins(variant))].sort()),
       // F01/F23 fixture policy pack (fictional test shop): compiled into the TEST build only (ADR-0007).
       __SD_BUNDLE_TEST_PACKS__: JSON.stringify(variant === 'test'),
+      // WP2 (F40/F19 e2e): the CI fake local adapter (test-pages/fake-local-port.ts), TEST build only.
+      __SD_TEST_FAKE_LOCAL__: JSON.stringify(variant === 'test'),
+      // F33 (WP2): encrypted on-device records. DEFAULT OFF in every build. 'on' only when the owner
+      // builds with SD_RECORDS_PERSIST=1 (G4); the TEST build alone offers a per-page e2e opt-in.
+      __SD_RECORDS_PERSIST__: JSON.stringify(recordsPersist(variant)),
     },
     build: {
       outDir: out, emptyOutDir: true, target: 'chrome138', modulePreload: false, minify: true, sourcemap: false,
@@ -69,7 +80,7 @@ async function buildVariant(variant) {
   if (variant !== 'release') manifest.name = `Square Deal (${variant.toUpperCase()} BUILD — not for release)`;
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-  writeFileSync(join(out, 'build-info.json'), JSON.stringify({ variant, sourceHash: sourceHash() }, null, 2) + '\n');
+  writeFileSync(join(out, 'build-info.json'), JSON.stringify({ variant, sourceHash: sourceHash(), recordsPersist: recordsPersist(variant) }, null, 2) + '\n');
   await buildContent(out, { harness: variant === 'test', demoStoreOrigins: demoStoreOrigins(variant), plugins: [notices.plugin()] });
   notices.write(out, { output: `the Square Deal Chrome extension (${variant} build)` });
   console.log(`[build] ${variant}: ${out}`);

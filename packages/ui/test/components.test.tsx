@@ -303,16 +303,22 @@ describe('ProvenanceStrip / PrivacyMeter', () => {
     expect(container.textContent).toContain('On this device');
     expect(container.textContent).toContain('Gemini Nano on this device');
     expect(container.textContent).toContain('Public pack');
-    expect(container.textContent).toContain('pk_fictional-trial v1.0.0');
-    expect(container.textContent).toContain('sha256:cdcdcdcdcdcd…');
+    expect(container.textContent).toContain('Bundled and reviewed');
+    // Raw id and an 8-character fingerprint only behind the Details disclosure, never the full digest.
+    const det = container.querySelector('.sd-lane__details');
+    expect(det?.querySelector('summary')?.textContent).toBe('Details');
+    expect(det?.textContent).toContain('pk_fictional-trial v1.0.0');
+    expect(det?.textContent).toContain('Fingerprint cdcdcdcd identifies this pack version');
+    expect(container.textContent).not.toContain('cd'.repeat(32));
+    expect(container.querySelector('.sd-lane__label')?.textContent).not.toContain('pk_fictional-trial');
     rerender(<ProvenanceStrip local={{ kind: 'inference', outcome: { ok: true, source: 'in_cloud' } }} pack={null} />);
     expect(container.textContent).not.toContain('Gemini Nano on this device');
     expect(container.textContent).toContain('Cloud — not expected here');
   });
   it('privacy meter: counts + scoped copy, no "0 bytes"', () => {
     const { container } = render(<PrivacyMeter events={[{ type: 'run', promptId: 'n1', source: 'on_device', ok: true, durationMs: 512, inputChars: 900, at: 1 }]} />);
-    expect(container.textContent).toContain('1 on-device AI run');
-    expect(container.textContent).toContain('0 runs refused before the model started');
+    expect(container.textContent).toContain('1 AI check ran on this device');
+    expect(container.textContent).toContain('0 checks stopped before any AI ran');
     expect(container.textContent).not.toMatch(/0 bytes/i);
     expect(container.querySelector('[aria-live="polite"]')).not.toBeNull();
   });

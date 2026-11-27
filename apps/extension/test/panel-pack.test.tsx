@@ -98,16 +98,19 @@ describe('panel: extra tests from the bundled pack (F01/F23)', { timeout: 30_000
     await confirm(a.el, a.controller);
     const sec = packSection(a.el);
     expect(sec).not.toBeNull();
-    expect(text(sec?.querySelector('h4'))).toBe('Extra tests from a bundled test pack (not yet reviewed by the owner)');
-    expect(text(sec)).toContain('pk_sd-fixture-shop-brightline v1.2.0');
-    expect(text(sec)).toContain('The pack says it is a synthetic test pack written by the project’s developers with an AI coding assistant, not produced by Square Deal’s runtime AI or by a cloud model (not reviewed by the owner). It does not come from your page.');
+    expect(text(sec?.querySelector('h4'))).toBe('Extra tests from a pack: Bundled, not yet reviewed');
+    // The raw pack id is kept out of the main text, behind a Details disclosure.
+    expect(text(sec?.querySelector('details'))).toBe('DetailsPack pk_sd-fixture-shop-brightline v1.2.0');
+    expect(text(sec?.querySelector('p'))).not.toContain('pk_sd-fixture-shop-brightline');
+    expect(text(sec)).toContain('The pack says it is a synthetic test pack written by the project’s developers with an AI coding assistant, not produced by Square Deal’s runtime AI or by a cloud model (not yet reviewed). It does not come from your page.');
     expect(text(sec)).toContain('No result from this pack is definite.');
     expect(text(sec)).not.toContain('in every reading of this test');
     expect(text(sec)).toContain('they do not change the result above');
     expect(text(sec)).toMatch(/New conflicts the standard check did not already find: 0\./);
     expect(sec?.querySelectorAll('li.sd-pack-test')).toHaveLength(3);
     expect(text(sec)).toContain('Not applicable: you did not say you need access until a date.');
-    expect(text(a.el)).toContain('Bundled test pack (synthetic; not yet reviewed by the owner)');
+    expect(text(a.el)).toContain('Bundled, not yet reviewed: a synthetic test pack that can add test cases, not facts');
+    expect(text(a.el)).not.toMatch(/bundled-unreviewed|imported-candidate|candidate only|not reviewed by the owner/);
     // Never claims review or a model anywhere in the panel.
     expect(text(a.el)).not.toMatch(/Bundled and reviewed|reviewed pack|Firebase AI Logic|proposed by a cloud model/i);
     // The pack's own provenance (Crash test list + the provenance strip's pack lane) never says "no AI" or "hand-written".

@@ -20,4 +20,5 @@ jobs:
       - run: pnpm test:property
       - run: pnpm build
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test --project security
+      # F27: writes .reports/security/ bound to the source hash (verify:release requires it fresh and passing).
+      - run: node scripts/run-security.mjs

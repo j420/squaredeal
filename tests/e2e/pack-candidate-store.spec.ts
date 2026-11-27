@@ -51,7 +51,7 @@ test.describe('F01 candidate vs baseline on the fictional store (extension panel
     const T = Math.floor(Date.now() / 60_000) * 60_000;
     const { panel, store, errors } = await run(utcMinute(T + 6 * 86_400_000), T);
     const sec = panel.locator('.sd-crash .sd-pack-tests');
-    await expect(sec.getByRole('heading', { name: 'Extra tests from a bundled test pack (not yet reviewed by the owner)' })).toBeVisible();
+    await expect(sec.getByRole('heading', { name: 'Extra tests from a pack: Bundled, not yet reviewed' })).toBeVisible();
     const baseline = sec.getByTestId('pack-baseline');
     await expect(baseline).toContainText(/^Standard check \(from this page\): conflicts with .+ \(\d+ failed requirements? found; each is counted once per modeled case \(one cancellation time under one reading of the terms\), across all the cancellation times the standard check tried\)\. It is the same as the result above \(Conflicts\)\. The pack’s tests below are ranked against it\.$/);
     const follows = await sec.evaluate((el) => {

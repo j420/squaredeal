@@ -736,14 +736,14 @@ test.describe('WP1 demo pack in the web preview (F21/F23/F01)', () => {
     await check(page);
     await confirmWith(page, null);
     await expect(pillOf(crash(page))).toHaveText('Conflicts'); // baseline unchanged by the pack
-    await expect(packTests(page).getByRole('heading', { name: 'Extra tests from a bundled test pack (not yet reviewed by the owner)' })).toBeVisible();
+    await expect(packTests(page).getByRole('heading', { name: 'Extra tests from a pack: Bundled, not yet reviewed' })).toBeVisible();
     await expect(packTests(page)).toContainText('No result from this pack is definite.');
     await expect(packTests(page)).not.toContainText('in every reading of this test');
     await expect(packTests(page).getByTestId('pack-baseline')).toContainText('Standard check (from this page): conflicts with your budget, your renewal preference');
     // Provenance strip names the pack and its candidate trust; the local lane is still rules only.
     const prov = panel(page).locator('.sd-provenance');
     await expect(prov).toContainText(`${PACK_ID} v1.2.0`);
-    await expect(prov).toContainText('Bundled test pack (synthetic; not yet reviewed by the owner) — candidate only');
+    await expect(prov).toContainText('Bundled, not yet reviewed: a synthetic test pack that can add test cases, not facts');
     await expect(prov.getByText('Rules only', { exact: true })).toBeVisible();
     await expect(panel(page)).not.toContainText(/reviewed pack(?! \()/);
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'preview-demo-pack.png'), fullPage: true });
@@ -883,13 +883,13 @@ test.describe('WP1 pack file import in the web preview (F21/F23)', () => {
     await page.goto(`${previewUrl}#s=trial-annual-a&t=${T}&m=none`);
     await check(page);
     await confirmIntent(page);
-    await expect(crash(page).locator('.sd-pack-tests').getByRole('heading', { name: 'Extra tests from a bundled test pack (not yet reviewed by the owner)' })).toBeVisible();
+    await expect(crash(page).locator('.sd-pack-tests').getByRole('heading', { name: 'Extra tests from a pack: Bundled, not yet reviewed' })).toBeVisible();
     await pick(page, 'brightline.json', readFileSync(FIXTURE));
     await expect(status(page)).toContainText('Using imported pack (candidate, not reviewed): pk_sd-fixture-shop-brightline v1.2.0');
-    await expect(crash(page).locator('.sd-pack-tests').getByRole('heading', { name: 'Extra tests from an imported pack (candidate only)' })).toBeVisible();
+    await expect(crash(page).locator('.sd-pack-tests').getByRole('heading', { name: 'Extra tests from a pack: Unreviewed (candidate)' })).toBeVisible();
     await expect(crash(page).locator('.sd-pack-tests')).toContainText('No result from this pack is definite.');
     await panel(page).getByRole('button', { name: 'Stop using this pack' }).click();
-    await expect(crash(page).locator('.sd-pack-tests').getByRole('heading', { name: 'Extra tests from a bundled test pack (not yet reviewed by the owner)' })).toBeVisible();
+    await expect(crash(page).locator('.sd-pack-tests').getByRole('heading', { name: 'Extra tests from a pack: Bundled, not yet reviewed' })).toBeVisible();
     expect(w.external).toEqual([]);
     expect(w.errors).toEqual([]);
   });

@@ -284,18 +284,24 @@ describe('provenance lanes (F40/F23) and privacy meter (F39)', () => {
 
   it('pack lane shows id, version, trust from provenance and a short fingerprint (never "verified")', () => {
     const p = packLaneView({ packId: 'pk_fictional-trial', version: '1.0.0', trust: 'imported-candidate', digest: `sha256:${'ab'.repeat(32)}` });
-    expect(p.label).toBe('pk_fictional-trial v1.0.0');
-    expect(p.detail).toContain('candidate only');
-    expect(p.fingerprint).toBe('sha256:abababababab…');
-    expect(packLaneView({ packId: 'pk_x', version: '1.0.0', trust: 'bundled-reviewed', digest: 'nope' }).fingerprint).toBe('invalid fingerprint');
+    expect(p.label).toBe('Unreviewed (candidate)');
+    expect(p.identity).toBe('pk_fictional-trial v1.0.0');
+    expect(p.detail).toContain('Unreviewed (candidate): an imported pack that can add test cases, not facts');
+    expect(p.fingerprint).toBe('abababab');
+    expect(packLaneView({ packId: 'pk_x', version: '1.0.0', trust: 'bundled-reviewed', digest: 'nope' }).fingerprint).toBe('invalid');
+    for (const t of ['bundled-reviewed', 'bundled-unreviewed', 'imported-candidate'] as const) {
+      const v = packLaneView({ packId: 'pk_x', version: '1.0.0', trust: t, digest: `sha256:${'ab'.repeat(32)}` });
+      expect(`${v.label} ${v.detail}`).not.toMatch(/bundled-unreviewed|imported-candidate|bundled-reviewed|pk_x|candidate only|not reviewed by the owner/);
+    }
     expect(packLaneView(null).label).toBe('No public pack');
   });
 
   it('pack lane: a bundled, unreviewed developer-authored pack never reads as reviewed, model-made, "no AI" or "hand-written"', () => {
     const base = { packId: 'pk_x', version: '1.2.0', digest: `sha256:${'ab'.repeat(32)}` };
     const p = packLaneView({ ...base, trust: 'bundled-unreviewed', provider: 'developer-authored', tooling: 'Claude Code (AI coding assistant)' });
-    expect(p.detail).toContain('Bundled test pack (synthetic; not yet reviewed by the owner)');
-    expect(p.detail).toContain('The pack says it is a synthetic test pack written by the project’s developers with an AI coding assistant, not produced by Square Deal’s runtime AI or by a cloud model (not reviewed by the owner). It does not come from your page.');
+    expect(p.label).toBe('Bundled, not yet reviewed');
+    expect(p.detail).toContain('Bundled, not yet reviewed: a synthetic test pack that can add test cases, not facts');
+    expect(p.detail).toContain('The pack says it is a synthetic test pack written by the project’s developers with an AI coding assistant, not produced by Square Deal’s runtime AI or by a cloud model (not yet reviewed). It does not come from your page.');
     expect(p.detail).not.toMatch(/Bundled and reviewed/);
     expect(p.tone).toBe('warning');
     // Without an AI tool named, the assistant is not claimed either way.
@@ -335,7 +341,7 @@ describe('provenance lanes (F40/F23) and privacy meter (F39)', () => {
     ]);
     expect([v.onDeviceRuns, v.guardRefusals, v.blockedNetwork, v.discardedNonLocal]).toEqual([1, 1, 1, 1]);
     // Kinds are never merged (F39 review): blocked network attempts and discarded non-local results are separate lines.
-    expect(v.lines).toEqual(['1 on-device AI run', '1 run refused before the model started', '1 blocked network attempt', '1 discarded non-local result']);
+    expect(v.lines).toEqual(['1 AI check ran on this device', '1 check stopped before any AI ran', '1 blocked network attempt', '1 answer thrown away because it didn’t come from this device']);
     expect(JSON.stringify(v)).not.toMatch(/0 bytes|zero bytes/i);
   });
 });
