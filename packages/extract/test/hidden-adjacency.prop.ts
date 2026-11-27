@@ -1,13 +1,14 @@
 /**
- * ADR-0010 property (fast-check, fixed seed): for any offer, ADDING suspicious snippets — anywhere,
- * with or without same-block linkage — never makes any fact more definite (unknown → observed etc. is
- * forbidden), and a fact that stays definite keeps exactly the same value and refs. Both the rules
+ * ADR-0010 v3 property (fast-check, fixed seed): for any offer, ADDING suspicious snippets anywhere
+ * never makes any fact more definite (unknown → observed etc. is forbidden), a fact that stays
+ * definite keeps exactly the same value and refs, and a counted hidden run (a letter or digit, not
+ * allowlisted) leaves no definite fact at all. Both the rules
  * path (claims re-derived from each capture) and fixed proposals (the model path: the same claims
  * compiled against both captures) are checked. Synthetic fictional text only.
  */
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { CaptureResultSchema, type CaptureResult, type Fact, type Offer } from '@sd/domain';
+import { CaptureResultSchema, countsAsHiddenText, type CaptureResult, type Fact, type Offer } from '@sd/domain';
 import { compileOffer, rulesClaims, type ClaimSet } from '../src/index.js';
 import { ambiguousTrial, businessDaysTrial, capture, CTX, giftWrap, honestTrial, injected, mealKit, missingRenewalPrice, requestEffectiveTrial, type S } from './fixtures.js';
 import { storeMeal, storeTrial } from './store-fixtures.js';
@@ -40,27 +41,17 @@ function facts(o: Offer): Map<string, Fact<unknown>> {
   return m;
 }
 
-type Insert = { at: number; text: string; role: S['role']; link: 'none' | 'prev' | 'next' };
+type Insert = { at: number; text: string; role: S['role'] };
 const insertArb = fc.record({
   at: fc.nat(), text: fc.oneof(fc.constantFrom(...HIDDEN_TEXT), fc.string({ minLength: 1, maxLength: 80 })),
   role: fc.constantFrom('other', 'price', 'total', 'terms', 'notice') as fc.Arbitrary<S['role']>,
-  link: fc.constantFrom('none', 'none', 'prev', 'next') as fc.Arbitrary<Insert['link']>,
 });
 
-/**
- * Insert suspicious snippets (renumbering order). `link` puts the new run INTO the neighbouring block,
- * as the capture would: that block becomes (or stays) mixed, so the neighbour — visible, or a hidden run
- * already linked to a mixed block — shares the `block` value. A wholly hidden neighbour block is never
- * given linkage (the capture emits `block` only for mixed blocks).
- */
+/** Insert suspicious snippets anywhere (renumbering order). Structure plays no part in ADR-0010 v3. */
 function addSuspicious(c: CaptureResult, ins: Insert[]): CaptureResult {
   const out: CaptureResult['snippets'] = c.snippets.map((s) => ({ ...s }));
   ins.forEach((x, k) => {
-    const at = x.at % (out.length + 1);
-    const run: CaptureResult['snippets'][number] = { evidenceId: `ev_hid${k}`, role: x.role, text: x.text, visibility: 'suspicious', order: 0 };
-    out.splice(at, 0, run);
-    const nb = x.link === 'prev' ? out[at - 1] : x.link === 'next' ? out[at + 1] : undefined;
-    if (nb && (nb.visibility === 'visible' || nb.block !== undefined)) { nb.block = nb.block ?? 90000 + k; run.block = nb.block; }
+    out.splice(x.at % (out.length + 1), 0, { evidenceId: `ev_hid${k}`, role: x.role, text: x.text, visibility: 'suspicious', order: 0 });
   });
   return CaptureResultSchema.parse({ ...c, snippets: out.map((s, i) => ({ ...s, order: i })) });
 }
@@ -95,7 +86,10 @@ describe('ADR-0010: adding suspicious snippets never makes a fact more definite'
       // Rules path: claims re-derived from the new capture.
       const claims2 = rulesClaims(mut);
       expect(claims2, `fixture ${bi}: rules found nothing after adding hidden text`).not.toBeNull();
-      assertNeverMoreDefinite(before, await compileOrNull(claims2 as ClaimSet, mut), `fixture ${bi} rules`);
+      const after2 = await compileOrNull(claims2 as ClaimSet, mut);
+      assertNeverMoreDefinite(before, after2, `fixture ${bi} rules`);
+      // v3: any counted (non-allowlisted, worded) hidden run anywhere leaves NO definite fact at all.
+      if (ins.some((x) => countsAsHiddenText(x.text))) for (const [path, f] of facts(after2 as Offer)) expect(rank(f), `fixture ${bi}: ${path} ${f.kind}`).toBeLessThan(2);
     }), { seed: SEED, numRuns: 400 });
   });
 
@@ -103,9 +97,9 @@ describe('ADR-0010: adding suspicious snippets never makes a fact more definite'
     // The ADR-0010 bug class: "then $119.88 per year" + hidden "for the first year only." must not
     // beat the same words visible. Split any visible snippet at a word boundary; the tail becomes an
     // adjacent suspicious snippet of the same block (as the capture emits it).
-    // Review (8559c00): the capture's bounded selection may DROP the hidden run (`drop`); the linkage it
-    // set beforehand (`block` for the same block, `nearHidden` for a wholly hidden neighbour block) stays.
-    await fc.assert(fc.asyncProperty(fc.nat({ max: BASES.length - 1 }), fc.nat(), fc.nat(), fc.constantFrom('block', 'near'), fc.boolean(), async (bi, pick, cut, mode, drop) => {
+    // The capture's bounded selection may DROP the hidden run (`drop`); its page-level count
+    // (coverage.hiddenWordedRuns, computed before the caps) stays.
+    await fc.assert(fc.asyncProperty(fc.nat({ max: BASES.length - 1 }), fc.nat(), fc.nat(), fc.boolean(), async (bi, pick, cut, drop) => {
       const full = (BASES[bi] as () => CaptureResult)();
       const vis = full.snippets.filter((x) => x.visibility === 'visible' && /\s/.test(x.text.trim()));
       const target = vis[pick % Math.max(1, vis.length)];
@@ -113,20 +107,19 @@ describe('ADR-0010: adding suspicious snippets never makes a fact more definite'
       const words = target.text.trim().split(/\s+/);
       const k = 1 + (cut % (words.length - 1));
       const head = words.slice(0, k).join(' '), tail = words.slice(k).join(' ');
-      const link = mode === 'block' ? { block: 95000 } : {};
-      const headLink = mode === 'block' ? { block: 95000 } : { nearHidden: true as const };
       const snips = full.snippets.flatMap((x) => (x.evidenceId !== target.evidenceId ? [{ ...x }] : [
-        { ...x, text: head, ...headLink },
-        ...(drop ? [] : [{ evidenceId: 'ev_hidden_tail', role: x.role, text: tail, visibility: 'suspicious' as const, order: x.order, ...link }]),
+        { ...x, text: head },
+        ...(drop ? [] : [{ evidenceId: 'ev_hidden_tail', role: x.role, text: tail, visibility: 'suspicious' as const, order: x.order }]),
       ])).map((x, i) => ({ ...x, order: i }));
-      const hidden = CaptureResultSchema.parse({ ...full, snippets: snips });
+      const counted = countsAsHiddenText(tail) ? { hiddenWordedRuns: 1 } : {};
+      const hidden = CaptureResultSchema.parse({ ...full, snippets: snips, coverage: { ...full.coverage, ...counted } });
       const cf = rulesClaims(full), ch = rulesClaims(hidden);
       const before = cf ? await compileOrNull(cf, full) : null;
       const after = ch ? await compileOrNull(ch, hidden) : null;
       const b = before ? facts(before) : new Map<string, Fact<unknown>>();
       for (const [path, g] of after ? facts(after) : new Map<string, Fact<unknown>>()) {
         const f = b.get(path);
-        expect(rank(g), `fixture ${bi} split ${target.evidenceId}@${k} ${mode}${drop ? ' dropped' : ''}: ${path} ${f?.kind ?? 'absent'} → ${g.kind}`).toBeLessThanOrEqual(f ? rank(f) : 0);
+        expect(rank(g), `fixture ${bi} split ${target.evidenceId}@${k}${drop ? ' dropped' : ''}: ${path} ${f?.kind ?? 'absent'} → ${g.kind}`).toBeLessThanOrEqual(f ? rank(f) : 0);
       }
     }), { seed: SEED + 2, numRuns: 800 });
   });

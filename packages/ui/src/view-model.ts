@@ -45,12 +45,12 @@ export function fmtTimeRef(t: TimeRef): string {
   return t.kind === 'absolute' ? fmtInstantUTC(t.at) : fmtOffset(t.offset);
 }
 
-/** ADR-0010: an unknown caused by possibly-hidden text next to the cited text is not "not stated". */
-export const HIDDEN_NEXT_TO_CITED_COPY = 'Can’t rely on this: text that may be hidden sits next to it on the page.';
+/** ADR-0010: an unknown caused by possibly-hidden text on the page is not "not stated". */
+export const HIDDEN_NEXT_TO_CITED_COPY = 'Can’t rely on this: text that may be hidden is on this page.';
 const factOf = (field: string, offer?: Offer): Fact<unknown> | undefined => (offer ? fieldDescriptors(offer).find((x) => x.id === field)?.fact : undefined);
-/** Some of these fields is unknown only because possibly-hidden text sits next to its cited text. */
+/** Some of these fields is unknown only because the page holds possibly-hidden text. */
 const anyHidden = (fields: Iterable<string>, offer?: Offer): boolean => [...fields].some((f) => isHiddenNextToCited(factOf(f, offer)));
-export const HIDDEN_DEPENDS_HEADLINE = 'Depends on something we can’t rely on: text that may be hidden sits next to it on the page';
+export const HIDDEN_DEPENDS_HEADLINE = 'Depends on something we can’t rely on: text that may be hidden is on this page';
 
 /** Plain label for a reading (interpretation choice) of an ambiguous field, using the offer's alternatives. */
 export function readingText(field: string, altId: string, offer?: Offer): string {
@@ -435,7 +435,7 @@ function coverageChips(d: EngineDecision, offer?: Offer): Chip[] {
         chips.push({ key: `missing:${g.field}`, text: g.field.startsWith('calendar.')
           ? `The page doesn’t settle ${fieldLabel(g.field, offer)}, so results that depend on it aren’t definite.`
           : isHiddenNextToCited(factOf(g.field, offer))
-            ? `Can’t rely on ${fieldLabel(g.field, offer)}: text that may be hidden sits next to it on the page.`
+            ? `Can’t rely on ${fieldLabel(g.field, offer)}: text that may be hidden is on this page.`
             : `Not stated on the page: ${fieldLabel(g.field, offer)}.` });
         break;
       case 'conflict': chips.push({ key: `conflict:${g.field}`, text: `The page contradicts itself about ${fieldLabel(g.field, offer)}.` }); break;
@@ -1335,7 +1335,7 @@ export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decisio
   const opt = optionOf(offer, t.optionId);
   const dueNowHidden = opt !== undefined && (isHiddenNextToCited(opt.dueNow) || isHiddenNextToCited(opt.extraFees) || offer.addOns.some((a) => a.initiallySelected && isHiddenNextToCited(a.amount)));
   const s1 = t.dueNow ? `Today you pay ${fmtMoney(t.dueNow)}.`
-    : dueNowHidden ? 'Can’t rely on today’s charge: text that may be hidden sits next to part of it on the page.'
+    : dueNowHidden ? 'Can’t rely on today’s charge: text that may be hidden is on this page.'
       : 'Today’s charge is unknown: part of it isn’t stated on the page.';
   let s2: string;
   const rec = opt?.recurring;
@@ -1343,7 +1343,7 @@ export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decisio
   if (rec && isDeterminate(rec)) s2 = `Then it renews automatically at ${fmtMoney(rec.value.amount)} ${fmtPeriod(rec.value.period)}, first ${fmtTimeRef(rec.value.first)}, unless cancellation takes effect in time.`;
   else if (fx && isDeterminate(fx)) s2 = `You also commit to ${fx.value.count} more charge${fx.value.count === 1 ? '' : 's'} of ${fmtMoney(fx.value.amount)}, ${fmtPeriod(fx.value.period)}.`;
   else if (rec?.kind === 'not_applicable') s2 = 'It doesn’t renew.';
-  else if (isHiddenNextToCited(rec)) s2 = 'Can’t rely on whether it renews: text that may be hidden sits next to the renewal terms on the page.';
+  else if (isHiddenNextToCited(rec)) s2 = 'Can’t rely on whether it renews: text that may be hidden is on this page.';
   else s2 = 'Whether it renews isn’t stated clearly on the page.';
   const latest = latestRequestOf(exitPlan, undefined);
   let s3: string;
@@ -1357,7 +1357,7 @@ export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decisio
     statements: [s1, s2, s3],
     cost: t.projectedToHorizon ? `${fmtMoney(t.projectedToHorizon)} if you don’t cancel, up to ${fmtInstantUTC(t.horizon.to)}.`
       : t.projectedRange ? `${fmtMoney(t.projectedRange.min)} to ${fmtMoney(t.projectedRange.max)} if you don’t cancel, up to ${fmtInstantUTC(t.horizon.to)}.`
-        : costHidden ? `Unknown — can’t rely on some charges: text that may be hidden sits next to them on the page. Known minimum: ${fmtMoney(t.minimumCommitted)}.`
+        : costHidden ? `Unknown — can’t rely on some charges: text that may be hidden is on this page. Known minimum: ${fmtMoney(t.minimumCommitted)}.`
           : `Unknown — some charges aren’t stated clearly. Known minimum: ${fmtMoney(t.minimumCommitted)}.`,
     unknowns: uniq(uniq([...t.unknowns, ...fromDecision]).sort().map((f) => fieldLabel(f, offer))),
     stale: false,

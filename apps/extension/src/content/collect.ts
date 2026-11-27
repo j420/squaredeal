@@ -37,7 +37,7 @@
  *
  * Deterministic: same DOM + layout → same snippets, ids, order and revision.
  */
-import { MAX_METRIC_COORD_PX, MAX_METRIC_FONT_PX, MAX_SNIPPETS, MAX_SNIPPET_CHARS, type ControlObs, type Snippet, type SnippetMetrics } from '@sd/domain';
+import { MAX_METRIC_COORD_PX, MAX_METRIC_FONT_PX, MAX_SNIPPETS, MAX_SNIPPET_CHARS, countsAsHiddenText, type ControlObs, type Snippet, type SnippetMetrics } from '@sd/domain';
 import {
   anyShadowRoot, attr, byId, childNodesOf, clientWidth, closest, contains, docBody, docElement, docTitle, docURL, firstLineRect, hasAttr,
   hasChildren, iframeContentDocument, inputChecked, inputDisabled, inputLabels, inputType, isContentEditable, isDisplayed,
@@ -48,7 +48,6 @@ import { VisibilityOracle, type Rgba, type Verdict } from './visibility.js';
 import { addCounts, redact, zeroCounts, type RedactionCounts } from './redact.js';
 import { canonicalJson, sha256Hex, type Json } from './digest.js';
 import { lazyGetter } from './lazy.js';
-import { visibleRunsNextToHidden } from './hidden-runs.js';
 
 export const MAX_TEXT_NODES = 20_000;
 export const MAX_SUSPICIOUS = 40;
@@ -100,7 +99,7 @@ const CONTROL_SELECTOR = 'input[type="checkbox" i], input[type="radio" i], selec
 
 export type Snapshot = {
   snippets: Snippet[]; controls: ControlObs[]; revision: string; title: string; language: string; sanitizedUrl: string;
-  coverage: { crossOriginFrames: number; truncated: boolean; excludedSensitiveFields: number; redactions: number; shadowRootsSkipped: number; possiblyHiddenRuns?: number };
+  coverage: { crossOriginFrames: number; truncated: boolean; excludedSensitiveFields: number; redactions: number; shadowRootsSkipped: number; hiddenWordedRuns?: number };
   /** Per-type breakdown (diagnostics; the contract carries the total in coverage.redactions). */
   redactionsByType: RedactionCounts;
   /**
@@ -447,9 +446,9 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
     return w.nextNode() !== null;
   };
   let orphanKey = -1; const orphanRuns: Run[] = [];
-  // ADR-0010: every rendered text run (visible and possibly hidden) in document order, for the
-  // structure-free neighbour rule (content/hidden-runs.ts).
-  const runSeq: Run[] = [];
+  // ADR-0010 v3 (page-level rule): possibly-hidden rendered runs that count (a letter or digit, not an
+  // allowlisted benign phrase), over the WHOLE page before the bounded selection.
+  let hiddenWordedRuns = 0;
 
   if (body) {
     const walker = treeWalker(doc, body, (n: Node) => {
@@ -496,7 +495,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
         if (!entry) { entry = { key: counter, runs: [] }; blocks.set(b, entry); }
         entry.runs.push(run);
       } else { if (orphanKey < 0) orphanKey = counter; orphanRuns.push(run); }
-      runSeq.push(run);
+      if (vis !== 'visible' && countsAsHiddenText(run.text)) hiddenWordedRuns += 1;
       let a = linkOf.get(parent);
       if (a === undefined) { a = closest(parent, 'a[href], area[href]'); linkOf.set(parent, a); }
       if (a) links.get(a)?.runs.push(run);
@@ -607,29 +606,8 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   cands.sort((x, y) => x.key[0] - y.key[0] || x.key[1] - y.key[1]);
   cands.forEach((c, i) => { (c as Cand & { order: number }).order = i; });
   const orderOf = (c: Cand): number => (c as Cand & { order: number }).order;
-  // ADR-0010 linkage, computed over ALL candidates and ALL runs BEFORE the bounded selection, so the
-  // caps can never drop the hidden text that makes its neighbour unreliable.
-  // (1) Same-block linkage: a text block (one key[0]; the items of an unmerged line share it) holding
-  // both visible and suspicious runs → every snippet of it carries `block` = its first order.
-  const blockMix = new Map<number, { first: number; vis: boolean; sus: boolean }>();
-  for (const c of cands) {
-    if (!c.block) continue; // policy links and aria-label-only names are not block text
-    const m = blockMix.get(c.key[0]) ?? { first: orderOf(c), vis: false, sus: false };
-    if (c.vis === 'visible') m.vis = true; else m.sus = true;
-    blockMix.set(c.key[0], m);
-  }
-  const blockLink = (c: Cand): number | undefined => { const m = c.block ? blockMix.get(c.key[0]) : undefined; return m && m.vis && m.sus ? Math.min(m.first, 100000) : undefined; };
-  // (2) Neighbour rule, structure-free: a visible run whose nearest letter-bearing run before or after
-  // it in document order is possibly hidden → every snippet holding that run gets `nearHidden` (all
-  // chunks of a long block hold the same runs). Policy-link duplicates are not page runs.
-  const holders = new Map<Run, Cand[]>();
-  for (const c of cands) if (c.role !== 'policy_link' && c.vis === 'visible') for (const r of c.mruns ?? []) { const h = holders.get(r); if (h) h.push(c); else holders.set(r, [c]); }
-  const nearHidden = new Set<Cand>();
-  for (const i of visibleRunsNextToHidden(runSeq)) for (const c of holders.get(runSeq[i] as Run) ?? []) nearHidden.add(c);
-  // Marker for extraction: this capture carries run-level linkage. Emitted only when the page has
-  // possibly-hidden text, so hidden-free captures stay byte-identical.
-  const hiddenRuns = runSeq.filter((r) => r.vis !== 'visible').length;
-  const hasRunData = hiddenRuns > 0 || cands.some((c) => c.vis !== 'visible');
+  // ADR-0010 v3: accessible names that exist only as aria-label are possibly hidden too (not runs).
+  for (const c of cands) if (c.vis !== 'visible' && !c.mruns && countsAsHiddenText(c.text)) hiddenWordedRuns += 1;
   let selected = cands;
   const suspiciousCount = cands.filter((c) => c.vis === 'suspicious').length;
   if (cands.length > MAX_SNIPPETS || suspiciousCount > MAX_SUSPICIOUS) {
@@ -694,9 +672,6 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
     // F41 metrics only for the snippets actually kept (after the MAX_SNIPPETS cut), never in rechecks.
     const metrics = c.mruns ? measure(c.mruns) : undefined;
     if (metrics) s.metrics = metrics;
-    const blk = blockLink(c);
-    if (blk !== undefined) s.block = blk;
-    if (nearHidden.has(c)) s.nearHidden = true;
     return s;
   });
 
@@ -725,7 +700,7 @@ export function snapshot(doc: Document, opts: SnapshotOptions = { demoStoreOrigi
   const total = redactions.email + redactions.card + redactions.phone + redactions.address + redactions.iban;
   return {
     snippets, controls, revision, title, language, sanitizedUrl: sanitizedUrl.slice(0, 300),
-    coverage: { crossOriginFrames, truncated, excludedSensitiveFields, redactions: total, shadowRootsSkipped, ...(hasRunData ? { possiblyHiddenRuns: Math.min(hiddenRuns, MAX_TEXT_NODES) } : {}) }, redactionsByType: redactions,
+    coverage: { crossOriginFrames, truncated, excludedSensitiveFields, redactions: total, shadowRootsSkipped, ...(hiddenWordedRuns > 0 ? { hiddenWordedRuns: Math.min(hiddenWordedRuns, 100000) } : {}) }, redactionsByType: redactions,
     controlElements,
   };
 }

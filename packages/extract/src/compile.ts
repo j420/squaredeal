@@ -43,7 +43,7 @@ import {
 } from './derive.js';
 import { checkCite, groundValue, indexCapture, type CaptureIndex } from './evidence-index.js';
 import { buildScopes } from './scope.js';
-import { HIDDEN_NEXT_TO_CITED, degradeShadowedFacts, shadowedEvidence } from './hidden-adjacency.js';
+import { HIDDEN_NEXT_TO_CITED, degradeAllFacts, hiddenTextCount } from './hidden-adjacency.js';
 import { candidateQuotes, clauseContext, hasForeignCurrency, lc, moneyTokens, qualifierReason } from './text.js';
 import type { Rejection } from './validate.js';
 
@@ -574,9 +574,10 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     unsupported: [],
     evidenceIds: evidence.map((e) => e.id),
   };
-  // ADR-0010: possibly-hidden text next to (or in the block of) cited text downgrades that fact.
-  const shadow = degradeShadowedFacts(draft, shadowedEvidence(capture));
-  if (shadow.changed) unsupported.add(HIDDEN_NEXT_TO_CITED);
+  // ADR-0010 v3: possibly-hidden text anywhere on the page downgrades every definite fact.
+  const hiddenOnPage = hiddenTextCount(capture) > 0;
+  const shadow = hiddenOnPage ? degradeAllFacts(draft) : { offer: draft, changed: false };
+  if (hiddenOnPage) unsupported.add(HIDDEN_NEXT_TO_CITED);
   const unsupportedList = [...unsupported].sort();
   const offer: Offer = { ...shadow.offer, unsupported: unsupportedList };
   return { offer, evidence, unsupported: unsupportedList, dropped };

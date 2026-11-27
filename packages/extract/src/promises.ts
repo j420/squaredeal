@@ -158,7 +158,7 @@ function scopeOf(s: Snippet, capture: CaptureResult, byOrder: readonly Snippet[]
 export function extractPromises(capture: CaptureResult, evidence: readonly Evidence[]): PromiseExtraction {
   const registry = new Map(evidence.map((e) => [e.id, e]));
   const snippets = new Map(capture.snippets.map((s) => [s.evidenceId, s]));
-  const shadowed = shadowedEvidence(capture); // ADR-0010: possibly-hidden text in its block or next to it
+  const shadowed = shadowedEvidence(capture); // ADR-0010 v3: every visible snippet when the page holds counted hidden text
   const byOrder = [...capture.snippets].sort((a, b) => a.order - b.order || (a.evidenceId < b.evidenceId ? -1 : a.evidenceId > b.evidenceId ? 1 : 0));
   const promises: ExtractedPromise[] = [];
   const skipped: PromiseSkip[] = [];

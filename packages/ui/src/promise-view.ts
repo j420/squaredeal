@@ -85,10 +85,10 @@ function sentenceOf(c: PromiseCase, offer?: Offer): string {
     const labels = [...new Set(c.dependsOn.map((f) => fieldLabel(f, offer)))];
     return labels.length > 0 ? `Depends on ${labels.join(', ')}, which the page doesn’t settle.` : 'Depends on terms the page doesn’t settle.';
   }
-  // ADR-0010: the page DID state it, but possibly-hidden text sits next to it — not "doesn't say".
+  // ADR-0010: the page DID state it, but it also holds possibly-hidden text — not "doesn't say".
   const hidden = offer !== undefined && c.dependsOn.some((f) => isHiddenNextToCited(fieldDescriptors(offer).find((d) => d.id === f)?.fact));
-  if (hidden && c.reason === 'renewal_unknown') return 'Can’t rely on the first renewal: text that may be hidden sits next to it on the page, so this time can’t be tested.';
-  if (hidden && c.reason === 'exit_fee_unknown') return 'Can’t rely on what leaving early costs: text that may be hidden sits next to it on the page, so this is not treated as a free exit.';
+  if (hidden && c.reason === 'renewal_unknown') return 'Can’t rely on the first renewal: text that may be hidden is on this page, so this time can’t be tested.';
+  if (hidden && c.reason === 'exit_fee_unknown') return 'Can’t rely on what leaving early costs: text that may be hidden is on this page, so this is not treated as a free exit.';
   return UNKNOWN_REASON[c.reason];
 }
 

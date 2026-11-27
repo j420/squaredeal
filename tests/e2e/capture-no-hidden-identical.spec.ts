@@ -1,5 +1,5 @@
 /**
- * ADR-0010 invariant: the hidden-text linkage (`block`, `nearHidden`) never touches a page that holds
+ * ADR-0010 invariant: the hidden-text handling (now `coverage.hiddenWordedRuns`) never touches a page that holds
  * no possibly-hidden text. For every fixture page whose capture has no 'suspicious' snippet, the
  * capture (snippets, controls, metadata, coverage) and its revision must be BYTE-IDENTICAL to the
  * capture of the same page before the linkage existed.
@@ -40,7 +40,8 @@ test('pages without possibly-hidden text: captures and revisions byte-identical 
     // have dropped hidden runs, so it proves nothing about the page).
     if (r.coverage.truncated || snippets.some((s) => s.visibility !== 'visible')) continue;
     // No hidden text → no linkage field may appear at all.
-    for (const s of snippets) { expect(s.block, f).toBeUndefined(); expect(s.nearHidden, f).toBeUndefined(); }
+    for (const s of snippets) { expect(s['block'], f).toBeUndefined(); expect(s['nearHidden'], f).toBeUndefined(); }
+    expect((r.coverage as Record<string, unknown>)['hiddenWordedRuns'], f).toBeUndefined();
     const body = {
       snippets: snippets.map((s) => Object.fromEntries(Object.entries(s).filter(([k]) => k !== 'metrics'))), controls: r.controls,
       revision: r.revision, title: r.title, language: r.language, sanitizedUrl: r.sanitizedUrl, coverage: r.coverage,
