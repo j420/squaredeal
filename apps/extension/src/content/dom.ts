@@ -55,6 +55,9 @@ export const inputType = getter<HTMLInputElement, string>(HTMLInputElement.proto
 export const inputValue = getter<HTMLInputElement, string>(HTMLInputElement.prototype, 'value');
 export const inputReadOnly = getter<HTMLInputElement, boolean>(HTMLInputElement.prototype, 'readOnly');
 export const textareaValue = getter<HTMLTextAreaElement, string>(HTMLTextAreaElement.prototype, 'value');
+/** ADR-0010 v3.2: the merchant's default (value attribute / textarea text); compared to `value` for presence only. */
+export const inputDefaultValue = getter<HTMLInputElement, string>(HTMLInputElement.prototype, 'defaultValue');
+export const textareaDefaultValue = getter<HTMLTextAreaElement, string>(HTMLTextAreaElement.prototype, 'defaultValue');
 export const textareaReadOnly = getter<HTMLTextAreaElement, boolean>(HTMLTextAreaElement.prototype, 'readOnly');
 export const textareaDisabled = getter<HTMLTextAreaElement, boolean>(HTMLTextAreaElement.prototype, 'disabled');
 export const imgComplete = getter<HTMLImageElement, boolean>(HTMLImageElement.prototype, 'complete');

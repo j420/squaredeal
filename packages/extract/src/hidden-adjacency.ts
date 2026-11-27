@@ -23,17 +23,23 @@ export const HIDDEN_NEXT_TO_CITED = 'hidden_text_next_to_cited_text';
 export const PAGE_TEXT_NOT_READ = 'page_text_not_read';
 
 type HiddenInput = Pick<CaptureResult, 'snippets'> & {
-  readonly coverage?: { readonly hiddenWordedRuns?: number | undefined; readonly unreadWordedContent?: number | undefined; readonly shadowRootsSkipped?: number | undefined };
+  readonly coverage?: {
+    readonly hiddenWordedRuns?: number | undefined; readonly unreadWordedContent?: number | undefined; readonly shadowRootsSkipped?: number | undefined;
+    readonly truncated?: boolean | undefined; readonly crossOriginFrames?: number | undefined;
+  };
 };
 const positive = (n: number | undefined): number => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0);
 
 /**
- * ADR-0010 v3.1: coverage gaps, i.e. worded content the capture did not read (contenteditable, SVG,
- * MathML, shadow roots, pseudo content, field values, broken-image alt). Never less than the shadow
- * roots the capture reports skipping.
+ * ADR-0010 v3.1/v3.2: coverage gaps, i.e. worded content the capture did not read (contenteditable, SVG,
+ * MathML, foreignObject, object fallback, shadow roots, pseudo content, field values, placeholders,
+ * button labels, alt), and known-incomplete captures (truncated, cross-origin frames).
  */
 export function unreadContentCount(capture: HiddenInput): number {
-  return Math.max(positive(capture.coverage?.unreadWordedContent), positive(capture.coverage?.shadowRootsSkipped));
+  const c = capture.coverage;
+  // v3.2: a known-incomplete capture is a gap too: the caps or an unread same-origin/srcdoc frame
+  // (`truncated`), and cross-origin frames (never read).
+  return Math.max(positive(c?.unreadWordedContent), positive(c?.shadowRootsSkipped), positive(c?.crossOriginFrames), c?.truncated === true ? 1 : 0);
 }
 
 /** Counted possibly-hidden text on the page: never less than what the capture itself carries. */

@@ -166,6 +166,16 @@ describe('ADR-0010 v3.1: coverage gaps (worded content the capture did not read)
     expect(unsupported).toEqual(expect.arrayContaining([HIDDEN_NEXT_TO_CITED, PAGE_TEXT_NOT_READ]));
     expect(shadowedEvidence(c).size).toBeGreaterThan(0);
   });
+  it('v3.2: a known-incomplete capture (truncated, or a cross-origin frame) is a gap too', async () => {
+    for (const cov of [{ truncated: true }, { crossOriginFrames: 1 }]) {
+      const c = CaptureResultSchema.parse({ ...honestTrial(), coverage: { ...honestTrial().coverage, ...cov } });
+      expect(unreadContentCount(c), JSON.stringify(cov)).toBeGreaterThan(0);
+      const { offer, unsupported } = await compiled(c);
+      expect(definite(offer), JSON.stringify(cov)).toEqual([]);
+      expect(offer.options[0]?.recurring).toEqual({ kind: 'unknown', missing: 'recurring', reason: UNREAD_CONTENT_REASON });
+      expect(unsupported).toContain(PAGE_TEXT_NOT_READ);
+    }
+  });
   it('the schema refuses a zero, negative or fractional gap count', () => {
     const c = honestTrial();
     for (const bad of [0, -1, 1.5, 100001]) expect(CaptureResultSchema.safeParse({ ...c, coverage: { ...c.coverage, unreadWordedContent: bad } }).success, String(bad)).toBe(false);

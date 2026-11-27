@@ -3,12 +3,16 @@
  * `clip: rect()` rectangle. Kept apart from collect.ts/visibility.ts so they are unit-testable.
  */
 /** Text a `content` value renders: strings, attr() values and counters (digits); images and quotes add none. */
-export function pseudoContentText(content: string, attrOf: (name: string) => string | null): string {
+export function pseudoContentText(content: string, attrOf: (name: string) => string | null, quotes = ''): string {
   if (!content || content === 'none' || content === 'normal') return '';
   let out = '';
   // Images (url(), image-set(), gradients …) render no text: drop them before reading the strings.
   const value = content.replace(/(?:url|image-set|-webkit-image-set|(?:repeating-)?(?:linear|radial|conic)-gradient)\((?:[^()]|\([^()]*\))*\)/g, ' ');
   const re = /"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|attr\(\s*([-\w]+)[^)]*\)|counters?\([^)]*\)/g;
+  // v3.2: open-quote/close-quote render strings from the computed `quotes`; any of them may carry words.
+  if (/(?<![\w-])(open|close)-quote\b/.test(value) && quotes && quotes !== 'none' && quotes !== 'auto') {
+    for (const q of quotes.matchAll(/"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'/g)) out += ` ${(q[1] ?? q[2] ?? '').replace(/\\(.)/g, '$1')}`;
+  }
   for (let m = re.exec(value); m; m = re.exec(value)) {
     if (m[1] !== undefined || m[2] !== undefined) out += ` ${(m[1] ?? m[2] ?? '').replace(/\\(.)/g, '$1')}`;
     else if (m[3] !== undefined) out += ` ${attrOf(m[3]) ?? ''}`;
