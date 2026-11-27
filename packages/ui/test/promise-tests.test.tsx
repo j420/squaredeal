@@ -177,7 +177,7 @@ describe('F03 in DecisionFlow (optional slot)', () => {
 
   it('without the prop the flow renders exactly as before (no promise section)', () => {
     const c = completionB();
-    const strip = (h: string) => h.replace(/(id|aria-labelledby|for)="[^"]*"/g, '');
+    const strip = (h: string) => h.replace(/(id|aria-labelledby|aria-describedby|aria-controls|for)="[^"]*"/g, '');
     const a = strip(render(flow(c)).container.innerHTML);
     cleanup();
     expect(a).not.toContain('Promise tests');

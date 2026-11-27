@@ -13,8 +13,8 @@
  *    not applicable.
  */
 import { useId, type ReactNode } from 'react';
-import type { ConstraintId, Instant, PackTrust } from '@sd/domain';
-import { CONSTRAINT_LABELS } from '../copy.js';
+import type { ConstraintId, DecisionState, Instant, PackTrust } from '@sd/domain';
+import { CONSTRAINT_LABELS, STATE_COPY } from '../copy.js';
 import { packOriginText, type PackProvider } from '../provenance.js';
 import { TimeText } from './primitives.js';
 
@@ -128,7 +128,32 @@ const pairText = (p: string): string => {
   return (k && CONSTRAINT_LABELS[k]) || 'a requirement';
 };
 
-export function PackTests({ input }: { input: PackTestsInput }): ReactNode {
+/**
+ * The standard-check line, worded from the SAME outcome as the main card (`mainState`) so the two
+ * never contradict: an undetermined main result is never described as "no conflict".
+ */
+export function baselineText(pairs: readonly string[], mainState: DecisionState | undefined): string {
+  const named = [...new Set(pairs.map(pairText))].join(', ');
+  const word = mainState ? STATE_COPY[mainState].word : null;
+  if (mainState === 'UNRESOLVED') {
+    return pairs.length === 0
+      ? `undetermined, the same as the result above (${word}): it depends on something the page doesn’t say, so no conflict or match is claimed`
+      : `undetermined, the same as the result above (${word}); it may conflict with ${named} in some of the modeled cases`;
+  }
+  if (pairs.length > 0) {
+    return mainState === undefined || mainState === 'VIOLATION_FOUND' || mainState === 'NO_SUPPORTED_PLAN'
+      ? `conflicts with ${named}` : `may conflict with ${named}; see the result above (${word})`;
+  }
+  if (mainState === undefined || mainState === 'SUPPORTED_IN_MODEL') return 'no conflict found by the timing and access checks';
+  return `the timing and access checks found no conflict of their own; the result above (${word}) still applies`;
+}
+
+/** What the witness count counts (it is not the number of modeled cases in the card's footer). */
+export function witnessCountText(n: number): string {
+  return `${n} failed ${n === 1 ? 'requirement' : 'requirements'} found across the modeled cases and the cancellation times tried; each requirement is counted once per case, so this is not the number of cases checked`;
+}
+
+export function PackTests({ input, mainState }: { input: PackTestsInput; mainState?: DecisionState | undefined }): ReactNode {
   const id = useId();
   if (!input) return null;
   const heading = input.trust === 'bundled-reviewed' ? 'Extra tests from a reviewed pack'
@@ -148,8 +173,8 @@ export function PackTests({ input }: { input: PackTestsInput }): ReactNode {
       {input.baseline ? (
         <p className="sd-pack-baseline" data-testid="pack-baseline">
           <strong>Standard check (from this page):</strong>{' '}
-          {input.baseline.pairs.length === 0 ? 'no conflict found by the timing and access checks' : `conflicts with ${[...new Set(input.baseline.pairs.map(pairText))].join(', ')}`}
-          {' '}({input.baseline.witnessCount} {input.baseline.witnessCount === 1 ? 'case' : 'cases'} found). The pack&rsquo;s tests below are ranked against it.
+          {baselineText(input.baseline.pairs, mainState)}
+          {' '}({witnessCountText(input.baseline.witnessCount)}). The pack&rsquo;s tests below are ranked against it.
         </p>
       ) : null}
       <ul className="sd-list">
@@ -174,7 +199,7 @@ export function PackTests({ input }: { input: PackTestsInput }): ReactNode {
             {c.rationale ? <p className="sd-muted sd-pack-test__assumption">The pack&rsquo;s assumption (not checked against this page): {c.rationale}</p> : null}
             {c.evidenceRefs && c.evidenceRefs.length > 0 ? (
               <div className="sd-pack-test__evidence">
-                <p className="sd-muted">From the pack&rsquo;s public terms (not from this page):</p>
+                <p className="sd-muted">From the pack&rsquo;s own source text, not from this page (its wording may name a different merchant):</p>
                 {c.evidenceRefs.map((r, j) => <blockquote key={j} className="sd-pack-test__quote">{r.quote}</blockquote>)}
               </div>
             ) : null}

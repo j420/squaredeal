@@ -1,6 +1,7 @@
 /**
  * F14 Consent Replay: a neutral, read-only re-selection in the panel. Every radio and checkbox
- * starts unchecked; the page's own words come first for each choice. On confirm, the pure
+ * starts unchecked; each choice's control comes first, then the page's own words for that choice
+ * (one quote shown, the rest on request). On confirm, the pure
  * compareReplay() describes how the consumer's choice relates to the page's selection at capture.
  * No score, no judgement, no change to the offer, the price, the terms or the merchant page. The
  * only outputs are local React state and the optional onConfirm callback.
@@ -10,7 +11,7 @@ import type { Evidence, EvidenceRef, Offer } from '@sd/domain';
 import type { TrueTotal as TrueTotalData } from '@sd/engine';
 import { REPLAY_COPY, compareReplay, consentReplayView, replayBasis, toggleAddOn, EMPTY_SELECTION, type ReplayComparison, type ReplaySelection } from '../consent-replay.js';
 import { trueTotalView } from '../view-model.js';
-import { QuoteList } from './EvidenceQuote.js';
+import { QuoteList, type QuoteItem } from './EvidenceQuote.js';
 import { Notice } from './primitives.js';
 
 export type ConsentReplayProps = {
@@ -29,6 +30,27 @@ export type ConsentReplayProps = {
 };
 
 type Phase = 'choosing' | 'confirmed' | 'skipped';
+
+/**
+ * The page's own words for one choice, shown AFTER that choice's control so they read as belonging
+ * to it: the first quote, then the rest behind a "Show N more quotes" toggle (nothing is dropped).
+ */
+function ChoiceQuotes({ quotes, idBase, ...rest }: { quotes: readonly QuoteItem[]; idBase: string; registry?: ReadonlyMap<string, Evidence> | undefined; currentRevision?: string | null | undefined; onShowOnPage?: ((ref: EvidenceRef) => void) | undefined }): ReactNode {
+  const [more, setMore] = useState(false);
+  if (quotes.length === 0) return null;
+  const extra = quotes.length - 1;
+  return (
+    <div className="sd-replay__quotes">
+      <div id={`${idBase}-q`}><QuoteList quotes={more ? quotes : quotes.slice(0, 1)} {...rest} /></div>
+      {extra > 0 ? (
+        <button type="button" className="sd-button sd-button--secondary sd-replay__more" aria-expanded={more} aria-controls={`${idBase}-q`}
+          onClick={() => setMore((m) => !m)}>
+          {more ? 'Show fewer quotes' : `Show ${extra} more ${extra === 1 ? 'quote' : 'quotes'}`}
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
 function UnchangedTotals({ total, offer, stale }: { total: TrueTotalData; offer: Offer; stale: boolean }): ReactNode {
   if (stale) return null;
@@ -61,6 +83,9 @@ export function ConsentReplay(p: ConsentReplayProps): ReactNode {
   if (seenBasis !== basis) {
     setSeenBasis(basis); setSel(EMPTY_SELECTION); setResult(null); setNeedOption(false); setPhase('choosing');
   }
+  // After confirming, the recorded choice stays readable: the controls are read-only (changes are
+  // ignored until "Choose again"), not disabled, so they are not faded and "Show on page" still works.
+  const locked = phase === 'confirmed';
   const quoteProps = { registry: p.registry, currentRevision: p.currentRevision, onShowOnPage: p.onShowOnPage };
 
   const confirm = (): void => {
@@ -91,30 +116,31 @@ export function ConsentReplay(p: ConsentReplayProps): ReactNode {
           <p className="sd-muted">{REPLAY_COPY.readOnly}</p>
           {p.stale ? <div role="status"><Notice tone="stale">{REPLAY_COPY.stale}</Notice></div> : null}
           <form onSubmit={(e) => { e.preventDefault(); confirm(); }} aria-describedby={`${id}-intro`}>
-            <fieldset className="sd-fieldset" disabled={phase === 'confirmed'}
+            {locked ? <p className="sd-muted sd-replay__locked" id={`${id}-locked`}>{REPLAY_COPY.locked}</p> : null}
+            <fieldset className={`sd-fieldset${locked ? ' sd-replay__set--locked' : ''}`}
               aria-invalid={needOption || undefined} aria-describedby={needOption ? `${id}-need` : undefined}>
               <legend>{REPLAY_COPY.legendOption}</legend>
               {v.options.map((o) => (
                 <div key={o.id} className="sd-replay__choice">
-                  <QuoteList quotes={o.quotes} {...quoteProps} />
                   <div className="sd-field sd-field--inline">
-                    <input id={`${id}-o-${o.id}`} type="radio" name={`${id}-option`} value={o.id}
-                      checked={sel.optionId === o.id} onChange={() => { setSel({ ...sel, optionId: o.id }); setNeedOption(false); }} />
+                    <input id={`${id}-o-${o.id}`} type="radio" name={`${id}-option`} value={o.id} aria-describedby={locked ? `${id}-locked` : undefined}
+                      checked={sel.optionId === o.id} onChange={() => { if (locked) return; setSel({ ...sel, optionId: o.id }); setNeedOption(false); }} />
                     <label htmlFor={`${id}-o-${o.id}`}>{o.label}</label>
                   </div>
+                  <ChoiceQuotes quotes={o.quotes} idBase={`${id}-o-${o.id}`} {...quoteProps} />
                 </div>
               ))}
               {!v.optionsComplete ? <p className="sd-muted">{REPLAY_COPY.incomplete}</p> : null}
               {needOption ? <p className="sd-error" id={`${id}-need`} role="alert">{REPLAY_COPY.needOption}</p> : null}
             </fieldset>
-            <fieldset className="sd-fieldset" disabled={phase === 'confirmed'}>
+            <fieldset className={`sd-fieldset${locked ? ' sd-replay__set--locked' : ''}`}>
               <legend>{REPLAY_COPY.legendAddOns}</legend>
               {v.addOns.length === 0 ? <p className="sd-muted">{REPLAY_COPY.noAddOns}</p> : v.addOns.map((a) => (
                 <div key={a.id} className="sd-replay__choice">
-                  <QuoteList quotes={a.quotes} {...quoteProps} />
                   <div className="sd-field sd-field--inline">
-                    <input id={`${id}-a-${a.id}`} type="checkbox" value={a.id} aria-describedby={a.required ? `${id}-a-${a.id}-req` : undefined}
-                      checked={sel.addOnIds.includes(a.id)} onChange={() => setSel(toggleAddOn(p.offer, sel, a.id))} />
+                    <input id={`${id}-a-${a.id}`} type="checkbox" value={a.id}
+                      aria-describedby={[a.required ? `${id}-a-${a.id}-req` : null, locked ? `${id}-locked` : null].filter(Boolean).join(' ') || undefined}
+                      checked={sel.addOnIds.includes(a.id)} onChange={() => { if (!locked) setSel(toggleAddOn(p.offer, sel, a.id)); }} />
                     <label htmlFor={`${id}-a-${a.id}`}>{a.label}</label>
                   </div>
                   {a.required ? (
@@ -128,6 +154,7 @@ export function ConsentReplay(p: ConsentReplayProps): ReactNode {
                       ) : <p>{a.requiredBy === 'you' ? REPLAY_COPY.requiredNoteYou : REPLAY_COPY.requiredNoteUnknown}</p>}
                     </div>
                   ) : null}
+                  <ChoiceQuotes quotes={a.quotes} idBase={`${id}-a-${a.id}`} {...quoteProps} />
                 </div>
               ))}
             </fieldset>

@@ -136,7 +136,7 @@ test('F41 measured-only: buried renewal text is measured component by component;
   const distance = (await card.getByTestId('prominence-distance').innerText()).trim();
   const viewport = (await card.getByTestId('prominence-viewport').innerText()).trim();
   console.log(`[observation] buried: ${size} | ${contrast} | ${distance} | ${viewport}`);
-  expect(size).toBe('CSS font size (what the page’s styles set): the renewal terms 11 px, the headline price 32 px (about one-third the size).');
+  expect(size).toBe('Text size the page’s styles set: the renewal terms are about one-third the size of the headline price. Technical detail: CSS font size 11 px for the renewal terms, 32 px for the headline price.');
   // Declared-style label (round 4); contrast truncated to 2 dp (round 5): #999 on white is 2.846…, shown as 2.84.
   expect(contrast).toContain(`${CONTRAST_LABEL}: renewal terms 2.84:1, headline price 21:1.`);
   const px = Number(/were ([\d,]+) px below the headline price/.exec(distance)?.[1]?.replace(/,/g, '') ?? 'NaN');
@@ -174,7 +174,7 @@ test('F41 honest control: equal prominence measures the same size and contrast, 
   const size = (await card.getByTestId('prominence-size').innerText()).trim();
   const distance = (await card.getByTestId('prominence-distance').innerText()).trim();
   console.log(`[observation] equal: ${size} | ${distance}`);
-  expect(size).toBe('CSS font size (what the page’s styles set): the renewal terms 32 px, the headline price 32 px (about the same size).');
+  expect(size).toBe('Text size the page’s styles set: the renewal terms are about the same size as the headline price. Technical detail: CSS font size 32 px for the renewal terms, 32 px for the headline price.');
   await expect(card.getByTestId('prominence-contrast')).toContainText(`${CONTRAST_LABEL}: renewal terms 21:1, headline price 21:1.`);
   const px = Number(/were ([\d,]+) px below the headline price/.exec(distance)?.[1]?.replace(/,/g, '') ?? 'NaN');
   expect(px).toBeGreaterThanOrEqual(0);
@@ -192,7 +192,7 @@ test('F41 honest control: equal prominence measures the same size and contrast, 
  * Independent-review probes (B1, B2 and the backdrop/fixed cases): where the CSS value is not what
  * is drawn, the panel must say "not measured", never a confident wrong number.
  */
-const NOT_MEASURED_SIZE = 'CSS font size: not measured for the renewal terms (mixed sizes, scaled or zoomed text, adjusted web fonts, or a size that could not be read).';
+const NOT_MEASURED_SIZE = 'Text size the page’s styles set: not measured for the renewal terms (mixed sizes, scaled or zoomed text, adjusted web fonts, or a size that could not be read).';
 const PROBES: { file: string; check: (card: ReturnType<Page['getByTestId']>) => Promise<void> }[] = [
   { file: 'scale', check: async (c) => { await expect(c.getByTestId('prominence-size')).toHaveText(NOT_MEASURED_SIZE); } },
   { file: 'zoom', check: async (c) => { await expect(c.getByTestId('prominence-size')).toHaveText(NOT_MEASURED_SIZE); } },
@@ -344,8 +344,8 @@ const RF4: { file: string; contrast?: string; size?: string }[] = [
   { file: 'owninset', contrast: RENEWAL_NOT_MEASURED },
   { file: 'peoverlay', contrast: LABELLED('12.63') },
   // A FontFace override makes every CSS font size on the page "not measured" (coarse: the face is not mapped to the text).
-  { file: 'sizeadjust', size: 'CSS font size: not measured for the headline price and the renewal terms (mixed sizes, scaled or zoomed text, adjusted web fonts, or a size that could not be read).' },
-  { file: 'sizeadjustctl', size: 'CSS font size (what the page’s styles set): the renewal terms 32 px' },
+  { file: 'sizeadjust', size: 'Text size the page’s styles set: not measured for the headline price and the renewal terms (mixed sizes, scaled or zoomed text, adjusted web fonts, or a size that could not be read).' },
+  { file: 'sizeadjustctl', size: 'Technical detail: CSS font size 32 px for the renewal terms' },
 ];
 test('F41 round 4 probes: display:contents, inline background, background-clip:text, table col/colgroup, decorations, outlines, strokes, shadows, inset shadow and font overrides fail closed; controls still measure', async () => {
   test.setTimeout(300_000);
@@ -378,7 +378,7 @@ test('F41 round 5: dark color-scheme pages with a transparent root give no contr
     { file: 'light-colour', want: async (c) => { await expect(c.getByTestId('prominence-contrast')).toContainText(`${CONTRAST_LABEL}: renewal terms 4.47:1, headline price 3.54:1.`); } },
     { file: 'dark-default', want: async (c, tabId) => {
       await expect(c.getByTestId('prominence-unavailable')).toHaveText('This check did not read an amount due today on this page, so there is nothing to compare.');
-      const t = (await c.innerText()).replace(/For reference, WCAG 2 level AA asks for at least 4\.5:1 for normal-size text\./, '');
+      const t = (await c.innerText()).replace(/For reference, a widely used accessibility guideline asks for at least 4\.5:1 for normal-size text\s*\(WCAG 2, level AA\)\./, '');
       expect(t).not.toMatch(/\d(\.\d+)?:1/); // no contrast figure at all
       // Why: the ADR-006 verdict (white-canvas assumption) marks both price lines suspicious.
       const snap = await capture(e, tabId);

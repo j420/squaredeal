@@ -84,6 +84,8 @@ export const REPLAY_COPY = {
   confirm: 'Confirm my choice',
   skip: 'Skip this',
   again: 'Choose again',
+  /** Shown while a confirmed choice is on screen: the controls stay readable but no longer change. */
+  locked: 'Your confirmed choice is shown below. To change it, use “Choose again”.',
   reopen: 'Show this again',
   skipped: 'Skipped. Nothing was recorded.',
   needOption: 'Choose one option, or skip this.',
@@ -121,8 +123,17 @@ function names(labels: string[], noun: string): { name: string; label: string }[
   });
 }
 
+/** Display order only: the price wording first (the one quote shown before "Show N more quotes"). */
+const QUOTE_PRIORITY = ['dueNow', 'recurring', 'amount', 'fixedCharges'];
+const quoteRank = (field: string | null): number => {
+  const k = field === null ? '' : field.slice(field.lastIndexOf('.') + 1);
+  const i = QUOTE_PRIORITY.indexOf(k);
+  return i < 0 ? QUOTE_PRIORITY.length : i;
+};
+
 function quotesWithPrefix(offer: Offer, prefix: string): QuoteRef[] {
-  return quotesForFields(offer, fieldDescriptors(offer).map((d) => d.id).filter((id) => id.startsWith(prefix)));
+  const qs = quotesForFields(offer, fieldDescriptors(offer).map((d) => d.id).filter((id) => id.startsWith(prefix)));
+  return qs.map((q, i) => ({ q, i })).sort((a, b) => quoteRank(a.q.field) - quoteRank(b.q.field) || a.i - b.i).map(({ q }) => q);
 }
 
 /**

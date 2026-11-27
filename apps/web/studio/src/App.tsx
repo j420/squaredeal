@@ -168,7 +168,7 @@ export function App({ cloud, clock }: Props) {
           {cloud.state === 'ready'
             ? <>● Cloud configured · Firebase AI Logic · model <code>{cloud.modelId}</code> (pinned; to be verified) · App Check: {cloud.appCheck === 'debug-token' ? 'debug token (dev only)' : 'reCAPTCHA Enterprise'}</>
             : cloud.state === 'not_configured'
-              ? <>○ Cloud not configured ({cloud.reason}). No cloud request can be made and no AI output is shown. The validator, pack format and engine below are local code.</>
+              ? <>○ Cloud not configured: {cloud.reason}. No cloud request can be made and no AI output is shown. The validator, pack format and engine below are local code.</>
               : <>✗ Cloud initialisation failed ({cloud.reason}). No AI output is shown.</>}
         </p>
         <nav className="stepper" aria-label="Studio steps">

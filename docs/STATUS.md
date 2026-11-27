@@ -121,6 +121,19 @@ Spec: `tests/e2e/store-pipeline.spec.ts` (real built store → TEST extension pa
 | Meal kit B (shipping unknown) | shipping unknown, never $0 |
 | Stream | scheduled price change marked as a term not modelled yet — conservative |
 
+## UX polish after the judge walkthrough (27 Nov 2026)
+
+Copy, layout and focus fixes only; no engine, scenario, records or view-model change. Touched: F01, F02, F11/F12, F14, F23, F41 and the D1 hybrid route; no feature status changes.
+Proof: `evidence/ux-polish/` (before/after screenshots at deviceScaleFactor 2, synthetic data, `observations.jsonl`, `axe.jsonl`; harness `evidence/ux-polish/ux-shots.spec.ts`, evidence only, not CI).
+- F14 Consent Replay: each choice's control and label come first, then its own quotes (the price wording first, the rest behind "Show N more quotes"; nothing dropped). Measured on mealkit-intro-a: 2668 → 1177 px open. After confirming, the controls are read-only (changes ignored until "Choose again", explained by a described note) instead of a disabled fieldset; "Show on page" stays enabled (before: 0 of 14 enabled; after: 3 of 3).
+- F01/F23 pack section: the standard-check line now follows the main card's state. Before, trial D, trial I and stream A showed **Depends** next to "no conflict found … (0 cases found)". After, they read "undetermined, the same as the result above (Depends) … no conflict or match is claimed". The count now says what it counts: failed requirements across modeled cases and cancellation times, not the number of cases. Pack quotes are labelled as the pack's own source text, which may name a different merchant. In the preview, the demo-pack card names the pack's own synthetic source title and says the pack was written for the fictional demo store, not for "this" origin.
+- F11/F12 focus: after "Confirm requirements" the form is replaced, so focus now moves to the step-2 "Crash test" heading (tabIndex -1), not `<body>`. Covered by a jsdom test and a real-Chromium keyboard test.
+- F02 FutureLab: the exact-time box follows the slider, the hours field, the buttons and "Don't cancel". It accepts ISO and the "2 Dec 2026, 12:00 UTC" form; the field is labelled UTC, so a missing zone means UTC and any other offset is refused. The steppers sit in a 2×2 grid below a 36em container, with no wrapping at 400 px.
+- F41 Prominence: plain lead text first ("Text size the page's styles set: …"), with CSS px and WCAG 2 AA moved into short technical notes. The declared-style contrast label is unchanged.
+- D1 /hybrid/ and the studio: build-variable names are no longer shown. The pages say "Cloud AI isn't set up for this copy of the site", and the names go to `console.info`. In /hybrid/, policy codes, ISO timestamps and on_device/in_cloud in body text are replaced with plain words; the SDK term stays in small print on the source badge.
+- Panel: every top-level block shares one 16 px edge (before, scan, prominence, ledger, escape and pack disclosure sat at 0 px). The import label is now "Use a policy pack file (optional)" in both the panel and the preview.
+- Store: the controls column is 28rem, so the scenario select shows the full name. The demo clock shows the UTC value next to the box.
+
 ## ADR and blockers
 
 ADRs: `docs/ADR/0001`–`0008`, `0009` (draft grounding, other branch), `0010` (hidden text next to cited text, addendum to the ADR-006 visibility verdict). Blockers: G0b owner device run; G0c owner billing/App Check decision + Firebase project; owner re-check of the official rules on submission day (rules read verbatim on 27 Nov 2026).

@@ -26,6 +26,14 @@ export function sizeWords(ratio: number): string {
   return `about ${ratio.toFixed(1)} times the size`;
 }
 
+/** "the renewal terms are about one-third the size of the headline price" (plain lead text). */
+export function sizeSentence(ratio: number): string {
+  const w = sizeWords(ratio);
+  return w === 'about the same size' ? 'the renewal terms are about the same size as the headline price' : `the renewal terms are ${w} of the headline price`;
+}
+/** Plain lead for the size row; the CSS/px detail follows in a short technical note. */
+export const SIZE_LEAD = 'Text size the page’s styles set';
+
 const vpWords = (t: Tri): string => (t === 'yes' ? 'on the first screen of the page' : t === 'no' ? 'outside the first screen of the page' : 'not measured');
 const missingWords = (m: readonly ('headline' | 'subordinate')[]): string => m.map((x) => (x === 'headline' ? 'the headline price' : 'the renewal terms')).join(' and ');
 const contrastWords = (s: ProminenceSide): string => (s.contrast === null ? 'not measured' : `${String(Number(s.contrast.toFixed(2)))}:1`);
@@ -38,12 +46,12 @@ function Rows({ c }: { c: ProminenceComparison }): ReactNode {
     <ul className="sd-list" data-testid="prominence-components">
       <li data-testid="prominence-size">
         {c.size.kind === 'known'
-          ? <>CSS font size (what the page&rsquo;s styles set): the renewal terms {fmtPx(c.size.subordinatePx)}, the headline price {fmtPx(c.size.headlinePx)} ({sizeWords(c.size.ratio)}).</>
-          : <>CSS font size: not measured for {missingWords(c.size.missing)} (mixed sizes, scaled or zoomed text, adjusted web fonts, or a size that could not be read).</>}
+          ? <>{SIZE_LEAD}: {sizeSentence(c.size.ratio)}. <span className="sd-muted sd-prominence__tech">Technical detail: CSS font size {fmtPx(c.size.subordinatePx)} for the renewal terms, {fmtPx(c.size.headlinePx)} for the headline price.</span></>
+          : <>{SIZE_LEAD}: not measured for {missingWords(c.size.missing)} (mixed sizes, scaled or zoomed text, adjusted web fonts, or a size that could not be read).</>}
       </li>
       <li data-testid="prominence-contrast">
         {CONTRAST_LABEL}: renewal terms {contrastWords(u)}, headline price {contrastWords(h)}.
-        {' '}For reference, WCAG 2 level AA asks for at least 4.5:1 for normal-size text.
+        {' '}For reference, a widely used accessibility guideline asks for at least 4.5:1 for normal-size text <span className="sd-muted sd-prominence__tech">(WCAG 2, level AA)</span>.
         {u.contrast === null || h.contrast === null ? ' Not measured means the page’s styles alone could not say which colours are drawn there (for example mixed colours, decorations, outlines, strokes, filters, images, or a background other elements may draw).' : null}
       </li>
       <li data-testid="prominence-distance">
@@ -88,7 +96,8 @@ export function Prominence({ capture, offer, stale }: { capture: CaptureResult; 
                     : 'The text for this comparison is not in this capture.'}
             </p>
           )}
-          <p className="sd-muted"><strong>This is a measurement, not a judgement.</strong> It compares the CSS font size, the contrast between the text and background colours the styles set, position and whether the text was on the first screen, read on this device from the page&rsquo;s styles, not from what is drawn: a page&rsquo;s styles can make what you see differ. It does not say whether the page is fair or lawful, and it cannot see images, animation, or how the page looks on other screens.</p>
+          <p className="sd-muted"><strong>This is a measurement, not a judgement.</strong> It compares text size, how the text colour contrasts with its background, position, and whether the text was on the first screen, as the page&rsquo;s styles set them, read on this device, not from what is drawn: a page&rsquo;s styles can make what you see differ. It does not say whether the page is fair or lawful, and it cannot see images, animation, or how the page looks on other screens.</p>
+          <p className="sd-muted sd-prominence__tech">Technical note: sizes are CSS font sizes and distances are CSS pixels (px); contrast is the WCAG 2 contrast ratio of the colours the styles declare.</p>
         </div>
       ) : null}
     </details>

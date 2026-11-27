@@ -22,6 +22,17 @@ export type StudioEnv = {
 
 export type ParsedConfig = { ok: true; options: FirebaseOptions; siteKey: string; debug: boolean } | { ok: false; reason: string };
 
+/**
+ * What a visitor is told when this build has no owner cloud configuration. Build-time variable
+ * names are developer detail: they go to `console.info` (notConfiguredDetail), never into the page.
+ */
+export const CLOUD_NOT_SET_UP = 'Cloud AI isn’t set up for this copy of the site';
+
+/** Developer note for a missing/invalid config: names the build-time variables only, never values. */
+export function logNotConfigured(page: string, detail: string): void {
+  console.info(`[Square Deal ${page}] ${CLOUD_NOT_SET_UP}: ${detail}. Set VITE_FIREBASE_CONFIG and VITE_APPCHECK_SITE_KEY at build time (see docs).`);
+}
+
 const ALLOWED_KEYS = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId'] as const;
 
 /** Pure: validate env. Never echoes values (they are public, but logs stay clean anyway). */

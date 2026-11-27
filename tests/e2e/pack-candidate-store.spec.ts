@@ -53,7 +53,7 @@ test.describe('F01 candidate vs baseline on the fictional store (extension panel
     const sec = panel.locator('.sd-crash .sd-pack-tests');
     await expect(sec.getByRole('heading', { name: 'Extra tests from a bundled test pack (not yet reviewed by the owner)' })).toBeVisible();
     const baseline = sec.getByTestId('pack-baseline');
-    await expect(baseline).toContainText(/^Standard check \(from this page\): conflicts with .+ \(\d+ cases? found\)\. The pack’s tests below are ranked against it\.$/);
+    await expect(baseline).toContainText(/^Standard check \(from this page\): conflicts with .+ \(\d+ failed requirements? found across the modeled cases and the cancellation times tried; each requirement is counted once per case, so this is not the number of cases checked\)\. The pack’s tests below are ranked against it\.$/);
     const follows = await sec.evaluate((el) => {
       const b = el.querySelector('[data-testid=pack-baseline]');
       const li = el.querySelector('li.sd-pack-test');

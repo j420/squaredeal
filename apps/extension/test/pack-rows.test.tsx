@@ -9,7 +9,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { calendarDays, type CaptureResult, type Intent, type Offer } from '@sd/domain';
-import { PackTests, changedConditionText, durationText } from '../../../packages/ui/src/components/PackTests.js';
+import { PackTests, baselineText, changedConditionText, durationText } from '../../../packages/ui/src/components/PackTests.js';
 import { PanelController } from '../src/panel/controller.js';
 import { packTestsInput } from '../src/panel/App.js';
 import { loadBundledPack } from '../src/panel/bundled-pack.js';
@@ -68,7 +68,7 @@ describe('F01 pack rows next to the baseline', () => {
     const el = await rowsFor(ACCESS);
     const sec = el.querySelector('.sd-pack-tests')!;
     const baseline = sec.querySelector('[data-testid=pack-baseline]')!;
-    expect(t(baseline)).toMatch(/^Standard check \(from this page\): conflicts with .+ \(\d+ cases? found\)\. The pack’s tests below are ranked against it\.$/);
+    expect(t(baseline)).toMatch(/^Standard check \(from this page\): conflicts with .+ \(\d+ failed requirements? found across the modeled cases and the cancellation times tried; each requirement is counted once per case, so this is not the number of cases checked\)\. The pack’s tests below are ranked against it\.$/);
     // Baseline row precedes the candidate list in document order.
     expect(baseline.compareDocumentPosition(sec.querySelector('li.sd-pack-test')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const rows = [...sec.querySelectorAll('li.sd-pack-test')];
@@ -86,7 +86,7 @@ describe('F01 pack rows next to the baseline', () => {
       'Members keep access until the end of the current trial or billing period.',
       'Brightline offers a 7-day free trial for new members.',
     ]);
-    expect(t(first)).toContain('From the pack’s public terms (not from this page):');
+    expect(t(first)).toContain('From the pack’s own source text, not from this page (its wording may name a different merchant):');
     // The 72 h probe row names its processing condition.
     const probe = rows.find((r) => /processing takes the full 3 days/.test(t(r)))!;
     expect(t(probe.querySelector('.sd-pack-test__changed'))).toBe('Changed condition: cancel 1 day before the trial ends; processing takes the full 3 days.');
@@ -112,5 +112,31 @@ describe('F01 pack rows next to the baseline', () => {
     expect(changedConditionText('cancel_timing', { requestAnchor: 'next_charge', requestOffsetSec: '7200', processingSec: null, hypothesis: { field: 'inclusivity', value: 'at_or_before' } }))
       .toBe('cancel 2 hours after the next charge; reading: the deadline itself still counts');
     expect(changedConditionText('cancel_timing', { requestAnchor: 'trial_end', requestOffsetSec: '0', processingSec: null, hypothesis: null })).toBe('cancel when the trial ends');
+  });
+});
+
+describe('standard-check line follows the main card (judge walkthrough)', () => {
+  it('an undetermined main result is never described as "no conflict"', () => {
+    const none = baselineText([], 'UNRESOLVED');
+    expect(none).toContain('undetermined, the same as the result above (Depends)');
+    expect(none).toContain('no conflict or match is claimed');
+    expect(none).not.toMatch(/^no conflict/);
+    expect(baselineText(['cancel_timing|budget'], 'UNRESOLVED')).toMatch(/^undetermined, .*may conflict with /);
+  });
+  it('matches, conflicts and other states use the main card word', () => {
+    expect(baselineText([], 'SUPPORTED_IN_MODEL')).toBe('no conflict found by the timing and access checks');
+    expect(baselineText(['cancel_timing|budget'], 'VIOLATION_FOUND')).toMatch(/^conflicts with /);
+    expect(baselineText([], 'VIOLATION_FOUND')).toContain('the result above (Conflicts) still applies');
+    expect(baselineText(['cancel_timing|budget'], 'SUPPORTED_IN_MODEL')).toMatch(/^may conflict with .*\(Matches\)$/);
+  });
+  it('the rendered line uses mainState when the host passes it', async () => {
+    const el = await rowsFor(ACCESS);
+    const input = packTestsInput(null);
+    expect(input).toBeNull();
+    act(() => root!.render(<PackTests input={{ packId: 'pk_x', version: '1.0.0', trust: 'imported-candidate', candidates: [], material: { count: 0, pairs: [] }, baseline: { witnessCount: 0, pairs: [] } }} mainState="UNRESOLVED" />));
+    const b = t(el.querySelector('[data-testid=pack-baseline]'));
+    expect(b).toContain('Standard check (from this page): undetermined, the same as the result above (Depends)');
+    expect(b).toContain('(0 failed requirements found across the modeled cases');
+    expect(b).not.toContain('no conflict found');
   });
 });

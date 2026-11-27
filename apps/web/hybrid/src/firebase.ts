@@ -5,7 +5,7 @@
  * Missing owner config → "not configured": no Firebase app, no App Check, no model, no request.
  */
 import { CLOUD_MODEL_ID, HybridFixtureModel } from '@sd/ai-cloud';
-import { initPublicAppWithAppCheck, parseStudioEnv, type StudioEnv } from '../../shared/firebase-public.js';
+import { CLOUD_NOT_SET_UP, initPublicAppWithAppCheck, logNotConfigured, parseStudioEnv, type StudioEnv } from '../../shared/firebase-public.js';
 import { HYBRID_FIXTURE_ALLOWLIST } from './allowlist.js';
 
 export type HybridStatus =
@@ -18,7 +18,8 @@ let cached: HybridStatus | null = null;
 export function initHybrid(env: StudioEnv): HybridStatus {
   if (cached) return cached;
   const cfg = parseStudioEnv(env);
-  if (!cfg.ok) return { state: 'not_configured', reason: cfg.reason };
+  // The page says only that cloud AI is not set up; the variable names go to the developer console.
+  if (!cfg.ok) { logNotConfigured('hybrid', cfg.reason); return { state: 'not_configured', reason: CLOUD_NOT_SET_UP }; }
   try {
     const app = initPublicAppWithAppCheck(cfg, 'hybrid-fixture-route');
     // The adapter receives only the payload digests; it re-checks every input before the SDK.
