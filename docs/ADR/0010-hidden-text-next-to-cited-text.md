@@ -1,6 +1,6 @@
-# ADR-0010 — Possibly-hidden text on the page (v3; addendum to the ADR-006 visibility verdict)
+# ADR-0010 — Possibly-hidden text on the page (v3.1; addendum to the ADR-006 visibility verdict)
 
-**Status:** Accepted, v3 (27 Nov 2026). It supersedes v1 (adjacency at block and snippet level) and v2 (the run-sequence
+**Status:** Accepted, v3.1 (27 Nov 2026; v3.1 adds coverage gaps and two verdict fixes). It supersedes v1 (adjacency at block and snippet level) and v2 (the run-sequence
 neighbour rule). Addendum to the visibility verdict that code comments call "ADR-006"
 (`apps/extension/src/content/visibility.ts`, `docs/lanes/capture-report.md` §1). That verdict was never written up as its
 own file, and `0006` is now hosting headers. `0008` is the D1 hybrid fixture route and `0009` is draft grounding, so this
@@ -72,7 +72,9 @@ v3 therefore stops asking **where** the hidden text is.
 - `opens in a new tab`, `opens in a new window`, `external link` (link hints);
 - `menu`, `close`, `open menu`, `close menu`, `search` (button names);
 - `loading` (status);
-- `required` (form field marker).
+- `required` (form field marker);
+- `selected` (a control state, v3.1). The fixture store marks the chosen plan with
+  `.plan-name::after { content: " (selected)" }`. Generated content is read under v3.1, and "selected" names no term.
 
 Why these phrases are allowed:
 - Real pages hide them for screen readers on almost every site.
@@ -90,6 +92,52 @@ The fixture store needs no word on the list. Its only possibly-hidden run on eve
 "Choose your plan" (`aria-labelledby`). "Plan" is not allowlisted, because a single word that names a plan could qualify a
 term.
 
+## v3.1: coverage gaps fail closed too
+Content the capture does not read into snippets used to pass silently. The review of 118ffc1 found two BLOCKING cases:
+- a qualifier inside `contenteditable`;
+- a qualifier in SVG `<text>`.
+
+A coverage gap is incomplete data, so it falls under the same page-level rule (CLAUDE.md: incomplete data cannot produce
+definite assurance).
+
+1. **Counted, never read into snippets**, before the caps, by `collect.ts`. Each item counts once if it holds a letter or a
+   digit:
+   - a rendered **contenteditable root** that holds text. It is only tested; the text is never kept, because it may have
+     been typed by the user;
+   - SVG **`<text>`** elements, and **`<title>`** of an SVG that is not `aria-hidden="true"`;
+   - **MathML** `<math>`;
+   - **shadow roots** that hold text (the existing `shadowRootsSkipped`);
+   - **`::before` / `::after` `content`**. Strings count, `attr()` is resolved, and a counter renders a digit. `url()`,
+     images and gradients render no text;
+   - the value of a **readonly or disabled text field**. It is only tested, never read;
+   - the **alt text of a broken image**.
+
+   SVG text, MathML, pseudo content and alt go through `countsAsHiddenText`, which includes the allowlist. Contenteditable
+   and field values count on any letter or digit, because their text is never read.
+
+   The exclusions are structural only:
+   - an `aria-hidden` SVG with no `<text>` (an icon);
+   - icon-font glyphs with no letter or digit;
+   - an empty alt;
+   - an empty editable element or field.
+
+   The total, together with `shadowRootsSkipped`, is `coverage.unreadWordedContent` (1–100000, present only when > 0).
+2. **Extraction.** The gap count is `max(unreadWordedContent, shadowRootsSkipped)`. If it is greater than 0, every definite
+   fact becomes `unknown` with `UNREAD_CONTENT_REASON`, and `unsupported` gains `page_text_not_read`. Hidden text, when
+   present as well, wins the reason.
+   - The copy is "Can't rely on …: some text on this page couldn't be read".
+   - The headline is "Depends on something we can't rely on: some text on this page couldn't be read".
+   - An Evidence Hunter selection from a page with a gap is not used either.
+3. **Verdict fixes** in `visibility.ts`:
+   - **Legacy `clip: rect()`.** On an absolutely or fixed positioned box, the rectangle is parsed as offsets from the
+     border box (`auto` is the box edge) and intersected with the text box (`clipRectOf`, `content/coverage-pure.ts`). An
+     area of 1px² or less, or a degenerate rectangle, is suspicious. A value that is not a px rect fails closed.
+   - **Occlusion.** `occluded()` hit-tests only points inside `[0, w-1] × [0, h-1]`, with the centre clamped into the part
+     of the line box that lies there. A line with no such part, or a point that returns no element, is "not checkable"
+     and never counts as occluded. Before, a line centre in the last half-pixel of the viewport made honest text
+     possibly hidden at some window heights (store scenarios at 710 and 746 px). It also made the nav link "Help topic 14"
+     on `rvc-vis-nav.html` possibly hidden. That page is a visible control again.
+
 ## Over-triggering (accepted, fail-closed)
 **A real merchant page with ANY non-benign visually-hidden text shows "Depends", and every fact on it reads "Can't rely on".
 This is deliberate.** For example:
@@ -101,15 +149,25 @@ This is deliberate.** For example:
 - text the verdict flags only because of low contrast.
 
 The rule cannot tell those from a hidden qualifier, and an allowlist that grows by "looks benign" would reopen every
-bypass. The fixture `rvc-vis-nav.html` is an example. The real verdict flags one visible-looking nav link ("Help topic 14"),
-and the page is therefore unreliable as a whole (`tests/e2e/panel-hidden-page.spec.ts`).
+bypass.
+
+v3.1 adds the same for coverage gaps. These pages also show "Depends":
+- any web component with text in a shadow root;
+- any SVG chart label or MathML;
+- any `::before`/`::after` text, including CSS counters (`1.` list numbers) and "New!" badges;
+- any read-only filled field;
+- any contenteditable region with text;
+- any broken image with alt text.
 
 ## Known limits
 - **It is not a definition of honesty.** An allowlisted phrase can still sit next to a price. It cannot qualify the price by
   its own wording, so that is accepted.
 - **Letter-free and digit-free hidden text** (`★`, `—`, `·`, `•`) does not count.
-- Text the capture never reads cannot be counted: shadow-root internals, iframes, `::before`/`::after`, `visibility:hidden`
-  text and `title` tooltips. Wider capture coverage is a separate follow-up.
+- Still not counted: iframes (already reported as `crossOriginFrames`), `visibility:hidden` text, `title` tooltips, and
+  `::marker` content. Images of text are not counted either. Wider coverage is a separate follow-up.
+- **Capture cost.** Reading `::before`/`::after` costs two computed-style reads per rendered element. On 50k-node pages the
+  median capture time rose by about 0–25% against aacc27d on a shared machine (see STATUS).
+- The viewport sweep covers honest store scenarios from 700 to 760 px. Other window widths and zoom levels are not swept.
 - Evidence Hunter judges the selection's own page by the same rule. A help page with any counted hidden text cannot
   supply evidence.
 - The cancel-step classifier is not covered by this addendum. It already returns `unknown` on any hidden text.
@@ -155,6 +213,20 @@ and the page is therefore unreliable as a whole (`tests/e2e/panel-hidden-page.sp
   (d) is closed by the max with the snippets present and by the schema minimum of 1.
 
 ## Proof
+- v3.1:
+  - `tests/e2e/panel-coverage-gap.spec.ts`:
+    - the gap pages `gap-ce`, `-ce-hid`, `-svg`, `-svg-hid`, `-math`, `-shadow`, `-after`, `-attr`, `-input`, `-alt`;
+    - the clip pages `gap-clip1`, `-clip5`, `-clipsr`;
+    - a decorative or visible control for each kind;
+    - the honest-store viewport sweep: 4 scenarios × 31 heights.
+
+    All 13 gap and clip pages, and the sweep, fail at aacc27d (definite ✕; 8 of the 124 sweep captures had possibly-hidden
+    text).
+  - `apps/extension/test/coverage-gap-pure.test.ts` (`pseudoContentText`, `clipRectOf`);
+  - the coverage-gap block in `packages/extract/test/hidden-adjacency.test.ts`;
+  - the unread copy in `packages/ui/test/hidden-next-to-cited.test.tsx`;
+  - the golden spec: hidden-free pages are still byte-identical. Only `canary-inputs.html` (contenteditable) and
+    `shadow-content.html` (shadow root) gain the additive `coverage.unreadWordedContent`.
 - `packages/extract/test/hidden-adjacency.test.ts`:
   - the page rule, wherever the qualifier sits;
   - every definite fact becomes unknown;

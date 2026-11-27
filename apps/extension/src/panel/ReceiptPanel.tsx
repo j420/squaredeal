@@ -10,8 +10,14 @@
  *  - Calendar reminder: buildIcs from the receipt; no reminder → the reason, and no button. The
  *    download is a same-origin blob: URL on an <a download> attached to the document, so the
  *    boot.ts click guard sees (and only then allows) it.
- *  - "Ask the merchant": the local template draft (buildRequestDraft), read-only, copy only. No
- *    sending, no links.
+ *  - "Ask the merchant about this charge" (any in-effect reconciled charge, consistent ones
+ *    included: their template asks for confirmation and makes no claim): the local template draft
+ *    (buildRequestDraft). The user may edit it; Copy is enabled only for text the user approved
+ *    (approveDraft: SHA-256 of the exact text, then frozen read-only). Any edit invalidates the
+ *    approval (isApprovalCurrent) and approval again requires checkDraftGrounded to pass, so an
+ *    edit that adds a claim ("You never disclosed the renewal.") cannot be approved. No sending,
+ *    no links.
+ *  - Cancellation deadline: deriveStatus(...).deadline, the same arithmetic as the reminder.
  *  - "Check this page again for changes" (F16/F34 narrow): a user-clicked re-capture compared with
  *    the saved terms by @sd/records driftCheck (drift.ts). Shown only; the record is not changed.
  */
@@ -19,11 +25,11 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import type { Instant } from '@sd/domain';
 import { StatePill, TimeText } from '@sd/ui';
 import {
-  buildIcs, buildRequestDraft, deriveStatus, observedChargeFromEvent, reminderInputFromReceipt,
-  type IcsResult, type LoadedReceipt, type RecordStore, type RequestDraft, type TimelineEntry,
+  approveDraft, buildIcs, buildRequestDraft, checkDraftGrounded, deriveStatus, isApprovalCurrent, observedChargeFromEvent, reminderInputFromReceipt,
+  type CancelDeadline, type DraftApproval, type IcsResult, type LoadedReceipt, type RecordStore, type RequestDraft, type TimelineEntry,
 } from '@sd/records';
 import {
-  PILL_ICON, PILL_TEXT, REMINDER_REASON_TEXT, chargePill, dayStartInstant, draftTarget, eventDay, eventWords, parseUsd,
+  PILL_ICON, PILL_TEXT, REMINDER_REASON_TEXT, chargePill, dayStartInstant, draftable, eventDay, eventWords, parseUsd,
   reconciliationWords, savedPriceWords, savedQuotes, statusPills, userReportEvent, type PillKey, type UserReportKind,
 } from './records-view.js';
 import type { RecheckResult } from './controller.js';
@@ -42,12 +48,12 @@ function Pill({ k }: { k: PillKey }): ReactNode {
   );
 }
 
-function Entry({ entry, zone }: { entry: TimelineEntry; zone: string }): ReactNode {
+function Entry({ entry, zone, onAsk }: { entry: TimelineEntry; zone: string; onAsk: (entry: TimelineEntry) => void }): ReactNode {
   const e = entry.event;
   const r = entry.reconciliation;
   const words = r ? reconciliationWords(r) : null;
   return (
-    <li className="sd-receipt__entry">
+    <li className="sd-receipt__entry" data-event-kind={e.eventType}>
       <p>
         <span className="sd-muted">{eventDay(e, zone)}</span> — {eventWords(e)}
         {entry.supersededBy ? <span className="sd-muted"> (replaced by a later correction)</span> : null}
@@ -55,11 +61,45 @@ function Entry({ entry, zone }: { entry: TimelineEntry; zone: string }): ReactNo
       </p>
       {r && !entry.supersededBy && !entry.conflict ? <p><Pill k={chargePill(r)} /></p> : null}
       {words && !entry.supersededBy && !entry.conflict ? <><p>{words.model}</p><p>{words.intent}</p></> : null}
+      {draftable(entry) ? <p><button type="button" className="sd-button sd-button--secondary" onClick={() => onAsk(entry)}>Ask the merchant about this charge</button></p> : null}
     </li>
   );
 }
 
 type Busy = null | UserReportKind;
+
+/** The saved cancellation deadline in words (advisory; from the saved terms, not from the merchant). */
+function Deadline({ d }: { d: CancelDeadline }): ReactNode {
+  if (d.kind === 'no_receipt') return null;
+  if (d.kind === 'none') return <p>Cancellation deadline: none (the page said so).</p>;
+  if (d.kind === 'unknown') {
+    const why = d.reason === 'not_stated' ? 'the page you saved didn’t state one' : d.reason === 'several_readings' ? 'the page can be read in more than one way' : 'the page said different things';
+    return <p>Cancellation deadline: unknown — {why}.</p>;
+  }
+  return (
+    <div className="sd-receipt__deadline">
+      <p>
+        Cancellation deadline by the saved terms: {d.cutoff.exact ? <TimeText at={d.cutoff.earliest} /> : <>between <TimeText at={d.cutoff.earliest} /> and <TimeText at={d.cutoff.latest} /> (the page didn’t state its time zone)</>}.
+      </p>
+      {d.latestSafeRequest
+        ? <p>Latest time a cancellation request should still count: <TimeText at={d.latestSafeRequest} />.</p>
+        : <p>Latest time a cancellation request should still count: unknown — the page didn’t say how long a cancellation takes to process.</p>}
+      {d.assumptions.map((a) => <p key={a} className="sd-muted">Assumed: {a}.</p>)}
+      <p className="sd-muted">From the terms you saved; the merchant has not confirmed it.</p>
+    </div>
+  );
+}
+
+type DraftState = {
+  eventId: string;
+  result: RequestDraft | null;
+  /** The text in the box (the user may edit it). */
+  text: string;
+  approval: DraftApproval | null;
+  /** Digest of the box text matches the approval (re-checked asynchronously on every change). */
+  current: boolean;
+  editing: boolean;
+};
 
 function DriftResult({ v }: { v: DriftView }): ReactNode {
   return (
@@ -90,7 +130,7 @@ export function ReceiptPanel({ records, receiptId, clock, recheck }: {
   const [amount, setAmount] = useState('');
   const [chargeDay, setChargeDay] = useState('');
   const [ics, setIcs] = useState<IcsResult | null>(null);
-  const [draft, setDraft] = useState<{ eventId: string; result: RequestDraft | null } | null>(null);
+  const [draft, setDraft] = useState<DraftState | null>(null);
   const [copy, setCopy] = useState<'idle' | 'copied' | 'selected'>('idle');
   const [drift, setDrift] = useState<DriftState>({ kind: 'idle' });
   const dlRef = useRef<HTMLDivElement>(null);
@@ -109,8 +149,18 @@ export function ReceiptPanel({ records, receiptId, clock, recheck }: {
     return () => { live = false; };
   }, [records, receiptId, dtstamp]);
 
-  const derived = useMemo(() => (loaded ? deriveStatus(loaded.events, { receipt: loaded.receipt, mode: 'real' }) : null), [loaded]);
-  const target = derived ? draftTarget(derived) : null;
+  // userReportDays: every date recorded here is a calendar day the user typed (dayStartInstant).
+  const derived = useMemo(() => (loaded ? deriveStatus(loaded.events, { receipt: loaded.receipt, mode: 'real', userReportDays: true, now: dtstamp }) : null), [loaded, dtstamp]);
+
+  // Approval is current only while the digest of the exact box text matches it.
+  const draftText = draft?.text ?? null;
+  const draftApproval = draft?.approval ?? null;
+  useEffect(() => {
+    let live = true;
+    if (draftApproval === null || draftText === null) return;
+    void isApprovalCurrent(draftApproval, draftText).then((ok) => { if (live) setDraft((d) => (d && d.text === draftText && d.approval === draftApproval ? { ...d, current: ok } : d)); });
+    return () => { live = false; };
+  }, [draftApproval, draftText]);
 
   if (loadFailed) return <section className="sd-card sd-receipt" aria-label="Your record"><p role="status">The saved record could not be read.</p></section>;
   if (!loaded || !derived) return <section className="sd-card sd-receipt" aria-label="Your record"><p className="sd-muted">Loading the saved record…</p></section>;
@@ -132,12 +182,13 @@ export function ReceiptPanel({ records, receiptId, clock, recheck }: {
     }
     const ev = userReportEvent(receipt, kind, { occurredAt, amount: money, now: clock() });
     setBusy(kind);
+    let outcome: 'appended' | 'duplicate' = 'appended';
     void records.appendEvent(ev)
-      .then(() => records.loadReceipt(receiptId))
+      .then((o) => { outcome = o; return records.loadReceipt(receiptId); })
       .then((l) => {
         setLoaded(l);
         if (kind === 'CHARGE_OBSERVED') { setAmount(''); setChargeDay(''); } else setCancelDay('');
-        setNotice('Added to your record as your report.');
+        setNotice(outcome === 'duplicate' ? 'You already reported this. Your record is unchanged.' : 'Added to your record as your report.');
       }, () => setNotice('That report could not be added.'))
       .finally(() => setBusy(null));
   };
@@ -160,18 +211,31 @@ export function ReceiptPanel({ records, receiptId, clock, recheck }: {
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
   };
 
-  const askMerchant = (): void => {
-    if (!target?.reconciliation) return;
+  const askMerchant = (entry: TimelineEntry): void => {
+    if (!entry.reconciliation) return;
     setCopy('idle');
     try {
-      setDraft({ eventId: target.event.id, result: buildRequestDraft(receipt, { observed: observedChargeFromEvent(target.event, receipt), result: target.reconciliation }) });
+      const result = buildRequestDraft(receipt, { observed: observedChargeFromEvent(entry.event, receipt, { userReportDays: true }), result: entry.reconciliation });
+      setDraft({ eventId: entry.event.id, result, text: result.text, approval: null, current: false, editing: true });
     } catch {
-      setDraft({ eventId: target.event.id, result: null });
+      setDraft({ eventId: entry.event.id, result: null, text: '', approval: null, current: false, editing: false });
     }
   };
 
+  const editDraft = (text: string): void => {
+    setCopy('idle');
+    setDraft((d) => (d ? { ...d, text, current: false } : d));
+  };
+
+  const approve = (): void => {
+    const d = draft;
+    if (!d?.result || !checkDraftGrounded(d.text, d.result.facts).ok) return;
+    const text = d.text;
+    void approveDraft(text).then((approval) => setDraft((x) => (x && x.text === text ? { ...x, approval, current: true, editing: false } : x)));
+  };
+
   const copyDraft = (): void => {
-    const text = draft?.result?.text;
+    const text = draft?.current ? draft.text : null;
     if (!text) return;
     const fallback = (): void => { draftRef.current?.focus(); draftRef.current?.select(); setCopy('selected'); };
     const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
@@ -190,7 +254,9 @@ export function ReceiptPanel({ records, receiptId, clock, recheck }: {
 
   const pills = statusPills(derived);
   const quotes = savedQuotes(receipt);
-  const showDraft = draft !== null && target !== null && draft.eventId === target.event.id;
+  const draftEntry = draft ? [...derived.timeline, ...derived.timeUnknown].find((t) => t.event.id === draft.eventId && draftable(t)) ?? null : null;
+  const showDraft = draft !== null && draftEntry !== null;
+  const grounded = showDraft && draft.result ? checkDraftGrounded(draft.text, draft.result.facts) : null;
 
   return (
     <section className="sd-card sd-receipt" aria-labelledby={`${id}-h`}>
@@ -211,15 +277,16 @@ export function ReceiptPanel({ records, receiptId, clock, recheck }: {
           <ul className="sd-list">{quotes.map((q) => <li key={q}><q>{q}</q></li>)}</ul>
         </>
       ) : <p className="sd-muted">No wording from the page was saved for these terms.</p>}
+      <Deadline d={derived.deadline} />
 
       <h3 className="sd-receipt__h">What happened since</h3>
       <p className="sd-receipt__pills">{pills.map((k) => <Pill key={k} k={k} />)}</p>
       <p className="sd-muted">Everything below is what you reported. Square Deal did not see it happen and the merchant has not confirmed it.</p>
-      {derived.timeline.length > 0 ? <ol className="sd-list">{derived.timeline.map((t) => <Entry key={t.event.id} entry={t} zone={zone} />)}</ol> : null}
+      {derived.timeline.length > 0 ? <ol className="sd-list">{derived.timeline.map((t) => <Entry key={t.event.id} entry={t} zone={zone} onAsk={askMerchant} />)}</ol> : null}
       {derived.timeUnknown.length > 0 ? (
         <>
           <p className="sd-muted">Date not given (in the order you added them):</p>
-          <ol className="sd-list">{derived.timeUnknown.map((t) => <Entry key={t.event.id} entry={t} zone={zone} />)}</ol>
+          <ol className="sd-list">{derived.timeUnknown.map((t) => <Entry key={t.event.id} entry={t} zone={zone} onAsk={askMerchant} />)}</ol>
         </>
       ) : null}
 
@@ -247,19 +314,33 @@ export function ReceiptPanel({ records, receiptId, clock, recheck }: {
       </fieldset>
       {notice ? <p role="status">{notice}</p> : null}
 
-      {target ? (
-        <div className="sd-receipt__draft">
-          <button type="button" className="sd-button" onClick={askMerchant}>Ask the merchant</button>
-          {showDraft && draft.result ? (
+      {showDraft ? (
+        <div className="sd-receipt__draft" aria-label="Message to the merchant">
+          <h3 className="sd-receipt__h">Ask the merchant</h3>
+          <p className="sd-muted">About: {eventWords(draftEntry.event)}, {eventDay(draftEntry.event, zone)}.</p>
+          {draft.result ? (
             <div className="sd-field">
               <label htmlFor={`${id}-draft`}>Message you can copy (Square Deal does not send it)</label>
-              <textarea id={`${id}-draft`} ref={draftRef} readOnly rows={12} value={draft.result.text} />
-              <button type="button" className="sd-button sd-button--secondary" onClick={copyDraft}>Copy</button>
+              <textarea id={`${id}-draft`} ref={draftRef} readOnly={!draft.editing} rows={12} value={draft.text} onChange={(e) => editDraft(e.currentTarget.value)} />
+              <p role="status">
+                {draft.current && draft.approval
+                  ? <>Approved and frozen. Copy gives exactly this text (SHA-256 <code>{draft.approval.digest.slice(0, 16)}…</code>).</>
+                  : grounded && !grounded.ok
+                    ? <>This text can&rsquo;t be approved: it has wording that is not the fixed template or a saved fact ({grounded.reason}). Square Deal only approves messages built from what you saved.</>
+                    : draft.approval
+                      ? <>Changed since you approved it. Approve it again to copy.</>
+                      : <>Not approved yet. Read it, then approve it to copy.</>}
+              </p>
+              {draft.current
+                ? <button type="button" className="sd-button sd-button--secondary" onClick={() => setDraft({ ...draft, editing: true })}>Edit text</button>
+                : <button type="button" className="sd-button" disabled={!grounded?.ok} onClick={approve}>{draft.approval ? 'Approve again' : 'Approve this text'}</button>}
+              {grounded && !grounded.ok ? <button type="button" className="sd-button sd-button--secondary" onClick={() => editDraft(draft.result?.text ?? '')}>Start again</button> : null}
+              <button type="button" className="sd-button sd-button--secondary" disabled={!draft.current} onClick={copyDraft}>Copy</button>
               {copy === 'copied' ? <p role="status">Copied.</p> : null}
               {copy === 'selected' ? <p role="status">The text is selected. Press Ctrl+C (or ⌘C) to copy it.</p> : null}
+              <p className="sd-muted">Not legal advice. Your report of what happened is not proof, and neither is this message.</p>
             </div>
-          ) : null}
-          {showDraft && !draft.result ? <p role="status">A message couldn&rsquo;t be made from the saved facts alone.</p> : null}
+          ) : <p role="status">A message couldn&rsquo;t be made from the saved facts alone.</p>}
         </div>
       ) : null}
 

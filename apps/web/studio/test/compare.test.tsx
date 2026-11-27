@@ -28,7 +28,7 @@ beforeEach(() => { host = document.createElement('div'); document.body.append(ho
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); fetchSpy.mockReset(); });
 
 const clock = () => Date.parse('2026-11-26T10:00:00Z');
-const section = (name: RegExp) => [...host.querySelectorAll('section')].find((s) => name.test(s.querySelector('h3')?.textContent ?? ''));
+const section = (name: RegExp) => [...host.querySelectorAll('section')].find((s) => name.test(s.querySelector('h2')?.textContent ?? ''));
 const check = async (label: RegExp) => {
   const l = [...host.querySelectorAll('label')].find((x) => label.test(x.textContent ?? ''));
   const i = l?.querySelector('input');
@@ -93,7 +93,8 @@ describe('F45 Compare view', () => {
     expect(reasons(items[0])).toEqual(['amount_unknown', 'quantity_unknown', 'total_unknown']);
     expect(reasons(items[1])).toEqual(['billing_differs']);
     expect(items[0]?.textContent).toContain('An amount is not known');
-    expect(items[0]?.textContent).toContain('recurring charge');
+    expect(items[0]?.textContent).toContain('the price that repeats');
+    expect(items[0]?.textContent).not.toMatch(/recurring charge|follow-on|fixedCharges|recurring\b(?! every)/);
     expect(items[0]?.textContent).not.toMatch(/\$0\.00|\$9\.99/); // unknown is never shown as a number
     expect(items[1]?.textContent).toContain('Different billing structure');
     expectFiguresLinked();
@@ -137,10 +138,19 @@ describe('F45 Compare view', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('judge copy: human names only (no slugs), no "page" wording, h2 under the h1', async () => {
+    await act(async () => root.render(<Compare clock={clock} />));
+    const t = host.textContent ?? '';
+    expect(t).not.toMatch(/fictional-[a-z]/);
+    expect(t).toContain('Fictional Fitness Plus — Annual membership');
+    expect(t).not.toMatch(/selected on the page/i);
+    expect([...host.querySelectorAll('h1, h2, h3, h4')].map((h) => h.tagName)).toEqual(['H1', 'H2', 'H2', 'H2']);
+  });
+
   it('deselecting offers updates both lists; a tie in billing structures ranks nothing', async () => {
     await act(async () => root.render(<Compare clock={clock} />));
-    await check(/fictional-meal-box · Intro box/);
-    await check(/fictional-fitness-plus · Annual membership/);
+    await check(/Fictional Meal Box — Intro box/);
+    await check(/Fictional Fitness Plus — Annual membership/);
     // Left: basic annual and one-time box, one each: no most common structure, nothing ranked.
     expect(section(/^Comparable offers$/)?.textContent).toContain('nothing is ranked');
     expect(section(/^Not comparable$/)?.querySelectorAll('[data-reason="billing_differs"]').length).toBe(2);
@@ -175,7 +185,7 @@ describe('F45 Compare view', () => {
     expect(t).toContain('Position 1');
     expect(t).toContain('Tied at position 1');
     expect(t).toContain('Position 3');
-    expect(t).toContain('Different currency: Amounts are in EUR, not USD; no conversion is made. (price due now)');
+    expect(t).toContain('Different currency: Amounts are in EUR, not USD; no conversion is made. (the price due today)');
     expect(expectFiguresLinked().length).toBe(12);
     expect(bannedIn(t)).toEqual([]);
   });

@@ -51,6 +51,14 @@ export const docElement = getter<Document, Element | null>(Document.prototype, '
 export const docBody = getter<Document, HTMLElement | null>(Document.prototype, 'body');
 export const isContentEditable = getter<HTMLElement, boolean>(HTMLElement.prototype, 'isContentEditable');
 export const inputType = getter<HTMLInputElement, string>(HTMLInputElement.prototype, 'type');
+/** ADR-0010 v3.1: read ONLY to test whether a readonly/disabled field holds a letter or digit; never stored or emitted. */
+export const inputValue = getter<HTMLInputElement, string>(HTMLInputElement.prototype, 'value');
+export const inputReadOnly = getter<HTMLInputElement, boolean>(HTMLInputElement.prototype, 'readOnly');
+export const textareaValue = getter<HTMLTextAreaElement, string>(HTMLTextAreaElement.prototype, 'value');
+export const textareaReadOnly = getter<HTMLTextAreaElement, boolean>(HTMLTextAreaElement.prototype, 'readOnly');
+export const textareaDisabled = getter<HTMLTextAreaElement, boolean>(HTMLTextAreaElement.prototype, 'disabled');
+export const imgComplete = getter<HTMLImageElement, boolean>(HTMLImageElement.prototype, 'complete');
+export const imgNaturalWidth = getter<HTMLImageElement, number>(HTMLImageElement.prototype, 'naturalWidth');
 export const inputChecked = getter<HTMLInputElement, boolean>(HTMLInputElement.prototype, 'checked');
 export const inputDisabled = getter<HTMLInputElement, boolean>(HTMLInputElement.prototype, 'disabled');
 export const inputLabels = getter<HTMLInputElement, NodeListOf<HTMLLabelElement> | null>(HTMLInputElement.prototype, 'labels');

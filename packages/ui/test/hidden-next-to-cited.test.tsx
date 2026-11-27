@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
 import { HIDDEN_NEXT_TO_CITED_REASON } from '@sd/domain';
 import { evaluate, testPromise, trueTotal } from '@sd/engine';
-import { BeforeYouPay, CrashTestCard, PackTests, PlainLanguageView, HIDDEN_DEPENDS_HEADLINE, HIDDEN_NEXT_TO_CITED_COPY, beforeYouPayView, decisionView, promiseTestView } from '../src/index.js';
-import { B_NOW, bannedIn, caseBIntent, caseBOffer, caseBPlan, hiddenPriceB, missingPriceB, registryFor } from './cases.js';
+import { BeforeYouPay, CrashTestCard, PackTests, PlainLanguageView, HIDDEN_DEPENDS_HEADLINE, HIDDEN_NEXT_TO_CITED_COPY, UNREAD_CONTENT_COPY, UNREAD_DEPENDS_HEADLINE, beforeYouPayView, decisionView, promiseTestView } from '../src/index.js';
+import { B_NOW, bannedIn, caseBIntent, caseBOffer, caseBPlan, hiddenPriceB, missingPriceB, registryFor, unreadPriceB } from './cases.js';
 
 afterEach(cleanup);
 
@@ -31,6 +31,19 @@ describe('ADR-0010: unknown because of possibly-hidden text next to the cited te
     expect(text).not.toContain('Not stated on the page: the renewal price and schedule');
     expect(text).not.toContain('Whether it renews isn’t stated clearly on the page.');
     expect(text).not.toContain('$119.88');
+    expect(bannedIn(text)).toEqual([]);
+  });
+
+  it('ADR-0010 v3.1: unknown because some page text could not be read → "couldn’t be read", never "hidden" or "not stated"', () => {
+    const c = unreadPriceB();
+    const text = renderAll(c);
+    expect(text).toContain('Can’t rely on the renewal price and schedule: some text on this page couldn’t be read.');
+    expect(text).toContain(UNREAD_CONTENT_COPY);
+    expect(text).toContain('Can’t rely on whether it renews: some text on this page couldn’t be read.');
+    expect(text).not.toContain('may be hidden');
+    expect(text).not.toContain('Not stated on the page: the renewal price and schedule');
+    expect(text).not.toContain('$119.88');
+    expect(decisionView({ decision: c.decision, offer: c.offer, intent: c.intent, exitPlan: c.exitPlan }).headline).toBe(UNREAD_DEPENDS_HEADLINE);
     expect(bannedIn(text)).toEqual([]);
   });
 

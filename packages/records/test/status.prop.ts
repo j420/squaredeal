@@ -54,3 +54,27 @@ describe('F17 property: permutation and duplication invariance', () => {
     }), { numRuns: 50 });
   });
 });
+
+describe('review WP5 property: repeated user reports are idempotent', () => {
+  const receipt = receiptFor('intro');
+  const KINDS = ['CANCEL_REQUEST_OBSERVED', 'CANCEL_EFFECTIVE_OBSERVED'] as const;
+  // Same keying as the panel's userReportEvent: kind + date (or "date_not_given"); fresh id and recording time per click.
+  const report = (kind: (typeof KINDS)[number], occ: number | null, copy: number, i: number): ReceiptEvent => ({
+    id: `evt_r${String(i).padStart(3, '0')}c${String(copy).padStart(3, '0')}`, receiptId: RID, eventType: kind,
+    occurredAt: occ === null ? null : day(occ), observedAt: day(150 + copy), source: 'user_report', evidenceIds: [],
+    amount: null, planLabel: null, dedupeKey: `user:${kind}:${occ === null ? 'date_not_given' : day(occ)}`, supersedes: null,
+  });
+  it('k ≥ 1 copies of each report derive the same flags, cancellation time, deadline and number of entries as one copy', () => {
+    fc.assert(fc.property(fc.array(fc.record({ kind: fc.constantFrom(...KINDS), occ: fc.option(fc.integer({ min: 0, max: 100 }), { nil: null }), copies: fc.integer({ min: 1, max: 4 }) }), { maxLength: 6 }),
+      (specs) => {
+        const once = specs.map((x, i) => report(x.kind, x.occ, 0, i));
+        const many = specs.flatMap((x, i) => Array.from({ length: x.copies }, (_, c) => report(x.kind, x.occ, c, i)));
+        const a = deriveStatus(once, { receipt }), b = deriveStatus(many, { receipt });
+        expect(b.flags).toEqual(a.flags);
+        expect(b.cancelEffectiveAt).toEqual(a.cancelEffectiveAt);
+        expect(b.deadline).toEqual(a.deadline);
+        expect(b.timeline.length + b.timeUnknown.length).toBe(a.timeline.length + a.timeUnknown.length);
+        expect(b.warnings.filter((w) => w.kind === 'dedupe_conflict')).toEqual([]);
+      }), { numRuns: 300 });
+  });
+});

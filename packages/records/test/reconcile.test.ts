@@ -85,8 +85,33 @@ describe('F18 oracle D: (modelConsistency, intentConsistency) pair', () => {
     const noZone = receiptFor('intro', { zone: 'missing' });
     expect(noZone.decision.coverageComplete).toBe(false);
     expect(reconcile(charge(1498, '2027-02-26T18:30:00Z'), noZone)).toMatchObject({ modelConsistency: 'unresolved', reasons: ['model_coverage_incomplete'] });
-    // a same-day exact match is still consistent with the saved model
-    expect(reconcile(charge(1499, '2027-02-26T18:30:00Z'), noZone).modelConsistency).toBe('consistent');
+    // Review WP5 (fail closed on the consistent side): 18:30 UTC is the modeled day in UTC but not in
+    // UTC−12, and the merchant zone is not evidenced → neither "same day" nor "different day".
+    const r = reconcile(charge(1499, '2027-02-26T18:30:00Z'), noZone);
+    expect(r.modelConsistency).toBe('unresolved');
+    expect(r.reasons).toContain('zone_not_evidenced_day_differs');
+    // A whole-day observation that contains the modeled instant holds in every zone → consistent.
+    const day = reconcile({ ...charge(1499, null), at: { precision: 'date', ymd: '2027-02-26', zone: 'UTC' } }, noZone);
+    expect([day.modelConsistency, day.reasons]).toEqual(['consistent', ['matched_modeled_charge']]);
+    // With the zone evidenced, the same instant is the modeled day → consistent (unchanged).
+    expect(reconcile(charge(1499, '2027-02-26T18:30:00Z'), intro).modelConsistency).toBe('consistent');
+  });
+
+  it('review WP5: multi-zone consistency — consistent only if the window holds in every candidate zone', () => {
+    const noZone = receiptFor('intro', { zone: 'missing' });
+    const modeled = noZone.decision.worlds[0]?.cashflows.find((c) => c.id.endsWith('recurring#0'))?.at;
+    expect(modeled).toBe('2027-02-26T10:00:00Z');
+    // 10:00 UTC itself lies in the modeled day in every zone.
+    expect(reconcile(charge(1499, '2027-02-26T10:00:00Z'), noZone).modelConsistency).toBe('consistent');
+    // 23:00 UTC the day before is the modeled day in UTC−12 (23:30 the same day: in UTC+14), not in UTC → unresolved.
+    for (const t of ['2027-02-25T23:00:00Z', '2027-02-26T23:30:00Z']) {
+      const r = reconcile(charge(1499, t), noZone);
+      expect([r.modelConsistency, r.reasons.includes('zone_not_evidenced_day_differs')], t).toEqual(['unresolved', true]);
+    }
+    // Two days away is outside the modeled day in every zone → not explained (coverage gap keeps it unresolved).
+    const far = reconcile(charge(1499, '2027-02-28T12:00:00Z'), noZone);
+    expect(far.modelConsistency).toBe('unresolved');
+    expect(far.reasons).not.toContain('zone_not_evidenced_day_differs');
   });
 
   it('outside the saved horizon → unresolved, not discrepancy', () => {
@@ -172,5 +197,53 @@ describe('F16/F34 Drift Watch (narrow)', () => {
   it('saved terms with unknown recurrence → unresolved', () => {
     const weak = { ...intro, terms: { ...intro.terms, recurring: { kind: 'unknown' as const, missing: 'renewal price', reason: 'not stated' } } };
     expect(driftCheck(snap(1499, '2027-03-01T00:00:00Z'), weak).verdict).toBe('unresolved');
+  });
+});
+
+describe('review WP5: an effective cancellation is an input to reconciliation (F18/F17)', () => {
+  const intro = receiptFor('intro');
+  const known = (at: string) => ({ kind: 'known' as const, at, provenance: 'user_report' as const });
+
+  it('a renewal-amount charge after a reported effective cancellation is a clarification candidate, never "matches terms"', () => {
+    const r = reconcile(charge(1499, '2027-02-26T18:30:00Z'), intro, new Set(), known('2027-02-20T00:00:00Z'));
+    expect([r.modelConsistency, r.reasons, r.matched]).toEqual(['discrepancy', ['after_reported_cancellation', 'no_modeled_charge_matches'], []]);
+    // Without the cancellation the same charge matches the disclosed renewal.
+    expect(reconcile(charge(1499, '2027-02-26T18:30:00Z'), intro).modelConsistency).toBe('consistent');
+  });
+
+  it('a charge before the cancellation still matches; same-day order matters (instant precision)', () => {
+    expect(reconcile(charge(1499, '2027-02-26T18:30:00Z'), intro, new Set(), known('2027-03-10T00:00:00Z')).modelConsistency).toBe('consistent');
+    // cancellation at 08:00, modeled renewal 10:00: an observed 18:30 charge is after it → not explained …
+    expect(reconcile(charge(1499, '2027-02-26T18:30:00Z'), intro, new Set(), known('2027-02-26T08:00:00Z')).reasons).toContain('after_reported_cancellation');
+    // … an observed 07:00 charge happened before the cancellation → explained by the renewal.
+    expect(reconcile(charge(1499, '2027-02-26T07:00:00Z'), intro, new Set(), known('2027-02-26T08:00:00Z')).modelConsistency).toBe('consistent');
+  });
+
+  it('a modeled charge before the cancellation can still explain a charge observed after it (no false claim)', () => {
+    const r = reconcile(charge(999, '2026-12-26T12:00:00Z'), intro, new Set(), known('2026-12-26T11:00:00Z'));
+    // the fixed $9.99 charge is modeled at 10:00, before the 11:00 cancellation
+    expect(r.modelConsistency).toBe('consistent');
+  });
+
+  it('an effective cancellation of unknown time: no later modeled charge explains anything (unresolved); the purchase charge still does', () => {
+    const r = reconcile(charge(1499, '2027-02-26T18:30:00Z'), intro, new Set(), { kind: 'unknown' });
+    expect([r.modelConsistency, r.reasons]).toEqual(['unresolved', ['cancel_effective_time_unknown']]);
+    expect(reconcile(charge(999, '2026-11-26T12:00:00Z'), intro, new Set(), { kind: 'unknown' }).modelConsistency).toBe('consistent');
+  });
+
+  it('a cancellation known only to the day: a modeled charge on that day is unresolved (order unknown), after it is not explained', () => {
+    const day = { kind: 'known' as const, at: '2027-02-26T00:00:00Z', until: '2027-02-27T00:00:00Z', provenance: 'user_report' as const };
+    const same = reconcile(charge(1499, '2027-02-26T18:30:00Z'), intro, new Set(), day);
+    expect([same.modelConsistency, same.reasons]).toEqual(['unresolved', ['same_day_as_reported_cancellation']]);
+    const before = { ...day, at: '2027-02-25T00:00:00Z', until: '2027-02-26T00:00:00Z' };
+    expect(reconcile(charge(1499, '2027-02-26T18:30:00Z'), intro, new Set(), before).reasons).toContain('after_reported_cancellation');
+    const after = { ...day, at: '2027-02-27T00:00:00Z', until: '2027-02-28T00:00:00Z' };
+    expect(reconcile(charge(1499, '2027-02-26T18:30:00Z'), intro, new Set(), after).modelConsistency).toBe('consistent');
+  });
+
+  it('other amounts, currencies, merchants are unaffected by the cancellation input (still unresolved for their own reasons)', () => {
+    const c = known('2027-02-20T00:00:00Z');
+    expect(reconcile({ ...charge(1499, '2027-02-26T18:30:00Z'), amount: money('EUR', 1499n) }, intro, new Set(), c).reasons).toEqual(['currency_mismatch_not_converted']);
+    expect(reconcile({ ...charge(1499, '2027-02-26T18:30:00Z'), merchantKey: 'other-shop' }, intro, new Set(), c).reasons).toEqual(['different_merchant']);
   });
 });

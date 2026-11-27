@@ -4,7 +4,7 @@
  * (never $0); raw enum names, field ids and engine reason strings are never surfaced.
  */
 import {
-  epochSec, instantFromEpochSec, isDeterminate, isHiddenNextToCited, refsOf,
+  epochSec, instantFromEpochSec, isDeterminate, isHiddenNextToCited, isUnreadContent, refsOf,
   type ConstraintId, type DecisionState, type Evidence, type EvidenceRef, type Fact, type Instant, type Intent, type Money, type Offer,
   type OfferOption, type Plan, type TimeRef,
 } from '@sd/domain';
@@ -47,10 +47,17 @@ export function fmtTimeRef(t: TimeRef): string {
 
 /** ADR-0010: an unknown caused by possibly-hidden text on the page is not "not stated". */
 export const HIDDEN_NEXT_TO_CITED_COPY = 'Can’t rely on this: text that may be hidden is on this page.';
+/** ADR-0010 v3.1: the same, caused by a coverage gap (page text the capture could not read). */
+export const UNREAD_CONTENT_COPY = 'Can’t rely on this: some text on this page couldn’t be read.';
+/** Why the page-level downgrade happened, as a clause: hidden text or unread text. */
+export const pageWhy = (f: Fact<unknown> | undefined): string => (isUnreadContent(f) ? 'some text on this page couldn’t be read' : 'text that may be hidden is on this page');
 const factOf = (field: string, offer?: Offer): Fact<unknown> | undefined => (offer ? fieldDescriptors(offer).find((x) => x.id === field)?.fact : undefined);
-/** Some of these fields is unknown only because the page holds possibly-hidden text. */
-const anyHidden = (fields: Iterable<string>, offer?: Offer): boolean => [...fields].some((f) => isHiddenNextToCited(factOf(f, offer)));
+/** The first of these fields that is unknown only because of the page-level rule (hidden or unread text). */
+const firstHidden = (fields: Iterable<string>, offer?: Offer): Fact<unknown> | undefined => [...fields].map((f) => factOf(f, offer)).find((f) => isHiddenNextToCited(f));
+const anyHidden = (fields: Iterable<string>, offer?: Offer): boolean => firstHidden(fields, offer) !== undefined;
 export const HIDDEN_DEPENDS_HEADLINE = 'Depends on something we can’t rely on: text that may be hidden is on this page';
+export const UNREAD_DEPENDS_HEADLINE = 'Depends on something we can’t rely on: some text on this page couldn’t be read';
+const dependsHeadline = (fields: Iterable<string>, offer?: Offer): string => (isUnreadContent(firstHidden(fields, offer)) ? UNREAD_DEPENDS_HEADLINE : HIDDEN_DEPENDS_HEADLINE);
 
 /** Plain label for a reading (interpretation choice) of an ambiguous field, using the offer's alternatives. */
 export function readingText(field: string, altId: string, offer?: Offer): string {
@@ -435,7 +442,7 @@ function coverageChips(d: EngineDecision, offer?: Offer): Chip[] {
         chips.push({ key: `missing:${g.field}`, text: g.field.startsWith('calendar.')
           ? `The page doesn’t settle ${fieldLabel(g.field, offer)}, so results that depend on it aren’t definite.`
           : isHiddenNextToCited(factOf(g.field, offer))
-            ? `Can’t rely on ${fieldLabel(g.field, offer)}: text that may be hidden is on this page.`
+            ? `Can’t rely on ${fieldLabel(g.field, offer)}: ${pageWhy(factOf(g.field, offer))}.`
             : `Not stated on the page: ${fieldLabel(g.field, offer)}.` });
         break;
       case 'conflict': chips.push({ key: `conflict:${g.field}`, text: `The page contradicts itself about ${fieldLabel(g.field, offer)}.` }); break;
@@ -540,7 +547,7 @@ export function decisionView({ decision: d, offer, intent, exitPlan, registry }:
   return {
     state: d.state,
     pill,
-    headline: capOnly(d) ? CAP_HEADLINE : d.state === 'UNRESOLVED' && anyHidden(unknownFields(d), offer) ? HIDDEN_DEPENDS_HEADLINE : pill.headline,
+    headline: capOnly(d) ? CAP_HEADLINE : d.state === 'UNRESOLVED' && anyHidden(unknownFields(d), offer) ? dependsHeadline(unknownFields(d), offer) : pill.headline,
     conditional,
     conditionalLines,
     groups,
@@ -739,7 +746,7 @@ export function exitPlanView(d: EngineDecision, offer?: Offer, registry?: Readon
     headline: d.state === 'SUPPORTED_IN_MODEL'
       ? `${userReport ? `${USER_REPORT_MATCH_WORD} — a plan that works in every modeled case` : 'A plan that works in every modeled case'}${uncompared ? ' for the option shown' : ''}`
       : noPlanForShown ? 'Depends: no plan works for the option shown, and other options weren’t compared'
-        : capOnly(d) ? CAP_HEADLINE : d.state === 'UNRESOLVED' && anyHidden(unknownFields(d), offer) ? HIDDEN_DEPENDS_HEADLINE : pill.headline,
+        : capOnly(d) ? CAP_HEADLINE : d.state === 'UNRESOLVED' && anyHidden(unknownFields(d), offer) ? dependsHeadline(unknownFields(d), offer) : pill.headline,
     plan: ps?.recommended ? planLine(ps.recommended, offer) : null,
     ties: (ps?.ties ?? []).map((p) => planLine(p, offer)),
     latest: latestRequestOf(d, ps?.recommended ?? undefined),
@@ -1272,7 +1279,7 @@ export function plainLanguageView(offer: Offer, optionId?: string): PlainItem[] 
     const kind = fieldKindOf(d.id);
     const quotes = refsOf(d.fact);
     if (quotes.length === 0) {
-      if (d.fact.kind === 'unknown') items.push({ key: d.id, topic: capitalise(fieldLabel(d.id, offer)), quotes, paraphrase: null, doubt: isHiddenNextToCited(d.fact) ? HIDDEN_NEXT_TO_CITED_COPY : 'Not stated on the page.' });
+      if (d.fact.kind === 'unknown') items.push({ key: d.id, topic: capitalise(fieldLabel(d.id, offer)), quotes, paraphrase: null, doubt: isHiddenNextToCited(d.fact) ? (isUnreadContent(d.fact) ? UNREAD_CONTENT_COPY : HIDDEN_NEXT_TO_CITED_COPY) : 'Not stated on the page.' });
       continue;
     }
     const texts = quotes.map((q) => q.quote);
@@ -1335,7 +1342,7 @@ export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decisio
   const opt = optionOf(offer, t.optionId);
   const dueNowHidden = opt !== undefined && (isHiddenNextToCited(opt.dueNow) || isHiddenNextToCited(opt.extraFees) || offer.addOns.some((a) => a.initiallySelected && isHiddenNextToCited(a.amount)));
   const s1 = t.dueNow ? `Today you pay ${fmtMoney(t.dueNow)}.`
-    : dueNowHidden ? 'Can’t rely on today’s charge: text that may be hidden is on this page.'
+    : dueNowHidden ? `Can’t rely on today’s charge: ${pageWhy(opt?.dueNow)}.`
       : 'Today’s charge is unknown: part of it isn’t stated on the page.';
   let s2: string;
   const rec = opt?.recurring;
@@ -1343,7 +1350,7 @@ export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decisio
   if (rec && isDeterminate(rec)) s2 = `Then it renews automatically at ${fmtMoney(rec.value.amount)} ${fmtPeriod(rec.value.period)}, first ${fmtTimeRef(rec.value.first)}, unless cancellation takes effect in time.`;
   else if (fx && isDeterminate(fx)) s2 = `You also commit to ${fx.value.count} more charge${fx.value.count === 1 ? '' : 's'} of ${fmtMoney(fx.value.amount)}, ${fmtPeriod(fx.value.period)}.`;
   else if (rec?.kind === 'not_applicable') s2 = 'It doesn’t renew.';
-  else if (isHiddenNextToCited(rec)) s2 = 'Can’t rely on whether it renews: text that may be hidden is on this page.';
+  else if (isHiddenNextToCited(rec)) s2 = `Can’t rely on whether it renews: ${pageWhy(rec)}.`;
   else s2 = 'Whether it renews isn’t stated clearly on the page.';
   const latest = latestRequestOf(exitPlan, undefined);
   let s3: string;
@@ -1357,7 +1364,7 @@ export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decisio
     statements: [s1, s2, s3],
     cost: t.projectedToHorizon ? `${fmtMoney(t.projectedToHorizon)} if you don’t cancel, up to ${fmtInstantUTC(t.horizon.to)}.`
       : t.projectedRange ? `${fmtMoney(t.projectedRange.min)} to ${fmtMoney(t.projectedRange.max)} if you don’t cancel, up to ${fmtInstantUTC(t.horizon.to)}.`
-        : costHidden ? `Unknown — can’t rely on some charges: text that may be hidden is on this page. Known minimum: ${fmtMoney(t.minimumCommitted)}.`
+        : costHidden ? `Unknown — can’t rely on some charges: ${pageWhy(firstHidden([...t.unknowns, ...fromDecision], offer))}. Known minimum: ${fmtMoney(t.minimumCommitted)}.`
           : `Unknown — some charges aren’t stated clearly. Known minimum: ${fmtMoney(t.minimumCommitted)}.`,
     unknowns: uniq(uniq([...t.unknowns, ...fromDecision]).sort().map((f) => fieldLabel(f, offer))),
     stale: false,

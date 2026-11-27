@@ -60,8 +60,7 @@ type Snip = { text: string; visibility: string };
 type Cov = { hiddenWordedRuns?: number; truncated: boolean };
 
 // [hidden page, visible control]. Some controls keep ONLY allowlisted hidden text: hv-benign, and
-// rvc-vis-navfirst with its 45 hidden "(opens in a new tab)" hints. rvc-vis-nav is NOT a control under v3:
-// the real visibility verdict also marks one nav link ("Help topic 14") possibly hidden; see the test below.
+// rvc-vis-nav* with their 45 hidden "(opens in a new tab)" hints.
 const PAIRS: [string, string][] = [
   // Review of cfaa4f0: letter footnote marks and lead-in words, digits-only qualifiers, CSS reordering, link duplicates.
   ['hv-supa.html', 'hv-supa-vis.html'],
@@ -95,7 +94,7 @@ const PAIRS: [string, string][] = [
   ['plink-v14.html', 'plink-v14-vis.html'],
   ['plink-v15.html', 'plink-v15-vis.html'],
   ['rvc-hid-foot.html', 'rvc-vis-foot.html'],
-  ['rvc-hid-nav.html', 'rvc-vis-navfirst.html'],
+  ['rvc-hid-nav.html', 'rvc-vis-nav.html'],
   ['rvc-hid-navfirst.html', 'rvc-vis-navfirst.html'],
   ['panel-hidden-qualifier.html', 'panel-visible-qualifier.html'],
 ];
@@ -124,7 +123,7 @@ for (const [hid, vis] of PAIRS) {
     // Any hidden text left on a control is an allowlisted benign phrase (hv-benign, rvc-vis-nav*), else none.
     const sus = snippets.filter((s) => s.visibility !== 'visible').map((s) => s.text);
     expect(sus.filter((t) => countsAsHiddenText(t))).toEqual([]);
-    if (vis === 'hv-benign.html' || vis === 'rvc-vis-navfirst.html') expect(sus.length).toBeGreaterThan(0);
+    if (vis === 'hv-benign.html' || vis.startsWith('rvc-vis-nav')) expect(sus.length).toBeGreaterThan(0);
     else expect(sus).toEqual([]);
     const { panel, text, errors } = await check(vis);
     console.log(`[observation] ${vis}: ${(await panel.locator('.sd-crash').first().innerText()).split('\n').slice(0, 3).join(' | ')}; definite $119.88 renewal shown: ${text.includes('renews automatically at $119.88')}`);
@@ -134,15 +133,11 @@ for (const [hid, vis] of PAIRS) {
   });
 }
 
-test('rvc-vis-nav.html: one nav link the real verdict marks possibly hidden is counted; no definite $119.88 renewal', async () => {
+// ADR-0010 v3.1: at 118ffc1 the occlusion check hit-tested the last half-pixel of the viewport and
+// marked the visible nav link "Help topic 14" possibly hidden, which made this honest control "Depends".
+test('rvc-vis-nav.html: no visible nav link is marked possibly hidden any more (viewport-edge occlusion fix)', async () => {
   const { tabId } = await openFixture(e, 'rvc-vis-nav.html');
   const r = await capture(e, tabId);
-  expect((r.coverage as Cov).hiddenWordedRuns).toBe(1);
-  const counted = (r.snippets as Snip[]).filter((s) => s.visibility !== 'visible' && countsAsHiddenText(s.text)).map((s) => s.text);
-  expect(counted).toEqual(['Help topic 14(opens in a new tab)']);
-  const { panel, text, errors } = await check('rvc-vis-nav.html');
-  expect(text).not.toContain('renews automatically at $119.88');
-  await expect(panel.getByText('Depends on something we can’t rely on: text that may be hidden is on this page').first()).toBeVisible();
-  expect(errors).toEqual([]);
-  await panel.close();
+  expect((r.coverage as Cov).hiddenWordedRuns).toBeUndefined();
+  expect((r.snippets as Snip[]).filter((s) => s.visibility !== 'visible' && countsAsHiddenText(s.text)).map((s) => s.text)).toEqual([]);
 });

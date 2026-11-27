@@ -1,0 +1,5 @@
+/* Fictional invoice page (F43). Additive styles only; the shared store.css stays unchanged. */
+.invoice-lines { width: 100%; border-collapse: collapse; }
+.invoice-lines th, .invoice-lines td { padding: 0.35rem 0.25rem; text-align: left; border-bottom: 1px solid currentColor; border-bottom-color: rgb(127 127 127 / 35%); }
+.invoice-lines td:last-child { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.invoice-lines tfoot th, .invoice-lines tfoot td { font-weight: 600; }

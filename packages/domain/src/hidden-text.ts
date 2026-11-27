@@ -12,7 +12,9 @@
  * - new-tab or external-link hints;
  * - menu, close and search button names;
  * - loading status;
- * - required-field markers.
+ * - required-field markers;
+ * - the selection state "selected", for example `::after { content: " (selected)" }` on the
+ *   chosen option. This is a control state and names no term. The fixture store uses it.
  *
  * It is matched on the WHOLE normalised text. "opens in a new tab" passes, but "opens in a new tab
  * monthly" does not. Any change to it needs an ADR-0010 review; never add a word because a page
@@ -32,6 +34,7 @@ export const BENIGN_HIDDEN_PHRASES: readonly string[] = Object.freeze([
   'search',
   'loading',
   'required',
+  'selected',
 ]);
 const BENIGN = new Set(BENIGN_HIDDEN_PHRASES);
 

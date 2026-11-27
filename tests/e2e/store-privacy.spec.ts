@@ -159,3 +159,37 @@ test('no real payment/account collection surface: no forms, no named or enabled 
     await expect(page.locator('a[href], iframe, img, object, embed')).toHaveCount(0);
   }
 });
+
+// ── WP4 (F43): the fictional invoice page under the same gates ────────────────────────────────
+// Skipped with a reason until the integrator routes #v=invoice in main.tsx (after D1).
+test.describe('F43 fictional invoice privacy (WP4)', () => {
+  test.skip(!readFileSync('apps/web/store/src/main.tsx', 'utf8').includes('InvoiceApp'), 'NOT RUN: #v=invoice is not routed in apps/web/store/src/main.tsx yet (integrator change after D1)');
+
+  test('invoice: zero non-local requests, zero CSP violations, no answer key or decision state, no collection surface', async ({ page, context }) => {
+    const external: string[] = [];
+    context.on('request', (r: Request) => { if (!isLocal(r.url())) external.push(r.url()); });
+    const cspErrors: string[] = [];
+    page.on('console', (m) => { if (/Content Security Policy|Trusted Type/i.test(m.text())) cspErrors.push(m.text()); });
+    page.on('pageerror', (e) => cspErrors.push(`pageerror: ${e.message}`));
+    await page.goto(`${srv.storeUrl}#v=invoice&t=2026-12-01T00:00Z`);
+    await expect(page.locator('h1')).toHaveText('Invoice FSB-DEMO-0001');
+    await page.evaluate(() => {
+      (window as unknown as { __csp: string[] }).__csp = [];
+      document.addEventListener('securitypolicyviolation', (e) => (window as unknown as { __csp: string[] }).__csp.push(`${e.violatedDirective} ${e.blockedURI}`));
+    });
+    for (const b of ['+ 1 day', '+ 1 hour', '− 1 day']) await page.getByRole('button', { name: b }).click();
+    await page.locator('#clock-input').fill('2027-03-31T12:00');
+    await expect(page.getByTestId('invoice-meta')).toContainText('to Fri 30 Apr 2027, 12:00 UTC');
+    await page.waitForTimeout(300);
+    expect(external).toEqual([]);
+    expect(await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp)).toEqual([]);
+    expect(cspErrors).toEqual([]);
+    const html = await page.content();
+    expect(html).not.toMatch(/expected|oracle|answer key/i);
+    for (const st of DECISION_STATES) expect(html.includes(st), st).toBe(false);
+    await expect(page.locator('form')).toHaveCount(0);
+    await expect(page.locator('input[name], textarea, a[href], iframe, img, object, embed')).toHaveCount(0);
+    // The only input is the demo clock, in the demo controls (not on the invoice).
+    expect(await page.locator('input').evaluateAll((xs) => xs.map((x) => x.id))).toEqual(['clock-input']);
+  });
+});
