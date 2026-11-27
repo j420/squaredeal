@@ -46,7 +46,7 @@ async function buildVariant(variant) {
   // A9: one THIRD_PARTY_NOTICES.txt for every npm package bundled into this variant (pages + content.js).
   const notices = noticesCollector();
   const input = { panel: join(here, 'panel.html'), sw: join(here, 'src/sw.ts') };
-  if (variant !== 'release') { input['sdk-probe'] = join(here, 'test-pages/sdk-probe.html'); input['nano-harness'] = join(here, 'test-pages/nano-harness.html'); input['records-harness'] = join(here, 'test-pages/records-harness.html'); }
+  if (variant !== 'release') { input['sdk-probe'] = join(here, 'test-pages/sdk-probe.html'); input['nano-harness'] = join(here, 'test-pages/nano-harness.html'); input['records-harness'] = join(here, 'test-pages/records-harness.html'); input['ledger-harness'] = join(here, 'test-pages/ledger-harness.html'); }
   await build({
     root: here, logLevel: 'warn', configFile: false, plugins: [notices.plugin()],
     resolve: { conditions: ['browser', 'import', 'module', 'default'] },

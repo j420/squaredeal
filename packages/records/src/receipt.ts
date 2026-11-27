@@ -11,7 +11,7 @@ import {
   CONSTRAINT_IDS, CurrencySchema, DurationSchema, EvidenceRefSchema, InstantSchema, IntentSchema, MoneySchema,
   factSchema, type Intent, type Offer,
 } from '@sd/domain';
-import type { EngineDecision } from '@sd/engine';
+import { validateInput, type EngineDecision } from '@sd/engine';
 
 export const RECEIPT_DATA_VERSION = 1 as const;
 
@@ -79,8 +79,11 @@ export const PostingDelaySchema = z.discriminatedUnion('kind', [
 ]);
 export type PostingDelay = z.infer<typeof PostingDelaySchema>;
 
+/** Largest saved offer snapshot (canonical JSON characters); larger snapshots are not kept. */
+export const MAX_SAVED_OFFER_CHARS = 256 * 1024;
+
 const MoneyFact = factSchema(MoneySchema);
-export const ReceiptRecordSchema = z.strictObject({
+const ReceiptRecordBase = z.strictObject({
   dataVersion: z.literal(RECEIPT_DATA_VERSION),
   receiptId: ReceiptIdSchema,
   createdAt: InstantSchema,
@@ -105,8 +108,25 @@ export const ReceiptRecordSchema = z.strictObject({
   postingDelay: PostingDelaySchema,
   intent: IntentSchema,
   decision: DecisionSnapshotSchema,
+  /**
+   * The observed offer exactly as checked when the record was saved (F45: lets the user compare
+   * saved offers locally later). Optional: absent on records saved before it existed, and then
+   * such a record is simply not comparable. Stored data is untrusted, so on every read it must pass
+   * the engine's own input validation, match the decision's offer revision and stay within size.
+   */
+  offer: z.custom<Offer>((v) => typeof v === 'object' && v !== null && !Array.isArray(v), { message: 'offer must be an object' }).optional(),
 });
-export type ReceiptRecord = z.infer<typeof ReceiptRecordSchema>;
+export const ReceiptRecordSchema = ReceiptRecordBase.superRefine((r, ctx) => {
+  if (r.offer === undefined) return;
+  let size: number;
+  try { size = JSON.stringify(r.offer).length; } catch { ctx.addIssue({ code: 'custom', path: ['offer'], message: 'offer is not plain data' }); return; }
+  if (size > MAX_SAVED_OFFER_CHARS) { ctx.addIssue({ code: 'custom', path: ['offer'], message: 'offer snapshot too large' }); return; }
+  if ((r.offer as { revision?: unknown }).revision !== r.decision.offerRevision) ctx.addIssue({ code: 'custom', path: ['offer', 'revision'], message: 'offer revision differs from the saved decision' });
+  let issues: string[];
+  try { issues = validateInput({ offer: r.offer, intent: r.intent, now: r.decision.computedAt }); } catch { issues = ['offer failed validation']; }
+  for (const i of issues.slice(0, 8)) ctx.addIssue({ code: 'custom', path: ['offer'], message: i });
+});
+export type ReceiptRecord = z.infer<typeof ReceiptRecordBase>;
 
 /** Narrow an engine decision to the snapshot kept with the receipt (no derived UI data). */
 export function snapshotDecision(d: EngineDecision, zone: string, zoneEvidenced: boolean): DecisionSnapshot {
@@ -180,6 +200,7 @@ export function createReceiptRecord(input: CreateReceiptInput): ReceiptRecord {
     postingDelay: input.postingDelay ?? { kind: 'unknown' },
     intent,
     decision: snapshotDecision(decision, zone, evidencedZone !== null),
+    offer: structuredClone(offer),
   });
   if (!parsed.success) throw new ReceiptInputError(parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`));
   return parsed.data;
