@@ -143,7 +143,8 @@ describe('6 — non-definite violations are "May conflict", listed separately', 
     // The summary list right under that heading (the same sentence also opens its per-case row, F01).
     const list = head.nextElementSibling;
     expect(list?.tagName).toBe('UL');
-    expect([...(list?.children ?? [])].map((li) => li.textContent)).toContain('Modeled total $119.88 is over your budget of $0.00.');
+    // Each item is the sentence followed by its F25 'See the wording' quotes; compare the sentence itself.
+    expect([...(list?.children ?? [])].map((li) => li.firstChild?.textContent)).toContain('Modeled total $119.88 is over your budget of $0.00.');
   });
 });
 
