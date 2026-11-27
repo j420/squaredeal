@@ -204,14 +204,24 @@ const PROBES: { file: string; check: (card: ReturnType<Page['getByTestId']>) => 
     await expect(c.getByTestId('prominence-contrast')).toContainText('renewal terms not measured');
     await expect(c.getByTestId('prominence-contrast')).toContainText('a background other elements may draw');
   } },
+  // The fixed headline is drawn over the <h1> above it, so the ADR-006 check marks the <h1> as
+  // possibly hidden and, since ADR-0010, the "Due today" fact next to it is unreliable: the card then
+  // has no headline amount to compare. Either way it must fail closed: never a headline position or
+  // first-screen figure.
   { file: 'fixed', check: async (c) => {
-    await expect(c.getByTestId('prominence-distance')).toHaveText('Position: not measured for the headline price.');
-    await expect(c.getByTestId('prominence-viewport')).toContainText('Headline price: not measured.');
+    await expect(c).toContainText('did not read an amount due today');
+    await expect(c.getByTestId('prominence-distance')).toHaveCount(0);
+    await expect(c.getByTestId('prominence-viewport')).toHaveCount(0);
+    await expect(c.getByTestId('prominence-size')).toHaveCount(0);
+    await expect(c.getByTestId('prominence-contrast')).toHaveCount(0);
   } },
   // #bbb 9 px renewal text inside the headline paragraph is below the 2:1 visibility floor: a separate
-  // 'suspicious' snippet that can never ground the renewal price, so there is nothing to compare.
+  // 'suspicious' snippet that can never ground the renewal price. Since ADR-0010 it also makes the
+  // headline amount in the same block unreliable, so the card has no amount due today to compare.
   { file: 'same', check: async (c) => {
-    await expect(c.getByTestId('prominence-unavailable')).toHaveText('This check did not read a renewal price on this page, so there is nothing to compare.');
+    await expect(c.getByTestId('prominence-unavailable')).toHaveText('This check did not read an amount due today on this page, so there is nothing to compare.');
+    await expect(c.getByTestId('prominence-size')).toHaveCount(0);
+    await expect(c.getByTestId('prominence-contrast')).toHaveCount(0);
   } },
   // Same page with #999 (visible): one snippet holds both prices, so they are not compared separately.
   { file: 'same2', check: async (c) => {

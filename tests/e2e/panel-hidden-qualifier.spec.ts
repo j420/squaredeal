@@ -29,7 +29,23 @@ async function check(fixture: string, title: string): Promise<{ panel: Page; tex
   await panel.getByRole('button', { name: 'Review requirements' }).click();
   await panel.getByRole('button', { name: 'Confirm requirements' }).click();
   await expect(panel.locator('.sd-crash').first()).toBeVisible({ timeout: 15_000 });
-  return { panel, text: await panel.locator('#root').innerText(), errors };
+  // The panel's own reading of THIS page. The public pack's candidate rows (WP1) quote the pack's
+  // public terms, labelled "From the pack's public terms (not from this page)", and may contain
+  // $119.88; they are not a reading of this page, so they are excluded here and checked separately.
+  const pack = panel.locator('.sd-pack-tests');
+  for (let i = 0; i < await pack.count(); i++) {
+    const t = await pack.nth(i).innerText();
+    if (t.includes('$119.88')) expect(t).toContain('not from this page');
+  }
+  const text = await panel.locator('#root').evaluate((root) => {
+    const c = root.cloneNode(true) as HTMLElement;
+    c.querySelectorAll('.sd-pack-tests').forEach((n) => n.remove());
+    document.body.appendChild(c);
+    const t = c.innerText;
+    c.remove();
+    return t;
+  });
+  return { panel, text, errors };
 }
 
 const HIDDEN = ['panel-hidden-qualifier.html', 'Checkout · Brightline Annual, hidden qualifier (fictional)'] as const;
