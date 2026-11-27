@@ -52,7 +52,7 @@ function assemble(input: EngineInput, query: 'verify' | 'plan', core: Core | nul
     assumptions: [...ASSUMPTIONS],
   };
   if (!core) {
-    return { ...base, state, worlds: [], witnesses: [], coverage: { complete: false, gaps: [] }, missing: [], nextQuestion: null, breakpoints: [], nonMonotone: [], clarifications: [], uncertainty: null, planSearch: null, steps: 0 };
+    return { ...base, state, worlds: [], witnesses: [], coverage: { complete: false, gaps: [] }, missing: [], nextQuestion: null, breakpoints: [], nonMonotone: [], valueBreakpoints: [], valueNonMonotone: [], clarifications: [], uncertainty: null, planSearch: null, steps: 0 };
   }
   const extra: CoverageGap[] = [];
   // Clarifications are ranked only for UNRESOLVED decisions, within the decision's single step
@@ -74,6 +74,8 @@ function assemble(input: EngineInput, query: 'verify' | 'plan', core: Core | nul
     nextQuestion: clarifications[0] ?? null,
     breakpoints: core.breakpoints,
     nonMonotone: core.nonMonotone,
+    valueBreakpoints: core.valueBreakpoints,
+    valueNonMonotone: core.valueNonMonotone,
     clarifications,
     uncertainty: core.uncertainty,
     planSearch: core.planSearch,

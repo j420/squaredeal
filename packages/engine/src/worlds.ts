@@ -1,11 +1,11 @@
 /** Lazy world enumeration for one plan: interpretation × processing-delay atoms, with caps. */
 import type { ConstraintId, CoverageGap } from '@sd/domain';
-import { NeedAlt, NeedDelay, UNLISTED, simulate, type SimCtx } from './cashflow.js';
+import { NeedAlt, NeedDelay, UNLISTED, simulate, type SimCtx, type ValueProbe } from './cashflow.js';
 import type { EngineWorld } from './types.js';
 import { cmpStr } from './util.js';
 
 export type WorldNode =
-  | { kind: 'leaf'; world: EngineWorld }
+  | { kind: 'leaf'; world: EngineWorld; probe?: ValueProbe }
   | { kind: 'interp'; field: string; exhaustive: boolean; children: { altId: string; source: 'wording' | 'hypothesis'; node: WorldNode }[] }
   | { kind: 'env'; atoms: { d: bigint; node: WorldNode }[]; boundaryOffsets: bigint[] }
   | { kind: 'truncated' };
@@ -29,7 +29,7 @@ export function enumerateWorlds(ctx: SimCtx, budget: Budget): Enumeration {
       if (budget.steps > budget.maxSteps) stepCap = true;
       worlds.push(res.world);
       gaps.push(...res.gaps);
-      return { kind: 'leaf', world: res.world };
+      return { kind: 'leaf', world: res.world, probe: res.probe };
     } catch (x) {
       if (x instanceof NeedAlt) {
         const cands = [...x.candidates].sort((a, b) => cmpStr(a.altId, b.altId));

@@ -6,10 +6,10 @@
 import {
   epochSec, isDeterminate, minorOf, money,
   type Cancellation, type CashFlow, type CoverageGap, type Currency, type EvidenceRef, type Fact, type Intent, type Money,
-  type Offer, type OfferAddOn, type OfferOption, type Plan, type TimeRef, type TraceStep,
+  type Offer, type OfferAddOn, type OfferOption, type Plan, type TimeRef, type TraceStep, type Verdict,
 } from '@sd/domain';
 import { calNth, calRef, type CalResult } from './caltime.js';
-import { evaluateConstraints, type AccessState, type Amt } from './constraints.js';
+import { evaluateConstraints, type AccessState, type Amt, type ConstraintInput } from './constraints.js';
 import { addOnField, cancelField, optionField } from './fields.js';
 import { MAX_MINOR, type EngineWorld, type ExitFeeState, type Limits, type UncertainCharge } from './types.js';
 import { at, canonicalRefs, choicesKey, cmpBig, cmpStr, gapKey, sortGaps, sortedChoices, uniqSorted } from './util.js';
@@ -113,7 +113,18 @@ type Resolved<T> =
 type Flow = { id: string; at: bigint; amount: Money; kind: CashFlow['kind']; label: string; refs: EvidenceRef[]; taint?: boolean };
 type Status = 'charged' | 'avoided' | { unk: string[] };
 
-export type SimResult = { world: EngineWorld; gaps: CoverageGap[]; steps: number };
+/**
+ * F04 value probe (internal, never serialised): the world's own constraint verdicts re-evaluated by
+ * the same evaluator with only the intent's budget amount or quantity count changed, plus the values
+ * at which those verdicts can change (the world's known total / lower bound, its quantity).
+ */
+export type ValueProbe = {
+  maxTotal: (minor: bigint) => Verdict;
+  maxTotalCandidates: bigint[];
+  quantity: (n: number) => Verdict;
+  quantityCandidates: number[];
+};
+export type SimResult = { world: EngineWorld; gaps: CoverageGap[]; steps: number; probe: ValueProbe };
 
 class Sim {
   readonly open = new Map<string, 'unknown' | 'conflict' | 'alternatives'>();
@@ -752,12 +763,19 @@ export function simulate(ctx: SimCtx, choices: Readonly<Record<string, string>>,
   const totalAmt = totalUnknowns.length === 0 ? lower : null;
   const toMoney = (a: Amt | null): Money | null => (a === null || a.minor > MAX_MINOR ? null : money(a.currency, a.minor));
 
-  const constraints = evaluateConstraints({
+  const cin: ConstraintInput = {
     intent, currencies: s.currencies, unknownMoneyFields: [...s.unknownMoney].sort(cmpStr), total: totalAmt, lowerBound: lower, totalUnknowns, mitigating,
     recurrence: rec.k === 'val' ? { kind: 'val', field: f('recurring') } : rec.k === 'na' ? { kind: 'na' } : { kind: 'unk', field: rec.field },
     recurringCharged, recurringUnknownDeps, recurringScanGaps, quantity, access, exitFee,
     calendar: { deps: s.calFields(), robustLower, recurringChargedRobust, accessTaint, exitFeeTaint: feeTaint },
-  });
+  };
+  const constraints = evaluateConstraints(cin);
+  const probe: ValueProbe = {
+    maxTotal: (b) => evaluateConstraints({ ...cin, intent: { ...intent, maxTotal: { currency: intent.currency, minor: b.toString() } } }).max_total.verdict,
+    maxTotalCandidates: lower === null ? [] : [lower.minor],
+    quantity: (n) => (intent.quantity === undefined ? 'SAT' : evaluateConstraints({ ...cin, intent: { ...intent, quantity: { ...intent.quantity, n } } }).quantity.verdict),
+    quantityCandidates: quantity?.kind === 'val' ? [quantity.value] : [],
+  };
   // ND-2: a violation resting on the month-end reading is not definite, so it cannot complete
   // coverage either (else a plan query would report NO_SUPPORTED_PLAN on clamping alone).
   if (Object.values(constraints).some((c) => c.verdict === 'VIOL' && c.dependsOnUnknown.includes(MONTH_END_FIELD))) s.gap({ kind: 'missing_field', field: MONTH_END_FIELD });
@@ -784,5 +802,5 @@ export function simulate(ctx: SimCtx, choices: Readonly<Record<string, string>>,
     openFields: [...s.open.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([field, kind]) => ({ field, kind })),
     exitFee,
   };
-  return { world, gaps: sortGaps(s.gaps.values()), steps: s.steps };
+  return { world, gaps: sortGaps(s.gaps.values()), steps: s.steps, probe };
 }

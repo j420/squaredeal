@@ -1,7 +1,8 @@
 /**
  * F13 option-to-discount dependency. Pure. The option's stated amounts are trusted only when the
  * dependency is evidenced absent (not_applicable), not recorded (legacy), or determinate and met by
- * the plan. Otherwise the money-bearing facts are replaced by unknown facts: a discounted price is
+ * the plan. Otherwise the money-bearing facts (due now, fixed series, recurrence — including an
+ * evidenced absence) are replaced by unknown facts: a discounted price is
  * never used as the price of a plan that may not get the discount (unknown is never the discounted
  * amount, and never zero).
  */
@@ -22,9 +23,8 @@ const MONEY_KEYS = ['dueNow', 'fixedCharges', 'recurring'] as const;
 function withUnknownAmounts(o: OfferOption, reason: string): OfferOption {
   const out: OfferOption = { ...o };
   for (const k of MONEY_KEYS) {
-    const f = o[k] as Fact<unknown>;
-    // Evidenced absence stays (a discount condition cannot create a charge the page says does not exist).
-    if (f.kind === 'not_applicable') continue;
+    // Evidenced absence is replaced too: "nothing due" / "no renewal" may itself be the
+    // discounted state ("free with …"), so it is not trusted while the condition is open.
     (out as Record<string, unknown>)[k] = { kind: 'unknown', missing: discountDependencyField(o.id), reason } satisfies Fact<unknown>;
   }
   return out;

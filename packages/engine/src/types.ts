@@ -112,6 +112,34 @@ export type NonMonotone = {
   sequence: { value: string; verdict: Verdict }[];
 };
 
+/**
+ * F04 amount / quantity breakpoint: the value of the intent's budget (minor units of `currency`) or
+ * quantity requirement (`n`, same operator) at which the plan's verdict for that constraint flips,
+ * within one interpretation (worst verdict over that interpretation's processing-delay worlds).
+ * Reported only when the verdict sequence over the probed values is monotone and the flip is exact
+ * (adjacent values one unit apart). `threshold` is the smallest value with the `above` verdict.
+ * Hypothetical values of the confirmed intent only: the intent itself is never changed.
+ */
+export type ValueBreakpoint = {
+  planId: string;
+  interpretation: WorldChoices;
+  param: 'maxTotal' | 'quantity';
+  constraintId: 'max_total' | 'quantity';
+  threshold: string;
+  /** maxTotal: the intent currency; quantity: null. */
+  currency: Money['currency'] | null;
+  below: Verdict;
+  above: Verdict;
+};
+
+export type ValueNonMonotone = {
+  planId: string;
+  interpretation: WorldChoices;
+  param: 'maxTotal' | 'quantity';
+  constraintId: 'max_total' | 'quantity';
+  sequence: { value: string; verdict: Verdict }[];
+};
+
 export type UncertaintyOutcome = { total: Money | null; worldIds: string[]; processingSec: string[] };
 export type UncertaintyGroup = {
   planId: string;
@@ -163,6 +191,9 @@ export type EngineDecision = Omit<Decision, 'worlds'> & {
   worlds: EngineWorld[];
   breakpoints: Breakpoint[];
   nonMonotone: NonMonotone[];
+  /** F04 budget and quantity breakpoints (only for constraints the intent sets). */
+  valueBreakpoints: ValueBreakpoint[];
+  valueNonMonotone: ValueNonMonotone[];
   clarifications: Clarification[];
   uncertainty: Uncertainty | null;
   planSearch: PlanSearch | null;
