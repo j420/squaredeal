@@ -46,8 +46,10 @@ export const PROMISE_NEUTRAL_WORDS: ReadonlySet<string> = new Set([
   'you', 'can', 'and', 'also', 'simply', 'easily', 'just', 'still', 'so', 'then',
   'online', 'in', 'from', 'via', 'through', 'with', 'on', 'your', 'the', 'a', 'our', 'one', 'click', 'clicks', 'few', 'tap', 'taps',
   'account', 'settings', 'page', 'app', 'website', 'profile', 'dashboard', 'seconds', 'minutes', 'yourself', 'self-service',
-  'no', 'commitment', 'commitments', 'contract', 'contracts', 'required', 'needed',
+  'no', 'commitment', 'commitments', 'contract', 'contracts', 'required', 'needed', 'of', 'at', 'by', 'here', 'below',
 ]);
+/** A bare 1–3 digit number is not a qualifier on its own (its unit word — days, months — is not neutral). */
+const neutralToken = (w: string): boolean => PROMISE_NEUTRAL_WORDS.has(w) || /^\d{1,3}$/.test(w);
 
 export type ExtractedPromise = {
   /** Deterministic id: evidence id + ordinal of the promise within it. */
@@ -209,7 +211,7 @@ export function extractPromises(capture: CaptureResult, evidence: readonly Evide
       if (sc.reason) { skip(sc.reason); continue; }
       // Whole sentence, not only the clause: "Cancel whenever, Ontario." puts the qualifier after a comma.
       const otherWords = `${sentence.slice(0, a)} ${sentence.slice(b)}`.toLowerCase().match(/[\p{L}\p{N}'’-]+/gu) ?? [];
-      if (otherWords.some((w) => !PROMISE_NEUTRAL_WORDS.has(w))) { skip('unknown_qualifier'); continue; }
+      if (otherWords.some((w) => !neutralToken(w))) { skip('unknown_qualifier'); continue; }
       if (sentence.length > MAX_QUOTE) { skip('too_long'); continue; }
       const ref = { evidenceId: ev.id, quote: sentence, start: sp.start, end: sp.end };
       if (!checkRef(ref, registry).ok) continue; // defensive: never emit a quote that does not validate

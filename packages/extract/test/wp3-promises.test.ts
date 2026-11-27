@@ -59,3 +59,10 @@ describe('F03 honest negatives and fail-closed qualifiers', () => {
     expect(r.skipped).toEqual([]);
   });
 });
+
+describe('F03 numbers next to the promise', () => {
+  it('a bare number is not a qualifier ("Cancel anytime from page 2 of your account."), but a period is ("… within 30 days")', async () => {
+    expect((await quotes('Cancel anytime from page 2 of your account.')).promises).toHaveLength(1);
+    expect((await quotes('Cancel anytime in 30 days.')).promises).toEqual([]);
+  });
+});
