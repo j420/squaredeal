@@ -136,7 +136,8 @@ function captureStatus(s: PanelState): CaptureStatus {
     case 'capturing': case 'extracting': return { kind: 'capturing' };
     case 'error': return { kind: 'failed', reason: s.message };
     case 'interrupted': return { kind: 'failed', reason: 'the page changed while it was being checked. Check it again.' };
-    case 'ready': return { kind: 'captured', title: s.capture.title || 'Untitled page', capturedAt: s.capture.capturedAt };
+    // F19 (WP8b): a kept result whose page was left is never shown as plainly current.
+    case 'ready': return { kind: s.unobserved === true ? 'unwatched' : 'captured', title: s.capture.title || 'Untitled page', capturedAt: s.capture.capturedAt };
     case 'stale': return { kind: 'changed', title: s.capture.title || 'Untitled page', capturedAt: s.capture.capturedAt };
   }
 }
@@ -231,7 +232,8 @@ export function App({ controller, local, privacy, target, records: inner, clock,
   useEffect(() => { setSave({ kind: 'idle' }); }, [result?.capture.revision]);
 
   // F25: offered only while the shown result is current (phase ready, the page still at its revision).
-  const liveRevision = s.phase === 'ready' && controller.currentRevision === s.capture.revision ? s.capture.revision : null;
+  // F19 (WP8b): not once the checked page was left (nothing there can answer for this revision).
+  const liveRevision = s.phase === 'ready' && s.unobserved !== true && controller.currentRevision === s.capture.revision ? s.capture.revision : null;
   const [showStatus, setShowStatus] = useState<string | null>(null);
   const showSeq = useRef(0);
   useEffect(() => { showSeq.current++; setShowStatus(null); }, [liveRevision]);

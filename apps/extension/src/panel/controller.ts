@@ -127,6 +127,13 @@ export type PanelState =
       /** F03: one engine testPromise result per extracted promise sentence (max 3); [] = none found; null = not run. */
       promiseTests: PromiseTest[] | null;
       hunt: HuntState;
+      /**
+       * F19 (WP8b, ADR-0012): true once the checked document was left (navigation, reload, back or
+       * tab close) AFTER the check finished. The result is kept for F08's Evidence Hunter, but
+       * nothing watches that page any more, so it must never be presented as current. Only a fresh
+       * check() resets it; it survives intent changes and Evidence Hunter selections.
+       */
+      unobserved?: boolean;
     };
 
 export type ControllerDeps = {
@@ -286,6 +293,17 @@ export class PanelController {
     }
   }
 
+  /**
+   * F19 (WP8b): the checked document was left after the check finished (a page-left notice for the
+   * accepted revision, which the panel does not forward as a change in phase ready/stale; see
+   * page-left-filter.ts). Keep the result and the hunt, but mark it no longer observed. Does not
+   * bump the run (no check is in flight to discard) and never makes a result more definite.
+   */
+  markUnobserved(): void {
+    const s = this.#state;
+    if ((s.phase === 'ready' || s.phase === 'stale') && s.unobserved !== true) this.#set({ ...s, unobserved: true });
+  }
+
   /** User-initiated check of the current page. */
   async check(): Promise<void> {
     const run = ++this.#run;
@@ -332,7 +350,7 @@ export class PanelController {
     this.#answers = [];
     const hunt: HuntState = { checkout: capture, applied: [], busy: false, pending: null, last: null };
     const base = { capture, offer: compiled.offer, evidence: compiled.evidence, extraction, intent: this.#intent, cancelAt: null, hunt };
-    this.#set({ phase: 'ready', ...base, ...this.#compute(compiled.offer, this.#intent, capture, compiled.evidence) });
+    this.#set({ phase: 'ready', ...base, unobserved: false, ...this.#compute(compiled.offer, this.#intent, capture, compiled.evidence) });
   }
 
   /** Confirmed intent changed or what-if (F02): engine only, no model call. */
@@ -498,7 +516,7 @@ export class PanelController {
     this.#currentRevision = after.capture.revision;
     this.#set({
       phase: 'ready', capture: after.capture, offer, evidence, extraction: RULES_ONLY, intent: s.intent,
-      hunt: { checkout: base, applied, busy: false, pending: null, last }, ...this.#compute(offer, s.intent, after.capture, evidence),
+      hunt: { checkout: base, applied, busy: false, pending: null, last }, unobserved: s.unobserved === true, ...this.#compute(offer, s.intent, after.capture, evidence),
     });
   }
 

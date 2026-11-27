@@ -17,7 +17,7 @@ import { createSelectionOrchestrator } from '../capture/selection-orchestrator.j
 import { createShowOnPageOrchestrator } from '../capture/show-on-page-orchestrator.js';
 import { FIREBASE_CONFIG } from './config.js';
 import { PanelController, type CapturePort, type LocalModelPort } from './controller.js';
-import { forwardRevisionNotice } from './page-left-filter.js';
+import { revisionNoticeAction } from './page-left-filter.js';
 import { loadBundledPackStatus } from './bundled-pack.js';
 import { meteredLocalPort } from './metered-local.js';
 import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
@@ -106,14 +106,17 @@ async function main(): Promise<void> {
   // F01/F23: the bundled pack, re-validated now by the shared importer (null → no pack tests).
   // F26: an expired pack keeps only its identity (shown as out of date); none of its tests are applied.
   const packs = await loadBundledPackStatus(nowInstant()).catch(() => ({ pack: null, expired: null }));
-  // F19 × F08: a page-left notice (pagehide) interrupts a check in flight but keeps a finished result.
+  // F19 × F08: a page-left notice (pagehide) interrupts a check in flight but keeps a finished
+  // result, which is then marked as no longer observed (WP8b, ADR-0012) — never silently current.
   const baseCapture = capturePort(orchestrator, captureTarget);
   let controllerRef: PanelController | null = null;
   const capture: CapturePort = {
     capture: () => baseCapture.capture(),
     onRevisionChanged: (cb) => baseCapture.onRevisionChanged((rev) => {
       const accepted = capturedTab === null ? null : orchestrator.acceptedRevision(capturedTab);
-      if (forwardRevisionNotice(rev, accepted, controllerRef?.state.phase ?? 'idle')) cb(rev);
+      const action = revisionNoticeAction(rev, accepted, controllerRef?.state.phase ?? 'idle');
+      if (action === 'forward') cb(rev);
+      else if (action === 'mark_unobserved') controllerRef?.markUnobserved();
     }),
   };
   const controller = new PanelController({
