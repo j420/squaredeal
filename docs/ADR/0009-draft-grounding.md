@@ -25,6 +25,10 @@ The first filter, `checkDraftGrounded`, was lexical only. After the facts and la
 
 `LOCAL_DRAFT_LINES` lists every line `buildRequestDraft` can produce. These include the four charge phrasings × three outcome sentences, the frame lines and the question lines. The C3 path passes `C3_DRAFT_LINES`, which holds the C3 letter frame plus each C3 template body. That list is written out independently of the C3 renderer, so a renderer change that adds text is rejected rather than trusted.
 
+### Review fixes (WP5 independent review)
+- **Labels are names, never sentences (blocking).** `labelUsable` is an allowlist: letters, single spaces, `&`, `+`, and `-` or `'` between letters. A label may have at most 40 characters and 4 words, no edge spaces, and none of a closed set of statement words (pronouns, auxiliaries, negations such as "never" and "without"), digits, links or banned wording. An unusable merchant label becomes "this merchant". An unusable plan label selects the plan line that has no name. Label slots are positional: the `merchant` slot takes only `labels[0]` and the `plan` slot only `labels[1]`.
+- **Lines are bound to the outcome and facts to their role (non-blocking).** `buildRequestDraft` records `facts.kind` (the computed reconciliation outcome) and `facts.typed` (each grounding string with its role: purchase_date, charge_amount, charge_date or quote). `checkDraftGrounded` then uses only `LOCAL_DRAFT_LINES_BY_KIND[kind]`, so a consistent draft cannot be edited into a "doesn't match" one. Each role slot takes only a fact of its role, so a charge-date slot cannot hold the purchase date and a quoted line holds only a saved quote. A typed fact that is not among the grounding strings is refused.
+
 ### Why whole lines, not a sentence splitter
 A splitter must guess at "$9.99", "e.g.", "Inc." and quoted punctuation, and every wrong guess opens a gap. Matching whole lines against templates needs no splitter. Every sentence in an accepted line is, by construction, a sentence of a fixed template line, because:
 - adding a sentence to a line makes that line unmatchable;

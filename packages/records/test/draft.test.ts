@@ -1,7 +1,7 @@
 /** F37/F20 thin: local template draft from facts only; never accusatory, never ungrounded. */
 import { describe, expect, it } from 'vitest';
 import {
-  BANNED_DRAFT_WORDS, LOCAL_DRAFT_LINES, approveDraft, buildRequestDraft, checkDraftGrounded, checkDraftLexical, isApprovalCurrent, reconcile,
+  BANNED_DRAFT_WORDS, LOCAL_DRAFT_LINES, approveDraft, labelUsable, buildRequestDraft, checkDraftGrounded, checkDraftLexical, isApprovalCurrent, reconcile,
   type ObservedCharge,
 } from '../src/index.js';
 import { QUOTE_INTRO, QUOTE_ONE, receiptFor, usd } from './fixtures.js';
@@ -140,7 +140,8 @@ describe('F20 sentence/line grounding (ADR-0009)', () => {
     const line = 'It appears to match the terms I saved at purchase.';
     expect(reasonOf(d.text.replace(line, `${line} You never disclosed the renewal.`), d.facts)).toMatch(/not a template line/);
     expect(reasonOf(d.text.replace(line, 'It seems to match the terms I saved at purchase.'), d.facts)).toMatch(/not a template line/);
-    expect(reasonOf(d.text.replace(line, "It doesn't match what I saved when I made this purchase."), d.facts)).toBe('ok'); // another template line: still only template text
+    // Review WP5 finding 2: lines are bound to the computed outcome — a consistent draft cannot become a "doesn't match" one.
+    expect(reasonOf(d.text.replace(line, "It doesn't match what I saved when I made this purchase."), d.facts)).toMatch(/not a template line/);
     expect(reasonOf(d.text.replace('Hello,', 'Hello, you never disclosed the renewal,'), d.facts)).toMatch(/not a template line/);
   });
 
@@ -165,7 +166,9 @@ describe('F20 sentence/line grounding (ADR-0009)', () => {
   it('currency and abbreviation punctuation cannot be used to split a sentence into a fact-only one', () => {
     const d = consistent();
     expect(reasonOf(`${d.text}\n"$14.99" e.g. undisclosed.`, d.facts)).toMatch(/not a template line/);
-    expect(reasonOf(`${d.text}\n"$14.99"`, d.facts)).toBe('ok'); // a verbatim fact in quotes and nothing else
+    // A quoted line takes only a saved quote, never another fact role (an amount presented as "the terms").
+    expect(reasonOf(`${d.text}\n"$14.99"`, d.facts)).toMatch(/not a template line/);
+    expect(reasonOf(`${d.text}\n"${QUOTE_INTRO}"`, d.facts)).toBe('ok');
   });
 
   it('fails closed on structure: CR, multi-line facts, empty facts, oversize drafts', () => {
@@ -186,6 +189,60 @@ describe('F20 sentence/line grounding (ADR-0009)', () => {
     expect(named.text).toContain('that I bought from Fictional Streams on');
     expect(named.text).toContain('relates to the plan "Plus monthly", and tell me');
     expect(checkDraftGrounded(host.text, host.facts)).toEqual({ ok: true });
+  });
+
+  it('review WP5 blocking: a label carrying sentences never fills a label slot; the draft falls back to neutral wording', () => {
+    const r = receiptFor('intro');
+    const c = charge(1499, '2027-02-26T15:00:00Z', 'plus_monthly');
+    const evil = [
+      'Plus. You never disclosed the renewal',
+      'You never disclosed the renewal',
+      'Plus monthly" that I never agreed to. "x',
+      'I was charged without consent',
+      'Plus monthly plan with hidden renewal terms',
+      'Plus; you owe me',
+      'renewal was hidden',
+    ];
+    for (const label of evil) {
+      expect(labelUsable(label), label).toBe(false);
+      const asPlan = buildRequestDraft({ ...r, planLabel: label }, { observed: c, result: reconcile(c, r) });
+      expect(asPlan.text, label).toContain('I am writing about the plan I bought from Fictional Streams on 26 Nov 2026 (UTC).');
+      expect(asPlan.text, label).toContain('relates to this plan, and tell me');
+      expect(asPlan.text).not.toMatch(/never|disclosed|consent|owe|hidden|agreed/i);
+      const asMerchant = buildRequestDraft({ ...r, merchantLabel: label }, { observed: c, result: reconcile(c, r) });
+      expect(asMerchant.text, label).toContain('that I bought from this merchant on');
+      expect(asMerchant.text).not.toMatch(/never|disclosed|consent|owe|hidden|agreed/i);
+      // and the checker itself refuses such a label even if a caller supplies it
+      expect(checkDraftGrounded(asPlan.text, { ...asPlan.facts, labels: [asPlan.facts.labels[0] ?? '', label] }).ok, label).toBe(false);
+    }
+    // raw labels with invisible characters or edge spaces are not usable as given (the draft uses the sanitized label)
+    for (const raw of ['Plus\u200b monthly', ' Plus monthly', 'Plus monthly ', 'Plus\nmonthly']) expect(labelUsable(raw), JSON.stringify(raw)).toBe(false);
+    // short display names still work
+    for (const ok of ['Fictional Fitness Plus', 'Plus monthly', 'Annual membership', "Joe's Gym", 'Stream & Co', 'Au-Pair Club']) expect(labelUsable(ok), ok).toBe(true);
+  });
+
+  it('review WP5 non-blocking: outcome swap and fact-role swap are rejected for every outcome', () => {
+    const consistent = draftFor('intro', charge(1499, '2027-02-26T15:00:00Z', 'plus_monthly')).d;
+    const discrepancy = draftFor('intro', charge(1498, '2027-02-26T15:00:00Z', 'plus_monthly')).d;
+    const unresolved = draftFor('intro', charge(1499, null, null)).d;
+    expect([consistent.kind, discrepancy.kind, unresolved.kind]).toEqual(['consistent', 'discrepancy', 'unresolved']);
+    const OUT = {
+      consistent: 'It appears to match the terms I saved at purchase.',
+      discrepancy: "It doesn't match what I saved when I made this purchase.",
+    };
+    // outcome swaps
+    expect(reasonOf(consistent.text.replace(OUT.consistent, OUT.discrepancy), consistent.facts)).toMatch(/not a template line/);
+    expect(reasonOf(discrepancy.text.replace(OUT.discrepancy, OUT.consistent), discrepancy.facts)).toMatch(/not a template line/);
+    expect(reasonOf(discrepancy.text.replace('Could you please explain what this charge is for and which plan it relates to?',
+      'Could you please confirm that this charge relates to this plan, and tell me when the next charge is scheduled?'), discrepancy.facts)).toMatch(/not a template line/);
+    expect(reasonOf(unresolved.text.replace(', and I could not match it to the purchase I saved.', '. It appears to match the terms I saved at purchase.'), unresolved.facts)).toMatch(/not a template line/);
+    // date swap: the purchase date in the charge-date slot, and the charge date as the purchase date
+    expect(reasonOf(consistent.text.replace('$14.99 on 26 Feb 2027 (UTC)', '$14.99 on 26 Nov 2026 (UTC)'), consistent.facts)).toMatch(/not a template line/);
+    expect(reasonOf(consistent.text.replace('that I bought from Fictional Streams on 26 Nov 2026 (UTC)', 'that I bought from Fictional Streams on 26 Feb 2027 (UTC)'), consistent.facts)).toMatch(/not a template line/);
+    // amount ↔ quote and merchant ↔ plan swaps
+    expect(reasonOf(consistent.text.replace('the plan "Plus monthly" that I bought from Fictional Streams', 'the plan "Fictional Streams" that I bought from Plus monthly'), consistent.facts)).toMatch(/not a template line/);
+    // a typed fact that is not among the grounding strings is refused outright
+    expect(reasonOf(consistent.text, { ...consistent.facts, typed: [...(consistent.facts.typed ?? []), { role: 'charge_date', text: '1 Jan 2027 (UTC)' }] })).toBe('typed fact not among the grounding facts');
   });
 
   it('the template allowlist contains no banned wording and no digits', () => {
