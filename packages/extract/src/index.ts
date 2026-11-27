@@ -25,3 +25,7 @@ export {
   classifyCancelStep, CANCEL_STEP_KINDS, CANCEL_STEP_UNKNOWN_REASONS, MAX_CANCEL_STEP_CUES,
   type CancelStepCue, type CancelStepKind, type CancelStepRef, type CancelStepResult, type CancelStepUnknownReason, type KnownCancelStep,
 } from './cancel-step.js';
+export {
+  compareProminence, prominencePair, relativeLuminance, trunc2, wcagContrast,
+  type DistanceComponent, type ProminenceComparison, type ProminencePair, type ProminenceResult, type ProminenceSide, type ProminenceUnavailable, type SizeComponent, type Tri,
+} from './prominence.js';

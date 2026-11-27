@@ -31,6 +31,8 @@
  * checked) whose radios map one-to-one onto the compiled options, with no option claim dropped or
  * cut off. Anything else (including an absent shadow-root count) → false (fail closed).
  * Claims are re-checked here (cite + re-derivation); anything failing is dropped, never trusted.
+ * Possibly-hidden text in the block of, or next to, a cited snippet downgrades every fact citing it
+ * to unknown (ADR-0010): dropping suspicious text never makes a fact more definite.
  */
 import {
   EvidenceSchema, addDuration, calendarDays, calendarMonths, epochSec, isDeterminate, money, normalizeText, refsOf,
@@ -46,6 +48,7 @@ import {
 import { checkCite, groundValue, indexCapture, type CaptureIndex } from './evidence-index.js';
 import { rulesClaims } from './rules.js';
 import { buildScopes } from './scope.js';
+import { HIDDEN_NEXT_TO_CITED, degradeAllFacts, hiddenTextCount } from './hidden-adjacency.js';
 import { candidateQuotes, clauseContext, hasForeignCurrency, lc, moneyTokens, qualifierReason } from './text.js';
 import type { Rejection } from './validate.js';
 
@@ -770,8 +773,9 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
   }
   evidence.sort((a, b) => (idx.byId.get(a.id)?.snippet.order ?? 0) - (idx.byId.get(b.id)?.snippet.order ?? 0) || (a.id < b.id ? -1 : 1));
 
-  const unsupportedList = [...unsupported].sort();
-  const offer: Offer = {
+  // ADR-0010 v3: possibly-hidden text anywhere on the page downgrades every definite fact.
+  const hiddenOnPage = hiddenTextCount(capture) > 0;
+  const draft: Offer = {
     id: `offer_${capture.revision.slice(7, 23)}`,
     revision: capture.revision,
     scope: zone ? { ...scope, zone } : scope,
@@ -779,11 +783,16 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     addOns,
     selectedOptionId,
     optionsComplete: optionsCompleteSignal(capture, idx, uniqueOptions.map((o) => o.labelCite.evidenceId), { optionClaims: src.options.length, optionClaimsDropped }).length === 0
-      && !unsupportedList.includes('selected_option_not_observed'),
+      // WP3 review: possibly-hidden text may itself be an option, so the list is never complete then.
+      && !unsupported.has('selected_option_not_observed') && !hiddenOnPage,
     cancellation,
-    unsupported: unsupportedList,
+    unsupported: [],
     evidenceIds: evidence.map((e) => e.id),
   };
+  const shadow = hiddenOnPage ? degradeAllFacts(draft) : { offer: draft, changed: false };
+  if (hiddenOnPage) unsupported.add(HIDDEN_NEXT_TO_CITED);
+  const unsupportedList = [...unsupported].sort();
+  const offer: Offer = { ...shadow.offer, unsupported: unsupportedList };
   return { offer, evidence, unsupported: unsupportedList, dropped };
 }
 

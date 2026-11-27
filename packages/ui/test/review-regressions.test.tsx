@@ -5,7 +5,8 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import type { Instant } from '@sd/domain';
+import { useState, type ReactNode } from 'react';
+import type { Instant, Intent } from '@sd/domain';
 import { evaluate, planExits } from '@sd/engine';
 import {
   BeforeYouPay, CAP_HEADLINE, CrashTestCard, DecisionFlow, EvidenceQuote, ExitPlan, IntentForm, beforeYouPayView, decisionView,
@@ -232,6 +233,31 @@ describe('a11y — IntentForm focus and confirm-time re-validation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm requirements' }));
     expect(document.activeElement?.getAttribute('role')).toBe('status');
     expect(document.activeElement).not.toBe(document.body);
+  });
+  it('in DecisionFlow, confirming replaces the form; focus moves to the step-2 "Crash test" heading, not <body> (judge walkthrough)', () => {
+    function Host(): ReactNode {
+      const [intent, setIntent] = useState<Intent | null>(null);
+      return <DecisionFlow capture={{ kind: 'none' }} offer={null} intent={intent} decision={null} local={{ kind: 'not_run' }} pack={null} privacyEvents={[]} clock={() => '2026-11-26T00:00:00Z'} onIntentConfirmed={setIntent} />;
+    }
+    render(<Host />);
+    fill();
+    fireEvent.click(screen.getByRole('button', { name: 'Review requirements' }));
+    const confirmBtn = screen.getByRole('button', { name: 'Confirm requirements' });
+    confirmBtn.focus();
+    fireEvent.click(confirmBtn);
+    expect(screen.queryByRole('button', { name: 'Confirm requirements' })).toBeNull();
+    const heading = screen.getByRole('heading', { level: 2, name: /Crash test/ });
+    expect(document.activeElement).toBe(heading);
+    expect(heading.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement).not.toBe(document.body);
+    // Change requirements → the summary (and its button) is replaced by the form: focus moves to the
+    // form's heading, not <body>; confirming again lands on the same step-2 heading.
+    fireEvent.click(screen.getByRole('button', { name: 'Change requirements' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'What you want' }));
+    fill('5.00');
+    fireEvent.click(screen.getByRole('button', { name: 'Review requirements' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm requirements' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { level: 2, name: /Crash test/ }));
   });
   it('Edit returns focus to the Review button', () => {
     render(<IntentForm onConfirm={vi.fn()} clock={() => '2026-11-26T00:00:00Z'} />);

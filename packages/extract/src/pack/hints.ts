@@ -41,6 +41,12 @@ export type CandidateHint = {
   violated: ConstraintId[];
   witnesses: { worldId: string; constraintId: ConstraintId; definite: boolean; conditions: string[] }[];
   materialPairs: string[];
+  /** F01: the condition this candidate changes (anchor, offset, processing, reading), as validated. */
+  variables: ScenarioCandidate['variables'];
+  /** F01: the pack's own evidence for this candidate (validated quotes from its public source text). */
+  evidenceRefs: EvidenceRef[];
+  /** F01: the pack's rationale (validated free text; shown as the pack's assumption, never as a fact). */
+  rationale: string;
 };
 
 export type EngineHints = {
@@ -96,13 +102,18 @@ function anchorInstant(option: OfferOption, anchor: 'purchase' | 'trial_end' | '
   if (anchor === 'purchase') return { at: purchaseAt };
   const rec = isDeterminate(option.recurring) ? resolveRef(option.recurring.value.first, purchaseAt, zone) : null;
   if (anchor === 'trial_end') {
-    const free = isDeterminate(option.dueNow) && minorOf(option.dueNow.value) === 0n;
-    if (!free || rec === null) return { reason: 'offer_has_no_evidenced_trial' };
+    // "No trial" only when the page evidences it (something is charged today, or it states no renewal);
+    // a today's charge or renewal that could not be read is NOT "no trial" (unknown is not absence).
+    if (option.recurring.kind === 'not_applicable' || (isDeterminate(option.dueNow) && minorOf(option.dueNow.value) !== 0n)) return { reason: 'offer_has_no_evidenced_trial' };
+    if (!isDeterminate(option.dueNow) || rec === null) return { reason: 'trial_end_not_evidenced' };
     return { at: rec };
   }
   const fixed = isDeterminate(option.fixedCharges) ? resolveRef(option.fixedCharges.value.first, purchaseAt, zone) : null;
   const cands = [rec, fixed].filter((x): x is Instant => x !== null && x > purchaseAt).sort();
-  return cands[0] !== undefined ? { at: cands[0] } : { reason: 'next_charge_not_evidenced' };
+  if (cands[0] !== undefined) return { at: cands[0] };
+  // Evidenced absence of every further charge is not the same as an unreadable next charge.
+  if (option.recurring.kind === 'not_applicable' && option.fixedCharges.kind === 'not_applicable') return { reason: 'offer_has_no_next_charge' };
+  return { reason: 'next_charge_not_evidenced' };
 }
 
 const ENUMS: Readonly<Record<'effectiveOn' | 'accessEnd' | 'inclusivity', readonly string[]>> = {
@@ -175,7 +186,9 @@ export function packToEngineHints(inp: PackToEngineHintsInput): EngineHints {
     candidateFacts: canMerge ? [] : pack.clauseFacts.map((f) => `${f.key}=${String(f.value)}`),
     state: verify.state,
     exitState: exits.state,
-    baseline: { witnessCount: verify.witnesses.length + exits.witnesses.length, pairs: [...baselinePairs].sort() },
+    // Distinct (modeled case, requirement) failures: the verify and exit-plan runs share plans (e.g.
+    // "never cancel"), so the same world can appear in both and must be counted once.
+    baseline: { witnessCount: new Set([...verify.witnesses, ...exits.witnesses].map((w) => `${w.worldId}|${w.constraintId}`)).size, pairs: [...baselinePairs].sort() },
     candidates: [],
     material: { count: 0, pairs: [] },
   };
@@ -244,12 +257,12 @@ export function packToEngineHints(inp: PackToEngineHintsInput): EngineHints {
     }
     const materialPairs = [...pairs].filter((p) => !baselinePairs.has(p) && !materialSeen.has(p)).sort();
     for (const p of materialPairs) materialSeen.add(p);
-    result.candidates.push({ id: c.id, template: c.template, status: 'tested', reason: null, plan, hypothesisInjected: injected, violated, witnesses, materialPairs });
+    result.candidates.push({ id: c.id, template: c.template, status: 'tested', reason: null, plan, hypothesisInjected: injected, violated, witnesses, materialPairs, variables: c.variables, evidenceRefs: c.evidenceRefs.map((r) => ({ ...r })), rationale: c.rationale });
   }
   result.material = { count: materialSeen.size, pairs: [...materialSeen].sort() };
   return result;
 }
 
 function na(c: ScenarioCandidate, reason: string): CandidateHint {
-  return { id: c.id, template: c.template, status: 'not_applicable', reason, plan: null, hypothesisInjected: [], violated: [], witnesses: [], materialPairs: [] };
+  return { id: c.id, template: c.template, status: 'not_applicable', reason, plan: null, hypothesisInjected: [], violated: [], witnesses: [], materialPairs: [], variables: c.variables, evidenceRefs: c.evidenceRefs.map((r) => ({ ...r })), rationale: c.rationale };
 }

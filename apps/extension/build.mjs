@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { EXTENSION_PAGES_CSP } from './csp.mjs';
 import { sourceHash } from './source-hash.mjs';
 import { buildContent } from './content.build.mjs';
+import { noticesCollector } from '../../scripts/third-party-notices.mjs';
 
 /**
  * Origins of the hosted FICTIONAL test store where the content script may skip the store's own
@@ -42,10 +43,12 @@ async function buildVariant(variant) {
   const config = variant === 'release' ? ownerConfig() : SYNTHETIC_CONFIG;
   if (!config) { console.error('[build] release: BLOCKED — apps/extension/firebase.web-config.local.json not present (owner action).'); return false; }
   rmSync(out, { recursive: true, force: true });
+  // A9: one THIRD_PARTY_NOTICES.txt for every npm package bundled into this variant (pages + content.js).
+  const notices = noticesCollector();
   const input = { panel: join(here, 'panel.html'), sw: join(here, 'src/sw.ts') };
   if (variant !== 'release') { input['sdk-probe'] = join(here, 'test-pages/sdk-probe.html'); input['nano-harness'] = join(here, 'test-pages/nano-harness.html'); input['records-harness'] = join(here, 'test-pages/records-harness.html'); }
   await build({
-    root: here, logLevel: 'warn', configFile: false,
+    root: here, logLevel: 'warn', configFile: false, plugins: [notices.plugin()],
     resolve: { conditions: ['browser', 'import', 'module', 'default'] },
     define: {
       __SD_FIREBASE_CONFIG__: JSON.stringify(config), __SD_DISABLE_HARDENING__: JSON.stringify(variant === 'control'),
@@ -67,7 +70,8 @@ async function buildVariant(variant) {
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   writeFileSync(join(out, 'build-info.json'), JSON.stringify({ variant, sourceHash: sourceHash() }, null, 2) + '\n');
-  await buildContent(out, { harness: variant === 'test', demoStoreOrigins: demoStoreOrigins(variant) });
+  await buildContent(out, { harness: variant === 'test', demoStoreOrigins: demoStoreOrigins(variant), plugins: [notices.plugin()] });
+  notices.write(out, { output: `the Square Deal Chrome extension (${variant} build)` });
   console.log(`[build] ${variant}: ${out}`);
   return true;
 }

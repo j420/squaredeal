@@ -10,7 +10,8 @@
  *   3. Commit the pack JSON (the extension's is apps/extension/src/panel/packs/) and append ONE entry
  *      below: { packId, version, digest, reviewedBy, reviewedAt, note }. Code review of that
  *      diff is the review record.
- *   4. `pnpm test:unit` re-checks manifest well-formedness (packages/extract/test/pack-manifest.test.ts).
+ *   4. `pnpm test:unit` re-checks manifest well-formedness and that each entry matches a committed
+ *      pack file by recomputed digest, id and version (packages/extract/test/pack-manifest.test.ts).
  */
 export type BundledPackEntry = {
   readonly packId: string;

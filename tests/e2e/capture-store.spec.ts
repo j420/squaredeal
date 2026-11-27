@@ -29,8 +29,10 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 600, height: 900 
     // Demo harness UI is never captured on the demo-store origin.
     expect(demoPhrases.length).toBeGreaterThan(0);
     for (const p of demoPhrases) expect(r.snippets.some((s) => s.text.includes(p)), `demo text leaked: ${p}`).toBe(false);
-    // Real checkout text is visible; the only suspicious snippet is the screen-reader-only legend.
-    expect(r.snippets.filter((s) => s.visibility === 'suspicious').map((s) => s.text)).toEqual(['Plan']);
+    // Real checkout text is visible and NOTHING is possibly hidden (ADR-0010 v3: the plan group is named by
+    // its visible heading; it used to have a visually-hidden legend "Plan").
+    expect(r.snippets.filter((s) => s.visibility === 'suspicious').map((s) => s.text)).toEqual([]);
+    expect((r.coverage as { hiddenWordedRuns?: number }).hiddenWordedRuns).toBeUndefined();
     expect(r.coverage.shadowRootsSkipped).toBe(0);
     expect(r.coverage.truncated).toBe(false);
     // Every plan-price snippet in the plan cards belongs to exactly the radio of its card.

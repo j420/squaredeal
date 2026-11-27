@@ -24,6 +24,8 @@ export type IntentFormProps = {
   clock: () => Instant;
   intentId?: string | undefined;
   initial?: Partial<IntentDraft> | undefined;
+  /** Focus the form's heading when it appears (e.g. after "Change requirements" replaced the summary). */
+  focusOnMount?: boolean | undefined;
 };
 
 const POLICIES: RecurrencePolicy[] = ['no_renewal_charge', 'no_auto_enrolment', 'recurring_ok'];
@@ -81,7 +83,7 @@ function build(d: IntentDraft, id: string, now: Instant): Built {
   };
 }
 
-export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initial }: IntentFormProps): ReactNode {
+export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initial, focusOnMount }: IntentFormProps): ReactNode {
   const id = useId();
   const [d, setD] = useState<IntentDraft>({
     budget: '', horizonEnd: '', accessUntil: '', recurrencePolicy: 'no_renewal_charge', quantityOp: 'none', quantityN: '1', ...initial,
@@ -94,6 +96,9 @@ export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initi
   const statusRef = useRef<HTMLParagraphElement>(null);
   const reviewButtonRef = useRef<HTMLButtonElement>(null);
   const prevStage = useRef(stage);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  // Mount only: the button that opened the form is gone, so focus lands on the form, not <body>.
+  useEffect(() => { if (focusOnMount) headingRef.current?.focus(); }, []);
   // Keep keyboard and screen-reader users in place: focus follows each step of the flow.
   useEffect(() => {
     if (prevStage.current === stage) return;
@@ -133,7 +138,7 @@ export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initi
 
   return (
     <section className="sd-card sd-intent" aria-labelledby={`${id}-t`}>
-      <h3 className="sd-card__title" id={`${id}-t`}>What you want</h3>
+      <h3 className="sd-card__title" id={`${id}-t`} ref={headingRef} tabIndex={focusOnMount ? -1 : undefined}>What you want</h3>
       <p className="sd-muted">Only what you enter here is checked. Nothing is saved in this version.</p>
       <div className="sd-field">
         <label htmlFor={`${id}-budget`}>Most you want to pay in total (US dollars, optional)</label>

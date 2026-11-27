@@ -132,7 +132,7 @@ export function CrashTestCard(p: CrashTestCardProps): ReactNode {
           <QuoteList quotes={v.quotes} registry={p.registry} currentRevision={p.currentRevision} onShowOnPage={p.onShowOnPage} />
         </>
       ) : null}
-      {v.state !== 'STALE' && v.state !== 'UNAVAILABLE' ? <PackTests input={p.packTests} /> : null}
+      {v.state !== 'STALE' && v.state !== 'UNAVAILABLE' ? <PackTests input={p.packTests} mainState={v.state} /> : null}
       {v.state !== 'STALE' ? <p className="sd-muted">{v.coverageNote}</p> : null}
       <p className="sd-muted sd-disclaimer">{v.disclaimer}</p>
       {v.modelNotes.length > 0 ? (

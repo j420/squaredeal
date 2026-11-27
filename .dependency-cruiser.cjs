@@ -22,6 +22,11 @@ module.exports = {
       from: { path: '^packages/records/src' }, to: { path: '^packages/(ai-local|ai-cloud|ui)|^apps/|node_modules/(firebase|@firebase)' } },
     { name: 'web-no-local-ai', severity: 'error', comment: 'Hosted web never imports the private local adapter.',
       from: { path: '^apps/web' }, to: { path: '^packages/ai-local' } },
+    { name: 'extension-no-web', severity: 'error', comment: 'The private extension never imports hosted web code (D1 hybrid route, studio, shared Firebase init).',
+      from: { path: '^apps/extension' }, to: { path: '^apps/web' } },
+    { name: 'hybrid-route-public-only', severity: 'error', comment: 'D1 hybrid route (ADR-0008): no private local adapter, no extension code, no records, no test kit, no other page.',
+      from: { path: '^apps/web/(hybrid|shared)' },
+      to: { path: '^apps/extension|^packages/(ai-local|records|testkit)|^apps/web/(store|preview|studio)/' } },
     { name: 'no-circular', severity: 'error', from: {}, to: { circular: true } },
   ],
   options: {

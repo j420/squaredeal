@@ -277,3 +277,48 @@ test('scenario I: a selection that includes visually clipped injected text is re
   expect(errors).toEqual([]);
   await panel.close();
 });
+
+// ADR-0010 v3 (review of cfaa4f0, finding f): hidden text in the selected sentence's paragraph used to be
+// dropped, so the hidden variant was MORE definite than the visible one. Now a source page with possibly-
+// hidden worded text is never applied: "Not used" with the hidden-text reason, and the decision is unchanged.
+for (const mode of ['hidden', 'visible'] as const) {
+  test(`selection on a help page with a qualifier ${mode === 'hidden' ? 'in near-invisible text' : 'in visible text'} is never applied as definite`, async () => {
+    const page = await openStore('trial-annual-c');
+    const { panel, errors } = await openPanel();
+    await checkStore(panel, '');
+    const lab = panel.getByRole('region', { name: 'Try a different cancellation time' });
+    await lab.getByLabel('Don’t cancel').uncheck();
+    await lab.getByRole('spinbutton', { name: 'Hours after purchase' }).fill('130');
+    const crash = panel.locator('.sd-crash').first();
+    await expect(panel.getByText('Next question to check')).toBeVisible();
+    const before = (await crash.innerText()).split('\n').slice(0, 3).join(' | ');
+    const hunt = panel.getByRole('region', { name: 'Find it in the merchant’s terms' });
+    await page.goto(`${SHOP}/u/help/structure.html`);
+    await page.evaluate((m) => {
+      document.title = 'Help · Fictional Fitness Plus (fictional)';
+      const h = document.createElement('h1'); h.textContent = 'Help centre: cancelling';
+      const p1 = document.createElement('p'); p1.id = 'answer';
+      const a = document.createElement('span'); a.id = 'vis'; a.textContent = 'Cancellation takes effect at the time we receive your request.';
+      const q = document.createElement('span'); q.textContent = ' This applies only to requests made by phone during business hours.';
+      if (m === 'hidden') q.style.color = '#f4f4f4';
+      p1.append(a, q);
+      const p2 = document.createElement('p'); p2.textContent = 'You can cancel at any time.';
+      document.body.replaceChildren(h, p1, p2);
+    }, mode);
+    expect(await selectText(page, '#vis')).toBe('Cancellation takes effect at the time we receive your request.');
+    await hunt.getByRole('button', { name: 'Use selected text' }).click();
+    const confirm = hunt.getByRole('group', { name: 'Use this text?' });
+    await expect(confirm).toBeVisible({ timeout: 10_000 });
+    await confirm.getByRole('button', { name: 'Use this text' }).click();
+    await expect(hunt.getByText('Not used:', { exact: false })).toBeVisible({ timeout: 10_000 });
+    const why = await hunt.innerText();
+    const after = (await crash.innerText()).split('\n').slice(0, 3).join(' | ');
+    console.log(`[observation] evidence hunter ${mode}: before=${before} after=${after}`);
+    if (mode === 'hidden') expect(why).toContain('Text that may be hidden is on that page, so Square Deal can’t rely on what it says.');
+    else expect(why).not.toContain('Text that may be hidden');
+    expect(after).toBe(before); // never combined: the decision is unchanged
+    expect(after).not.toContain('Matches');
+    expect(errors).toEqual([]);
+    await panel.close();
+  });
+}

@@ -160,6 +160,8 @@ describe.each(['panel', 'preview'] as const)('%s: Consent Replay follows the cur
     expect(text(r)).not.toContain(REPLAY_COPY.requiredNote);
     expect(text(r)).not.toContain('The page says');
     // The user's words appear only as an evidence quote attributed to them ("Your note"), never as the page's.
+    // Each choice shows one quote with the rest behind "Show N more quotes": expand them all first.
+    for (const b of [...r.querySelectorAll('button')].filter((x) => /^Show \d+ more quotes?$/.test(text(x)))) await click(b);
     const userQuotes = [...r.querySelectorAll('.sd-quote')].filter((q) => text(q.querySelector('.sd-quote__text')).includes('You said:'));
     expect(userQuotes).toHaveLength(1);
     expect(text(userQuotes[0]!.querySelector('.sd-quote__meta'))).toMatch(/^Your note · /);

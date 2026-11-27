@@ -16,10 +16,12 @@
  *  - page-level (not tied to a control) on a page where any heading, notice or other label —
  *    anywhere, before or after — scopes to an audience/region or introduces reviews, or on a page
  *    without radios that shows two or more distinct recurring prices (plan cards);
- *  - in possibly-hidden text or in the user's own notes.
+ *  - in possibly-hidden text, in a snippet with possibly-hidden text in its block or next to it
+ *    (ADR-0010), or in the user's own notes.
  */
 import { checkRef, normalizeText, type CaptureResult, type Evidence, type EvidenceRef, type Snippet } from '@sd/domain';
 import { sentenceSpans } from './text.js';
+import { shadowedEvidence } from './hidden-adjacency.js';
 
 /** Closed set of promise kinds (mirrors @sd/engine PROMISE_KINDS; extract may not import engine). */
 export const PROMISE_PHRASE_KINDS = ['cancel_anytime'] as const;
@@ -179,6 +181,7 @@ function scopeOf(s: Snippet, capture: CaptureResult, byOrder: readonly Snippet[]
 export function extractPromises(capture: CaptureResult, evidence: readonly Evidence[]): PromiseExtraction {
   const registry = new Map(evidence.map((e) => [e.id, e]));
   const snippets = new Map(capture.snippets.map((s) => [s.evidenceId, s]));
+  const shadowed = shadowedEvidence(capture); // ADR-0010 v3: every visible snippet when the page holds counted hidden text
   const byOrder = [...capture.snippets].sort((a, b) => a.order - b.order || (a.evidenceId < b.evidenceId ? -1 : a.evidenceId > b.evidenceId ? 1 : 0));
   const promises: ExtractedPromise[] = [];
   const skipped: PromiseSkip[] = [];
@@ -196,7 +199,7 @@ export function extractPromises(capture: CaptureResult, evidence: readonly Evide
       if (seen.has(key)) continue;
       seen.add(key);
       const skip = (reason: PromiseSkipReason): void => { skipped.push({ evidenceId: ev.id, reason }); };
-      if (ev.visibility !== 'visible' || snippet?.visibility === 'suspicious') { skip('hidden'); continue; }
+      if (ev.visibility !== 'visible' || snippet?.visibility === 'suspicious' || shadowed.has(ev.id)) { skip('hidden'); continue; }
       if (ev.captureMethod === 'user_report' || ev.sourceKind === 'user_report') { skip('user_note'); continue; }
       // Evidence without a captured snippet has no provable page scope: fail closed.
       if (!snippet) { skip('unscoped'); continue; }

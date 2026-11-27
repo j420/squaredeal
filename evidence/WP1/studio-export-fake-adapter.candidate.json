@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "packId": "pk_fictional-fitness-plus-terms-v1",
+  "version": "0.1.0",
+  "scope": {
+    "merchantKey": "fictional-fitness-plus",
+    "observedAt": "2026-11-26T10:00:00Z",
+    "validTo": "2027-11-26T10:00:00Z",
+    "language": "en"
+  },
+  "sourceDocs": [
+    {
+      "docId": "fictional-fitness-plus-terms-v1",
+      "title": "Fictional Fitness Plus — membership terms (synthetic)",
+      "textDigest": "sha256:5243ccbeb726e1dc723387450d0a7c2601a3ce0fe727e787c9689013f7ac71c3",
+      "text": "Fictional Fitness Plus offers a 7-day free trial for new members. Unless cancelled, the membership renews automatically at $119.88 per year when the trial ends. Cancellation requests are processed within 72 hours of receipt. A cancellation takes effect when processing is complete. Members keep access until the end of the current trial or billing period. This plan is offered to customers in the United States only.",
+      "rightsNote": "Synthetic, fictional text written for Square Deal; no real merchant."
+    }
+  ],
+  "clauseFacts": [
+    {
+      "key": "cancellation.effectiveOn",
+      "value": "completion",
+      "ref": {
+        "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+        "quote": "A cancellation takes effect when processing is complete.",
+        "start": 225,
+        "end": 281
+      }
+    },
+    {
+      "key": "cancellation.processingMaxHours",
+      "value": 72,
+      "ref": {
+        "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+        "quote": "Cancellation requests are processed within 72 hours of receipt.",
+        "start": 161,
+        "end": 224
+      }
+    },
+    {
+      "key": "cancellation.accessEnd",
+      "value": "at_period_end",
+      "ref": {
+        "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+        "quote": "Members keep access until the end of the current trial or billing period.",
+        "start": 282,
+        "end": 355
+      }
+    }
+  ],
+  "scenarioCandidates": [
+    {
+      "id": "sc_cancel_timing_9896028e6421c53c",
+      "template": "cancel_timing",
+      "variables": {
+        "requestAnchor": "trial_end",
+        "requestOffsetSec": "-86400",
+        "processingSec": "259200",
+        "hypothesis": null
+      },
+      "evidenceRefs": [
+        {
+          "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+          "quote": "Unless cancelled, the membership renews automatically at $119.88 per year when the trial ends.",
+          "start": 66,
+          "end": 160
+        },
+        {
+          "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+          "quote": "Cancellation requests are processed within 72 hours of receipt.",
+          "start": 161,
+          "end": 224
+        }
+      ],
+      "rationale": "One day before the trial ends with the full stated processing time."
+    },
+    {
+      "id": "sc_cancel_timing_7242ae90df638d67",
+      "template": "cancel_timing",
+      "variables": {
+        "requestAnchor": "trial_end",
+        "requestOffsetSec": "-172800",
+        "processingSec": null,
+        "hypothesis": {
+          "field": "accessEnd",
+          "value": "on_request"
+        }
+      },
+      "evidenceRefs": [
+        {
+          "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+          "quote": "Members keep access until the end of the current trial or billing period.",
+          "start": 282,
+          "end": 355
+        },
+        {
+          "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+          "quote": "Fictional Fitness Plus offers a 7-day free trial for new members.",
+          "start": 0,
+          "end": 65
+        }
+      ],
+      "rationale": "If access ended on request, two days early would cut access."
+    }
+  ],
+  "assumptions": [],
+  "unsupported": [],
+  "createdWith": {
+    "provider": "firebase-ai-logic",
+    "modelId": "fake-model-not-real-inference",
+    "promptVersion": "c1-2026-11-26.1+c2-2026-11-26.1",
+    "generatedAt": "2026-11-26T10:00:00Z"
+  },
+  "reviewState": "candidate",
+  "digest": "sha256:ef1fcfe703eee4854f646813f7d27c3d978ae4a3322271b44f25134eb32eb539"
+}
