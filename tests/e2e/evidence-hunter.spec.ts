@@ -314,7 +314,7 @@ for (const mode of ['hidden', 'visible'] as const) {
     const why = await hunt.innerText();
     const after = (await crash.innerText()).split('\n').slice(0, 3).join(' | ');
     console.log(`[observation] evidence hunter ${mode}: before=${before} after=${after}`);
-    if (mode === 'hidden') expect(why).toContain('Text that may be hidden is on that page, so Square Deal can’t rely on what it says.');
+    if (mode === 'hidden') expect(why).toContain('Text that may be hidden, or that Square Deal can’t read, is on that page, so Square Deal can’t rely on what it says.');
     else expect(why).not.toContain('Text that may be hidden');
     expect(after).toBe(before); // never combined: the decision is unchanged
     expect(after).not.toContain('Matches');
