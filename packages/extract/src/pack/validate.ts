@@ -297,12 +297,21 @@ export function validateScenarioCandidates(output: unknown, doc: PublicDocInput,
 
 
 /**
- * F21 (review): deterministic, model-free relevance of a public document. True when at least one
- * sentence of the document itself matches one of the validator's TOPIC patterns (renewal,
- * cancellation effect/processing, access, region). Model output never enters this decision, so an
- * empty or mis-keyed model answer can never make a relevant document look irrelevant.
+ * F21 relevance-only lexicon (KEYWORD HEURISTIC, review round 3): word stems that mark subscription
+ * terms. Kept separate from the validator TOPIC table, whose broad scope.region words ('only',
+ * 'available', 'customers') appear in almost any document. Each stem must start a word; 'plan' must be a whole word.
+ */
+export const RELEVANCE_STEMS: readonly string[] = ['subscri', 'membership', 'plan', 'recurring', 'billed', 'billing', 'renew', 'auto-renew', 'cancel', 'unsubscrib', 'terminat', 'trial'];
+/** 'plan' only as a whole word (plan / plans), so 'planet' or 'planned' do not count. */
+const WHOLE_WORD_STEMS = new Set(['plan']);
+const RELEVANCE_RE = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${RELEVANCE_STEMS.map((x) => (WHOLE_WORD_STEMS.has(x) ? String.raw`${x}s?(?!\p{L})` : x)).join('|')})`, 'iu');
+
+/**
+ * F21: deterministic, model-free relevance of a public document — true when any word of the
+ * allowlisted text starts with a RELEVANCE_STEMS stem. A keyword heuristic, not understanding:
+ * model output never enters it, so an empty or mis-keyed model answer can never make a relevant
+ * document look irrelevant; a document using none of these words is called not relevant.
  */
 export function documentHasPolicyTerms(text: string): boolean {
-  const topics = Object.values(TOPIC);
-  return text.split(/(?<=[.!?])\s+/).some((sentence) => topics.some((re) => re.test(sentence)));
+  return RELEVANCE_RE.test(text);
 }

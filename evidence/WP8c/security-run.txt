@@ -1,37 +1,37 @@
 
 Running 21 tests using 2 workers
 
-  ✓   2 [security] › tests/security/disarm-content.spec.ts:29:1 › built content.js: one audited write path — CONTENT_FORBIDDEN clean, one dispatchEvent and one checked-setter reference, no click/submit (17ms)
+  ✓   2 [security] › tests/security/disarm-content.spec.ts:29:1 › built content.js: one audited write path — CONTENT_FORBIDDEN clean, one dispatchEvent and one checked-setter reference, no click/submit (18ms)
 [baseline] hosts contacted with NO extension: accounts.google.com
   ✓   3 [security] › tests/security/disarm-content.spec.ts:59:1 › untick + undo on the demo store: zero egress beyond baseline, merchant origin sees only the page load, no submit/beforeunload/click (3.5s)
-  ✓   4 [security] › tests/security/disarm-content.spec.ts:103:1 › ESLint: page-acting constructs are banned in src/content/** except content/action.ts (1.2s)
+  ✓   4 [security] › tests/security/disarm-content.spec.ts:103:1 › ESLint: page-acting constructs are banned in src/content/** except content/action.ts (1.0s)
   ✓   1 [security] › tests/security/content-egress.spec.ts:43:1 › capture + live MutationObserver on canary-laden pages: zero sink hits beyond baseline (TCP+UDP), zero extra merchant-origin requests (4.2s)
 [control] isolated-world outcomes: ["fetch:resolved","beacon:true","img:set","sameorigin:resolved"]
   ✓   6 [security] › tests/security/content-egress.spec.ts:65:1 › CONTROL: deliberate egress from the content-script (ISOLATED) world reaches the sink — the CSP does not protect content scripts (1.9s)
-  ✓   7 [security] › tests/security/content-egress.spec.ts:90:1 › built content.js: self-contained classic IIFE with no network, navigation, postMessage, HTML-sink, DOM-write or eval constructs (32ms)
-  ✓   8 [security] › tests/security/content-egress.spec.ts:118:1 › ESLint: src/content and src/capture are clean, and the content-script bans actually fire on violating code (1.8s)
+  ✓   7 [security] › tests/security/content-egress.spec.ts:90:1 › built content.js: self-contained classic IIFE with no network, navigation, postMessage, HTML-sink, DOM-write or eval constructs (19ms)
+  ✓   8 [security] › tests/security/content-egress.spec.ts:118:1 › ESLint: src/content and src/capture are clean, and the content-script bans actually fire on violating code (1.6s)
 [observation] audit install: ISOLATED wrapped 63 (optional skipped: HTMLElement.prototype.ontouchstart, HTMLElement.prototype.ontouchend, SVGElement.prototype.ontouchstart, SVGElement.prototype.ontouchend, Document.prototype.ontouchstart, Document.prototype.ontouchend, window.ontouchstart, window.ontouchend, MathMLElement.prototype.ontouchstart, MathMLElement.prototype.ontouchend); MAIN wrapped 63
-[observation] ISOLATED-world listener registrations (capture + Buy click): [{"capture":false,"target":"window","type":"pagehide","via":"addEventListener"},{"capture":true,"target":"document","type":"change","via":"addEventListener"}]
+[observation] ISOLATED-world listener registrations (capture + Buy click): [{"capture":false,"target":"window","type":"pagehide","via":"addEventListener"},{"capture":true,"target":"document","type":"change","via":"addEventListener"},{"capture":false,"target":"window","type":"popstate","via":"addEventListener"},{"capture":false,"target":"[object Navigation]","type":"navigatesuccess","via":"addEventListener"}]
 [observation] MAIN-world registrations during capture: []
-  ✓   9 [security] › tests/security/listener-audit.spec.ts:132:1 › capture registers no click/submit/keydown (or other activation) listeners in either world; the store Buy click reaches the page with defaultPrevented=false (314ms)
-  ✓  10 [security] › tests/security/listener-audit.spec.ts:169:1 › CONTROL: deliberate ISOLATED-world registrations (listener with preventDefault, on* properties, on* attribute) are all logged; the page sees defaultPrevented (240ms)
+  ✓   9 [security] › tests/security/listener-audit.spec.ts:132:1 › capture registers no click/submit/keydown (or other activation) listeners in either world; the store Buy click reaches the page with defaultPrevented=false (257ms)
+  ✓  10 [security] › tests/security/listener-audit.spec.ts:169:1 › CONTROL: deliberate ISOLATED-world registrations (listener with preventDefault, on* properties, on* attribute) are all logged; the page sees defaultPrevented (229ms)
 [observation] F25 registrations: ISOLATED +0, MAIN +0
+  ✓  11 [security] › tests/security/listener-audit.spec.ts:198:1 › F25 Show on page registers NO listener of any type in either world (shown, ambiguous and page_changed paths) (233ms)
 [baseline] browser-operational hosts (no extension): accounts.google.com
-  ✓   5 [security] › tests/security/egress.spec.ts:75:3 › manifest › test build carries the exact normative CSP; control build has none (3ms)
-  ✓  11 [security] › tests/security/listener-audit.spec.ts:198:1 › F25 Show on page registers NO listener of any type in either world (shown, ambiguous and page_changed paths) (267ms)
+  ✓   5 [security] › tests/security/egress.spec.ts:75:3 › manifest › test build carries the exact normative CSP; control build has none (2ms)
   ✓  12 [security] › tests/security/egress.spec.ts:88:3 › CONTROL build (no CSP) — proves the harness detects egress › deliberate probes and the raw SDK cloud fallthrough reach the sink (7.5s)
   ✓  13 [security] › tests/security/egress.spec.ts:117:3 › TEST build (normative CSP) — fail-closed private zone (extension pages + service worker) › guarded adapter refuses before the SDK when LanguageModel is missing; zero sink hits (1.4s)
   ✓  14 [security] › tests/security/egress.spec.ts:128:3 › TEST build (normative CSP) — fail-closed private zone (extension pages + service worker) › raw SDK fallthrough is attempted but blocked by CSP (defence in depth); zero sink hits (1.4s)
   ✓  15 [security] › tests/security/egress.spec.ts:141:3 › TEST build (normative CSP) — fail-closed private zone (extension pages + service worker) › all nine CSP-governed egress channels from an extension page are blocked; zero sink hits (2.9s)
   ✓  16 [security] › tests/security/egress.spec.ts:158:3 › TEST build (normative CSP) — fail-closed private zone (extension pages + service worker) › service worker egress is blocked by the same CSP; zero sink hits (1.3s)
 [observation] LanguageModel.availability(text-only) in this Chromium: unavailable
-  ✓  17 [security] › tests/security/egress.spec.ts:175:3 › TEST build (normative CSP) — fail-closed private zone (extension pages + service worker) › records the real LanguageModel availability in this browser (observation, not a pass criterion) (357ms)
+  ✓  17 [security] › tests/security/egress.spec.ts:175:3 › TEST build (normative CSP) — fail-closed private zone (extension pages + service worker) › records the real LanguageModel availability in this browser (observation, not a pass criterion) (335ms)
   ✓  18 [security] › tests/security/egress.spec.ts:189:3 › TEST build — channels the CSP does not govern (navigation, WebRTC) › window.open, chrome.tabs.create, anchor clicks and WebRTC are disabled by runtime hardening; zero TCP/UDP hits (3.4s)
-  ✓  19 [security] › tests/security/egress.spec.ts:207:3 › panel under the strict CSP › renders with zero console errors (Chrome logs CSP violations as console errors) and zero leaks; reports rules-only when unavailable (1.5s)
+  ✓  19 [security] › tests/security/egress.spec.ts:207:3 › panel under the strict CSP › renders with zero console errors (Chrome logs CSP violations as console errors) and zero leaks; reports rules-only when unavailable (1.4s)
 [observation] harness capability in this Chromium: Capability: unavailable
-  ✓  20 [security] › tests/security/egress.spec.ts:227:3 › owner real-Nano harness page (test build) › loads under the production CSP with zero errors and reports the observed capability (872ms)
+  ✓  20 [security] › tests/security/egress.spec.ts:227:3 › owner real-Nano harness page (test build) › loads under the production CSP with zero errors and reports the observed capability (873ms)
 [observation] panel meter after real fetch/img probes: 2 blocked network attempt(s)
   ✓  21 [security] › tests/security/egress.spec.ts:246:3 › F39 privacy meter records CSP-blocked attempts (test build) › egress probes from the panel page are blocked, counted by the meter (≥ 1), and the log holds no URL; zero sink hits (2.0s)
 
-  21 passed (38.8s)
-[run-security] exit 0; 21 listed tests; report .reports/security/report.json bound to source fcf61d9053fd… and the test+control builds
+  21 passed (38.3s)
+[run-security] exit 0; 21 listed tests; report .reports/security/report.json bound to source e72f76176a3f… and the test+control builds
