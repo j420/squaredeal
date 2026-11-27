@@ -138,6 +138,9 @@
 /* Details */
 .sd-details > summary { cursor: pointer; font-size: 13px; font-weight: 600; padding: 4px 0; }
 .sd-details[open] > summary { margin-bottom: 6px; }
+.sd-wording { margin: 2px 0 6px; }
+.sd-wording > summary { cursor: pointer; font-size: 13px; padding: 2px 0; text-decoration: underline; }
+.sd-wording[open] > summary { margin-bottom: 4px; }
 .sd-group { display: grid; gap: 4px; margin-bottom: 8px; }
 
 /* Provenance */

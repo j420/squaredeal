@@ -9,7 +9,8 @@
  *     shown matches the screen (expected kinds live HERE only), nothing on the page is clicked,
  *     focused, typed or navigated by the extension, a record event is added only on an explicit
  *     click, and there is zero egress beyond a no-extension baseline (differential rule, ADR-0004).
- * N7 (on-device classification) is NOT exercised: rules only.
+ * N7 (on-device classification): only its fail-closed path — this Chromium has no on-device model, so
+ * the real guard refuses before any model exists and the panel says so (real Gemini Nano NOT RUN).
  */
 import { test, expect, chromium, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
@@ -264,6 +265,65 @@ test.describe('B. Escape Hatch in the real TEST extension on the fixture shop or
     expect(leaks.map((h) => `${hostOf(h)} ${h.first}`)).toEqual([]);
     const extra = e.fixtures.requests.slice(reqBefore).filter((r) => !/^shop\.sd-fixture\.test\/(store\/|assets\/[A-Za-z0-9_.-]+|panel-honest-trial\.html|fixture\.css|favicon\.ico)$/.test(r));
     expect(extra, 'the merchant origin saw only the page loads themselves').toEqual([]);
+    await panel.close();
+  });
+
+  test('screens read so far (c1 → c3 → c4, then an unknown screen): read order, no total; the unknown screen shows the saved checkout’s own cancellation wording; N7 not available → rules only; zero egress', async () => {
+    test.setTimeout(120_000);
+    const sinkBefore = e.sink.hits.length;
+    const { panel, errors } = await openPanel();
+    const checkout = await openFixture(e, 'panel-honest-trial.html');
+    const checkoutText = (await checkout.page.locator('body').innerText()).replace(/\s+/g, ' ');
+    await pick(panel, 'Checkout · Brightline Annual (fictional)', checkout.tabId);
+    await panel.getByRole('button', { name: 'Check this page' }).click();
+    await expect(panel.getByText('Read: Checkout · Brightline Annual (fictional)')).toBeVisible({ timeout: 15_000 });
+    await panel.getByLabel('Most you want to pay in total (US dollars, optional)').fill('0.00');
+    await panel.getByLabel('Check charges up to (UTC)').fill('2027-12-01T00:00');
+    await panel.getByRole('button', { name: 'Review requirements' }).click();
+    await panel.getByRole('button', { name: 'Confirm requirements' }).click();
+    await panel.getByRole('button', { name: 'Save a record on this device' }).click();
+    await expect(panel.getByRole('region', { name: 'Your record' })).toBeVisible();
+
+    const d = hatch(panel);
+    const seen = d.locator('section', { has: panel.getByRole('heading', { name: 'Screens you have read so far' }) });
+    const said = d.locator('section', { has: panel.getByRole('heading', { name: 'What the checkout page said about cancelling' }) });
+    for (const id of ['c1', 'c3', 'c4'] as const) {
+      const page = await readStoreScreen(panel, hashFor(id));
+      await expect(d.getByText(EXPECT[id].kind, { exact: true })).toBeVisible();
+      await expect(said).toHaveCount(0); // recognised screens never show it
+      await page.waitForTimeout(200);
+      expect(await guards(page), id).toEqual(ZERO);
+    }
+    await expect(seen.locator('li')).toHaveText([`Appeared to be: ${EXPECT.c1.kind}`, `Appeared to be: ${EXPECT.c3.kind}`, `Appeared to be: ${EXPECT.c4.kind}`]);
+    await expect(seen.getByText('Square Deal only knows the screens you have read; it doesn’t know how many more there are.', { exact: false })).toBeVisible();
+    await expect(seen.locator('ol')).toHaveCount(0);
+
+    // An unrecognised screen on the same site (the store's checkout page).
+    const unknownPage = await readStoreScreen(panel, '#s=trial-annual-a&t=2026-12-01T00%3A00Z&m=none');
+    await expect(d.getByText('I can’t tell — which screen is this?')).toBeVisible();
+    await expect(seen.locator('li')).toHaveText([`Appeared to be: ${EXPECT.c1.kind}`, `Appeared to be: ${EXPECT.c3.kind}`, `Appeared to be: ${EXPECT.c4.kind}`, 'A screen Square Deal didn’t recognise']);
+    expect(await seen.innerText()).not.toMatch(/\d/);
+    const quotes = (await said.locator('q').allInnerTexts()).map((t) => t.trim());
+    console.log(`[observation] saved checkout cancellation quotes: ${JSON.stringify(quotes)}`);
+    expect(quotes.length).toBeGreaterThan(0);
+    // Verbatim from the saved checkout page (panel-honest-trial.html), never paraphrased.
+    for (const q of quotes) expect(checkoutText, q).toContain(q);
+    expect(quotes.some((q) => /processed within 72 hours/.test(q))).toBe(true);
+    // N7: Chromium here has no on-device model, so the guard refuses before any model exists: rules only, said plainly.
+    await expect(d.getByText('The on-device model was not used for this screen (not available on this device, or its answer could not be checked).')).toBeVisible();
+    await expect(d.getByText('Suggestion from the on-device model', { exact: false })).toHaveCount(0);
+    await expect(d.locator('a, [href]')).toHaveCount(0);
+    expect(await d.innerText()).not.toMatch(STEP_COUNT);
+    expect((await d.getByRole('button').allInnerTexts()).map((t) => t.trim())).toEqual(['Read this screen', 'Use my answer']);
+    await unknownPage.waitForTimeout(200);
+    expect(await guards(unknownPage)).toEqual(ZERO);
+
+    const ax = await new AxeBuilder({ page: panel }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    expect(severe(ax.violations as AxeViolation[])).toEqual([]);
+    await panel.waitForTimeout(1500);
+    expect(errors).toEqual([]);
+    const leaks = e.sink.hits.slice(sinkBefore).filter((h) => FORBIDDEN_HOST.test(hostOf(h)) || !BASELINE_HOSTS.has(hostOf(h)) || /Stream Box|Brightline/.test(h.bytes.toString('latin1')));
+    expect(leaks.map((h) => `${hostOf(h)} ${h.first}`)).toEqual([]);
     await panel.close();
   });
 

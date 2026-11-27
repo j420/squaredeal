@@ -45,6 +45,33 @@ export async function checkLocalCapability(g: object = globalThis): Promise<Loca
   }
 }
 
+/** F41 N6 picture check: image + English text in, English text out (the inputs a cropped-image verdict would need). */
+export function imageCreateOptions(): { expectedInputs: ({ type: 'image' } | { type: 'text'; languages: string[] })[]; expectedOutputs: { type: 'text'; languages: string[] }[] } {
+  return { expectedInputs: [{ type: 'image' }, { type: 'text', languages: ['en'] }], expectedOutputs: [{ type: 'text', languages: ['en'] }] };
+}
+
+/**
+ * F41 picture-check availability (capability guard only). Calls LanguageModel.availability() with
+ * image input and NOTHING else: no model object, no session, no download, no image, no page content.
+ * The N6 verdict itself is not built (needs a real multimodal Nano run, G0b); callers use this only
+ * to state that the picture check is unavailable, and keep the measured subset unchanged.
+ */
+export async function checkImageCapability(g: object = globalThis): Promise<LocalCapability> {
+  const lm = languageModelGlobal(g);
+  if (!lm || typeof lm.availability !== 'function') return { state: 'api_missing' };
+  let a: unknown;
+  try { a = await lm.availability(imageCreateOptions()); } catch (e) {
+    return { state: 'error', message: e instanceof Error ? e.name : 'availability_failed' };
+  }
+  switch (a) {
+    case 'available': return { state: 'available' };
+    case 'downloadable': return { state: 'downloadable' };
+    case 'downloading': return { state: 'downloading' };
+    case 'unavailable': return { state: 'unavailable' };
+    default: return { state: 'error', message: 'unexpected_availability_value' };
+  }
+}
+
 /** Only these states permit creating a Firebase model object at all. */
 export function permitsModelCreation(c: LocalCapability): boolean {
   return c.state === 'available' || c.state === 'downloadable' || c.state === 'downloading';

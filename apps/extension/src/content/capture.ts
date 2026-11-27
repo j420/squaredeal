@@ -10,7 +10,13 @@
  *   content → panel : `sd.revisionChanged` (RevisionChangedSchema) after a debounced mutation
  *                     changes the semantic revision, and once on `pagehide` (navigation, reload,
  *                     tab close or bfcache) with a page-left revision keyed to the last captured
- *                     revision (pageLeftRevision), so a check in flight or a shown result goes stale.
+ *                     revision (pageLeftRevision), so a check in flight or a shown result goes stale;
+ *                     and when the document's address (path/query, never the fragment) changes with
+ *                     no semantic change (SPA pushState/back), a domain-separated urlChangedRevision
+ *                     (F19 WP8b, ADR-0012) so the shown result goes STALE.
+ *                     Observation starts only after a successful user-initiated capture and stops
+ *                     for good (until the next capture) once no extension page receives a notice
+ *                     (sendMessage rejects: the panel is closed), so nothing keeps watching unheard.
  *   panel → content : `sd.showOnPage` (ShowOnPageRequestSchema, strict; F25) → reply { status }
  *                     (read-only: sets the document Selection to the unique exact quote and scrolls
  *                     to it, only at the same revision; see show-on-page.ts)
@@ -34,8 +40,8 @@ import { isExcludedDemoNode, snapshot } from './collect.js';
 import { createActionModule } from './action.js';
 import { readSelection } from './selection.js';
 import { showOnPage } from './show-on-page.js';
-import { docElement } from './dom.js';
-import { pageLeftRevision } from './page-left.js';
+import { docElement, docURL } from './dom.js';
+import { pageLeftRevision, urlChangedRevision } from './page-left.js';
 
 /** Build-time constant (content.build.mjs `demoStoreOrigins`); [] unless the build names the store origin. */
 declare const __SD_DEMO_STORE_ORIGINS__: readonly string[];
@@ -67,25 +73,46 @@ function install(): void {
 
   const ownOrigin = chrome.runtime.getURL('');
   let lastRevision: string | null = null;
+  /** The captured document's address without the fragment (compared locally; never sent). */
+  let lastUrl: string | null = null;
+  /** Address changes reported in this document so far (keys urlChangedRevision; never reset, so every notice is fresh). */
+  let urlChanges = 0;
+  /** Bumped on every successful capture, so a stale rejection cannot stop a newer observation. */
+  let epoch = 0;
   let observer: MutationObserver | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let firstPending = 0;
   let interval = MIN_INTERVAL_MS;
   let lastRun = -Infinity;
 
+  // Read-only: the address without its fragment (in-page anchors never change what was read).
+  const urlKey = (): string => { try { return docURL(document).split('#', 1)[0] ?? ''; } catch { return ''; } };
+  // F19 (WP8b): a notice nobody receives means the panel is gone (sendMessage rejects with no
+  // receiving end). Stop observing until the next user-initiated capture: no unheard surveillance.
+  const notify = (revision: string): void => {
+    const msg = RevisionChangedSchema.safeParse({ type: 'sd.revisionChanged', revision });
+    if (!msg.success) return;
+    const mine = epoch;
+    chrome.runtime.sendMessage(msg.data).catch(() => {
+      if (mine !== epoch) return; // a newer capture started observing again; keep it
+      stopObserving();
+      lastRevision = null; lastUrl = null;
+    });
+  };
   const recheck = (): void => {
     timer = null; firstPending = 0;
     if (lastRevision === null) return;
     const t0 = performance.now();
     const rev = snapshot(document, SNAPSHOT_OPTS).revision;
+    const url = urlKey();
     lastRun = performance.now();
     const changed = rev !== lastRevision;
-    interval = changed ? MIN_INTERVAL_MS : Math.min(MAX_INTERVAL_MS, interval * 2);
+    const moved = !changed && url !== lastUrl;
+    interval = changed || moved ? MIN_INTERVAL_MS : Math.min(MAX_INTERVAL_MS, interval * 2);
     interval = Math.max(interval, (lastRun - t0) * COST_FACTOR);
-    if (!changed) return;
-    lastRevision = rev;
-    const msg = RevisionChangedSchema.safeParse({ type: 'sd.revisionChanged', revision: rev });
-    if (msg.success) chrome.runtime.sendMessage(msg.data).catch(() => undefined); // no listener → ignore
+    lastUrl = url;
+    if (changed) { lastRevision = rev; notify(rev); return; }
+    if (moved) notify(urlChangedRevision(lastRevision, ++urlChanges));
   };
   const schedule = (): void => {
     const now = performance.now();
@@ -102,6 +129,11 @@ function install(): void {
     schedule();
   };
   const onChange = (): void => schedule();
+  // F19 (WP8b): same-document address changes (SPA pushState/replaceState, back/forward). Read-only
+  // listeners; none of them navigates. The Navigation API is feature-detected (it sees pushState,
+  // which fires no popstate).
+  const nav = (globalThis as { navigation?: unknown }).navigation;
+  const navTarget = typeof EventTarget === 'function' && nav instanceof EventTarget ? nav : null;
   const startObserving = (): void => {
     if (observer) return;
     const root = docElement(document);
@@ -111,11 +143,15 @@ function install(): void {
       attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'inert', 'open', 'checked', 'selected', 'disabled', 'lang'] });
     // Checkbox/radio/select state changes are property changes that MutationObserver cannot see.
     EventTarget.prototype.addEventListener.call(document, 'change', onChange, true);
+    EventTarget.prototype.addEventListener.call(globalThis, 'popstate', onChange);
+    if (navTarget) EventTarget.prototype.addEventListener.call(navTarget, 'navigatesuccess', onChange);
   };
   const stopObserving = (): void => {
     observer?.disconnect(); observer = null;
     if (timer) { clearTimeout(timer); timer = null; }
     EventTarget.prototype.removeEventListener.call(document, 'change', onChange, true);
+    EventTarget.prototype.removeEventListener.call(globalThis, 'popstate', onChange);
+    if (navTarget) EventTarget.prototype.removeEventListener.call(navTarget, 'navigatesuccess', onChange);
   };
   // F19: leaving the captured document (navigation, reload, close, bfcache) invalidates what the
   // panel holds for it. Sent synchronously in the handler; no new permission. After this the
@@ -173,7 +209,7 @@ function install(): void {
     const checked = CaptureResultSchema.safeParse(result);
     // An invalid self-produced result is a bug: answer null so the panel fails closed (invalid_response).
     sendResponse(checked.success ? checked.data : null);
-    if (checked.success) { lastRevision = snap.revision; action.remember(snap); startObserving(); }
+    if (checked.success) { epoch++; lastRevision = snap.revision; lastUrl = urlKey(); action.remember(snap); startObserving(); }
     return false;
   });
 }

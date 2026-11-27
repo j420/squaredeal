@@ -163,6 +163,82 @@ test('scenario C: a selected help-page clause answers the open cancellation ques
   await panel.close();
 });
 
+test('access question: a selected help-page clause about access resolves it; the same clause about another plan does not', async () => {
+  // F08 (triage 2026-11-27): the ACCESS question. The TEST removes the checkout's own access clause
+  // (synthetic edit standing in for a checkout that does not state it) before the user checks the page.
+  const page = await openStore('trial-annual-a');
+  const ACCESS = 'You keep access until the end of your trial or billing period.';
+  const removed = await page.evaluate((t) => {
+    const el = [...document.querySelectorAll('p, li, dd, span, div')].find((x) => x.childElementCount === 0 && x.textContent?.trim() === t);
+    el?.remove();
+    return el !== undefined && !document.body.innerText.includes(t);
+  }, ACCESS);
+  expect(removed).toBe(true);
+  const { panel, errors } = await openPanel();
+  const select = panel.getByRole('combobox', { name: 'Tab to check' });
+  await panel.getByRole('button', { name: 'Refresh tab list' }).click();
+  await select.selectOption({ label: `${STORE_TITLE} — http://shop.sd-fixture.test` });
+  await panel.getByRole('button', { name: 'Check this page' }).click();
+  await expect(panel.getByText(`Read: ${STORE_TITLE}`)).toBeVisible({ timeout: 15_000 });
+  await panel.getByLabel('Most you want to pay in total (US dollars, optional)').fill('');
+  await panel.getByLabel('Check charges up to (UTC)').fill('2027-12-01T00:00');
+  // The user needs access for a while: access end after cancelling now matters.
+  await panel.getByLabel('I need access until (UTC, optional)').fill('2027-06-01T00:00');
+  await panel.getByRole('button', { name: 'Review requirements' }).click();
+  await panel.getByRole('button', { name: 'Confirm requirements' }).click();
+
+  const hunt = panel.getByRole('region', { name: 'Find it in the merchant’s terms' });
+  await expect(hunt).toBeVisible({ timeout: 15_000 });
+  await expect(hunt).toContainText('when access ends after cancelling');
+  const plain = panel.getByText('Plain-language view of the terms');
+  await plain.click();
+  const terms = async (): Promise<string> => (await panel.locator('main').first().innerText()).replace(/\s+/g, ' ');
+  const before = await terms();
+  const near = (t: string): string => { const i = t.indexOf('access ends after cancelling'); return t.slice(Math.max(0, i - 200), i + 100); };
+  console.log(`[observation] access before: …${near(before)}…`);
+  expect(before).toContain('When access ends after cancelling Not stated on the page.');
+
+  await page.goto(`${SHOP}/u/help/structure.html`);
+  // Negative first: the same sentence about ANOTHER plan of this checkout is not used.
+  await page.evaluate((t) => {
+    document.title = 'Help · Fictional Fitness Plus (fictional)';
+    const h = document.createElement('h1'); h.textContent = 'Help centre: access after cancelling';
+    const p1 = document.createElement('p'); p1.id = 'other'; p1.textContent = `On the Monthly plan: ${t}`;
+    document.body.replaceChildren(h, p1);
+  }, ACCESS);
+  await selectText(page, '#other');
+  await useShown(panel, `On the Monthly plan: ${ACCESS}`);
+  await expect(hunt.getByText('Not used:', { exact: false })).toBeVisible({ timeout: 10_000 });
+  await expect(hunt.getByText('The result is unchanged.')).toBeVisible();
+  await expect(hunt).toContainText('when access ends after cancelling');
+  await expect(panel.locator('.sd-quote', { hasText: ACCESS })).toHaveCount(0);
+
+  // The applicable clause (on a help page that does not also discuss another plan — text around a
+  // selection is read too, so the Monthly paragraph above would block it) answers the access question.
+  await page.evaluate((t) => {
+    const h = document.createElement('h1'); h.textContent = 'Help centre: access after cancelling';
+    const p2 = document.createElement('p'); p2.id = 'answer'; p2.textContent = t;
+    document.body.replaceChildren(h, p2);
+  }, ACCESS);
+  expect(await selectText(page, '#answer')).toBe(ACCESS);
+  await useShown(panel, ACCESS);
+  await expect(hunt.getByText('Used the text shown (from another page on this site):', { exact: false })).toBeVisible({ timeout: 10_000 });
+  await expect(hunt.getByText('It answers: when access ends after cancelling', { exact: false })).toBeVisible();
+  const cited = panel.locator('.sd-quote', { hasText: ACCESS.replace(/\.$/, '') }).first();
+  await expect(cited).toBeVisible();
+  await expect(cited).not.toContainText('Checkout page');
+  await expect(cited).toContainText('Policy page');
+  const after = await terms();
+  console.log(`[observation] access after: …${near(after)}…`);
+  expect(after).not.toContain('When access ends after cancelling Not stated on the page.');
+  expect(after).toMatch(/When access ends after cancelling[^]{0,200}You keep access until the end of your trial or billing period/);
+
+  await panel.waitForTimeout(500);
+  expect(errors).toEqual([]);
+  expectNoEgress(/^shop\.sd-fixture\.test\/(store\/|assets\/[\w-]+\.(js|css)|u\/help\/structure\.html|fixture\.css|favicon\.ico)$/);
+  await panel.close();
+});
+
 test('FutureLab: unticking "Don’t cancel" after the panel clock has moved on still gives a result (no UNAVAILABLE)', async () => {
   // Regression for the scenario C flake: each engine run models a purchase made NOW, while the
   // untick emits the purchase moment the lab was showing. Once the clock had passed that second the
@@ -228,6 +304,10 @@ test('scenario A: a selected clause that contradicts the checkout becomes a conf
   await checkStore(panel, '');
   const hunt = panel.getByRole('region', { name: 'Find it in the merchant’s terms' });
   await expect(hunt).toBeVisible();
+  const crash0 = panel.locator('.sd-crash').first();
+  await expect(crash0).toBeVisible();
+  const beforeA = (await crash0.innerText()).replace(/\s+/g, ' ');
+  console.log(`[observation] scenario A before: ${beforeA.slice(0, 600)}`);
 
   await page.goto(`${SHOP}/u/help/structure.html`);
   await page.evaluate(() => {
@@ -244,7 +324,16 @@ test('scenario A: a selected clause that contradicts the checkout becomes a conf
   await panel.getByText('Plain-language view of the terms').click();
   await expect(panel.locator('.sd-quote', { hasText: 'Cancellation takes effect when processing is complete' }).first()).toBeVisible();
   await expect(panel.locator('.sd-quote', { hasText: 'Cancellation takes effect at the time we receive your request' }).first()).toBeVisible();
-  console.log(`[observation] conflict decision: ${(await crash.innerText()).replace(/\s+/g, ' ').slice(0, 300)}`);
+  const afterA = (await crash.innerText()).replace(/\s+/g, ' ');
+  console.log(`[observation] conflict decision: ${afterA.slice(0, 600)}`);
+  // F08 (triage 2026-11-27): the conflict stays UNRESOLVED. Before, the checkout alone gave a definite
+  // latest safe cancellation time; with two disagreeing sources none is claimed, and the reason says so.
+  expect(beforeA).toMatch(/Latest request that works in every modeled case: \d{1,2} [A-Z][a-z]{2} \d{4}/);
+  expect(beforeA).toContain('Request cancellation any time from');
+  expect(afterA).toContain('Latest request that works in every modeled case: none found');
+  expect(afterA).toContain('because some terms are unclear or the result conflicts');
+  expect(afterA).not.toMatch(/Latest request that works in every modeled case: \d/);
+  expect(afterA).not.toContain('Request cancellation any time from');
 
   await panel.waitForTimeout(500);
   expect(errors).toEqual([]);

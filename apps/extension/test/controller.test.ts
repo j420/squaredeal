@@ -93,6 +93,36 @@ describe('PanelController', () => {
     if (s.phase === 'stale') { expect(s.verify?.state).toBe('STALE'); expect(s.plan).toBeNull(); }
   });
 
+  it('F19 (WP8b): markUnobserved keeps a finished result (phase, verdict, hunt) but flags it no longer observed; a fresh check resets it', async () => {
+    const { d } = deps();
+    const c = new PanelController(d); c.setIntent(confirmed()); await c.check();
+    const before = c.state; if (before.phase !== 'ready') throw new Error(before.phase);
+    expect(before.unobserved).toBe(false);
+    c.markUnobserved();
+    const s = c.state; if (s.phase !== 'ready') throw new Error(s.phase);
+    expect(s.unobserved).toBe(true);
+    expect(s.verify).toEqual(before.verify); // nothing about the verdict changes; only the flag
+    expect(s.hunt).toBe(before.hunt); // F08: the Evidence Hunter is unaffected
+    expect(c.currentRevision).toBe(REV1);
+    c.setIntent(mkIntent({ maxTotal: usd(2000) })); // an intent change never makes it observed again
+    expect((c.state as { unobserved?: boolean }).unobserved).toBe(true);
+    await c.check();
+    const after = c.state; if (after.phase !== 'ready') throw new Error(after.phase);
+    expect(after.unobserved).toBe(false);
+  });
+
+  it('F19 (WP8b): markUnobserved is a no-op with no result, and keeps a STALE result STALE', async () => {
+    const { d, fireRevision } = deps();
+    const c = new PanelController(d);
+    c.markUnobserved();
+    expect(c.state).toEqual({ phase: 'idle' });
+    c.setIntent(confirmed()); await c.check();
+    fireRevision(REV2);
+    c.markUnobserved();
+    const s = c.state; expect(s.phase).toBe('stale');
+    if (s.phase === 'stale') { expect(s.unobserved).toBe(true); expect(s.verify?.state).toBe('STALE'); }
+  });
+
   it('F19: revision change during an in-flight model call discards the late result', async () => {
     let release: (v: InferenceOutcome<unknown>) => void = () => undefined;
     const { d, fireRevision } = deps({}, () => new Promise((r) => { release = r; }));

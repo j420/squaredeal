@@ -7,6 +7,7 @@ export * from './copy.js';
 export * from './format.js';
 export * from './view-model.js';
 export * from './provenance.js';
+export * from './material-refs.js';
 export * from './consent-replay.js';
 export { FormatContext, StatePill, TimeText } from './components/primitives.js';
 export { EvidenceQuote, QuoteList, type EvidenceQuoteProps, type QuoteItem } from './components/EvidenceQuote.js';

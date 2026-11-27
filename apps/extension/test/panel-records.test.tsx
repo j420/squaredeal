@@ -242,6 +242,9 @@ describe('panel step 4: saved record, user reports, reconciliation, reminder, dr
     expect(text(sec)).toContain('Not approved yet.');
     await click(button(sec, 'Approve this text'));
     await vi.waitFor(async () => { await flush(); expect(text(sec)).toContain('Approved and frozen.'); }, WAIT);
+    // F25: the SHA-256 shown is a fingerprint of the exact approved text, never presented as proof of authorship or authenticity.
+    expect(text(sec)).toMatch(/Copy gives exactly this text \(SHA-256 [0-9a-f]{16}…\)/);
+    expect(text(sec)).not.toMatch(/\b(verif\w*|authentic\w*|signed|signature|certif\w*|genuine)\b/i);
     expect(ta.readOnly).toBe(true);
     expect(button(sec, 'Copy').disabled).toBe(false);
     await click(button(sec, 'Edit text'));

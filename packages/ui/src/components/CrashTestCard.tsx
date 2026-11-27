@@ -9,6 +9,8 @@ import type { EngineDecision } from '@sd/engine';
 import { reconcileExpectations } from '@sd/engine';
 import { decisionView, expectationsView, type LineStatus, type Pill } from '../view-model.js';
 import { QuoteList } from './EvidenceQuote.js';
+import { MaterialWording } from './MaterialWording.js';
+import { materialLines } from '../material-refs.js';
 import { PackTests, type PackTestsInput } from './PackTests.js';
 import { Notice, TimeText } from './primitives.js';
 
@@ -46,6 +48,12 @@ export function CrashTestCard(p: CrashTestCardProps): ReactNode {
   const v = decisionView({ decision: p.decision, ...(p.offer ? { offer: p.offer } : {}), ...(p.intent ? { intent: p.intent } : {}), exitPlan: p.exitPlan ?? null, registry: p.registry });
   const id = useId();
   const expectations = p.intent ? expectationsView(reconcileExpectations(p.decision), p.intent, p.decision.state) : [];
+  // F25: the exact wording behind each material line (refs from the engine's own cash flows/facts).
+  const material = materialLines(p.decision, p.offer, p.intent);
+  const wording = (definite: boolean, sentence: string): ReactNode => (
+    <MaterialWording sentence={sentence} quotes={material.find((m) => m.definite === definite && m.sentence === sentence)?.quotes ?? []}
+      registry={p.registry} currentRevision={p.currentRevision} onShowOnPage={p.onShowOnPage} />
+  );
   return (
     <section className={`sd-card sd-crash sd-crash--${v.pill.tone}`} aria-labelledby={`${id}-t`}>
       <header className="sd-card__head">
@@ -85,13 +93,13 @@ export function CrashTestCard(p: CrashTestCardProps): ReactNode {
       {v.conflicts.length > 0 ? (
         <>
           <h4 className="sd-subhead">What conflicts</h4>
-          <ul className="sd-list">{v.conflicts.map((c) => <li key={c}>{c}</li>)}</ul>
+          <ul className="sd-list">{v.conflicts.map((c) => <li key={c}>{c}{wording(true, c)}</li>)}</ul>
         </>
       ) : null}
       {v.possibleConflicts.length > 0 ? (
         <>
           <h4 className="sd-subhead">May conflict — depends on the cases above</h4>
-          <ul className="sd-list">{v.possibleConflicts.map((c) => <li key={c}>{c}</li>)}</ul>
+          <ul className="sd-list">{v.possibleConflicts.map((c) => <li key={c}>{c}{wording(false, c)}</li>)}</ul>
         </>
       ) : null}
       {expectations.length > 0 ? (

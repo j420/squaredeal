@@ -34,9 +34,11 @@ describe('compareProminence', () => {
     const r = compareProminence([head, fine], 'ev_head', 'ev_fine');
     expect(r).toEqual({
       ok: true,
-      headline: { evidenceId: 'ev_head', quote: 'Due today: $0.00', visibility: 'visible', fontPx: 32, contrast: 21, opacity: 1, inInitialViewport: 'yes' },
-      subordinate: { evidenceId: 'ev_fine', quote: 'Then $119.88 per year.', visibility: 'visible', fontPx: 11, contrast: 2.84, opacity: 1, inInitialViewport: 'no' }, // 2.846… truncated
+      headline: { evidenceId: 'ev_head', quote: 'Due today: $0.00', visibility: 'visible', fontPx: 32, fontWeight: null, fontFamily: null, contrast: 21, opacity: 1, inInitialViewport: 'yes' },
+      subordinate: { evidenceId: 'ev_fine', quote: 'Then $119.88 per year.', visibility: 'visible', fontPx: 11, fontWeight: null, fontFamily: null, contrast: 2.84, opacity: 1, inInitialViewport: 'no' }, // 2.846… truncated
       size: { kind: 'known', headlinePx: 32, subordinatePx: 11, ratio: 0.34 },
+      weight: { kind: 'unknown', missing: ['headline', 'subordinate'] },
+      family: { kind: 'unknown', missing: ['headline', 'subordinate'] },
       distance: { kind: 'known', px: 1400, direction: 'below' },
     });
   });
@@ -48,6 +50,20 @@ describe('compareProminence', () => {
     expect(r.ok && r.size).toEqual({ kind: 'known', headlinePx: 24, subordinatePx: 24, ratio: 1 });
     expect(r.ok && [r.headline.contrast, r.subordinate.contrast]).toEqual([21, 21]);
     expect(r.ok && r.distance).toEqual({ kind: 'known', px: 10, direction: 'below' });
+  });
+
+  it('declared font weight and family are their own components and never change the size ratio', () => {
+    const a = sn('a', 'Due today: $0.00', { fontPx: 20, fontWeight: 700, fontFamily: '"Fictional Sans", sans-serif' });
+    const b = sn('b', 'Then $119.88 per year.', { fontPx: 20, fontWeight: 300, fontFamily: '"Fictional Sans", sans-serif' });
+    const r = compareProminence([a, b], 'ev_a', 'ev_b');
+    expect(r.ok && r.size).toEqual({ kind: 'known', headlinePx: 20, subordinatePx: 20, ratio: 1 }); // weight never folded in
+    expect(r.ok && r.weight).toEqual({ kind: 'known', headline: 700, subordinate: 300 });
+    expect(r.ok && r.family).toEqual({ kind: 'known', same: true, headline: '"Fictional Sans", sans-serif', subordinate: '"Fictional Sans", sans-serif' });
+    const c = sn('c', 'Then $119.88 per year.', { fontPx: 20, fontFamily: 'Georgia, serif' });
+    const r2 = compareProminence([a, c], 'ev_a', 'ev_c');
+    expect(r2.ok && r2.weight).toEqual({ kind: 'unknown', missing: ['subordinate'] });
+    expect(r2.ok && r2.family).toMatchObject({ kind: 'known', same: false });
+    expect(JSON.stringify(r2)).not.toMatch(/score|grade|verdict|bold(er)?|lighter/i);
   });
 
   it('above and overlapping positions', () => {

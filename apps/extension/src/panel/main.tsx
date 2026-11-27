@@ -6,7 +6,7 @@
 import { onEgressBlocked } from './boot.js';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { GuardedLocalModel } from '@sd/ai-local';
+import { GuardedLocalModel, checkImageCapability } from '@sd/ai-local';
 import { N1_EXTRACT_PROMPT } from '@sd/extract';
 import { EphemeralRecordStore, openRecordsWithFallback, type RecordStore } from '@sd/records';
 import '@sd/ui/ui.css';
@@ -17,10 +17,10 @@ import { createSelectionOrchestrator } from '../capture/selection-orchestrator.j
 import { createShowOnPageOrchestrator } from '../capture/show-on-page-orchestrator.js';
 import { FIREBASE_CONFIG } from './config.js';
 import { PanelController, type CapturePort, type LocalModelPort } from './controller.js';
-import { forwardRevisionNotice } from './page-left-filter.js';
+import { revisionNoticeAction } from './page-left-filter.js';
 import { loadBundledPackStatus } from './bundled-pack.js';
 import { meteredLocalPort } from './metered-local.js';
-import { capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
+import { cancelStepLocalPort, capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
 import { App, PrivacyLog, type LocalAi, type ShowOnPageApi, type TabChoice, type TabTargetApi } from './App.js';
 import type { DisarmApi } from './DisarmCard.js';
 
@@ -76,6 +76,7 @@ async function main(): Promise<void> {
     get capability() { return model.capability; },
     refreshCapability: () => model.refreshCapability(),
     arm: (onProgress) => model.arm(N1_EXTRACT_PROMPT, onProgress),
+    pictureCapability: () => checkImageCapability(),
   };
 
   // Side panel: chrome.tabs.getCurrent() is undefined. Opened as a tab: it is this tab.
@@ -106,14 +107,17 @@ async function main(): Promise<void> {
   // F01/F23: the bundled pack, re-validated now by the shared importer (null → no pack tests).
   // F26: an expired pack keeps only its identity (shown as out of date); none of its tests are applied.
   const packs = await loadBundledPackStatus(nowInstant()).catch(() => ({ pack: null, expired: null }));
-  // F19 × F08: a page-left notice (pagehide) interrupts a check in flight but keeps a finished result.
+  // F19 × F08: a page-left notice (pagehide) interrupts a check in flight but keeps a finished
+  // result, which is then marked as no longer observed (WP8b, ADR-0012) — never silently current.
   const baseCapture = capturePort(orchestrator, captureTarget);
   let controllerRef: PanelController | null = null;
   const capture: CapturePort = {
     capture: () => baseCapture.capture(),
     onRevisionChanged: (cb) => baseCapture.onRevisionChanged((rev) => {
       const accepted = capturedTab === null ? null : orchestrator.acceptedRevision(capturedTab);
-      if (forwardRevisionNotice(rev, accepted, controllerRef?.state.phase ?? 'idle')) cb(rev);
+      const action = revisionNoticeAction(rev, accepted, controllerRef?.state.phase ?? 'idle');
+      if (action === 'forward') cb(rev);
+      else if (action === 'mark_unobserved') controllerRef?.markUnobserved();
     }),
   };
   const controller = new PanelController({
@@ -128,6 +132,8 @@ async function main(): Promise<void> {
     expiredPack: packs.expired,
   });
   controllerRef = controller;
+  // F36 × N7: same guarded model (ONLY_ON_DEVICE, capability guard), metered like N1 (sizes only, never content).
+  const cancelStepLocal = meteredLocalPort(cancelStepLocalPort(model), privacy.push);
   // Encrypted persistence is not switched on until verified on the owner's Chrome (records report §7):
   // by default records live in memory only and the UI says so. Never plaintext on disk.
   const records = await openRecords();
@@ -153,7 +159,7 @@ async function main(): Promise<void> {
 
   createRoot(root).render(
     <StrictMode>
-      <App controller={controller} local={local} privacy={privacy} target={target} records={records} clock={() => nowInstant()} disarm={disarm} showOnPage={showOnPage} />
+      <App controller={controller} local={local} privacy={privacy} target={target} records={records} clock={() => nowInstant()} disarm={disarm} showOnPage={showOnPage} cancelStepLocal={cancelStepLocal} />
     </StrictMode>,
   );
 }

@@ -5,7 +5,7 @@ import { HIDDEN_NEXT_TO_CITED_REASON, money, type PolicyPack, type ScenarioCandi
 import { buildPack, packToEngineHints, validateCloudClauseFacts, validateScenarioCandidates } from '../src/pack/index.js';
 import { FITNESS, NOW, Q, cancelTiming, engine, fitnessOffer, goodC1, intent, scope } from './pack-fixtures.js';
 
-async function pack(cands: unknown[], over: { merchantKey?: string; validTo?: string } = {}): Promise<PolicyPack> {
+async function pack(cands: unknown[], over: { merchantKey?: string; validTo?: string; version?: string } = {}): Promise<PolicyPack> {
   const f = validateCloudClauseFacts(goodC1(), FITNESS);
   const c = validateScenarioCandidates({ scenarioCandidates: cands }, FITNESS, f.accepted);
   expect(c.verdicts.every((v) => v.ok)).toBe(true);
@@ -87,6 +87,22 @@ describe('packToEngineHints', () => {
     expect(h.candidates.every((c) => c.status === 'not_applicable')).toBe(true);
     const gb = fitnessOffer({ scope: { ...fitnessOffer().scope, region: 'GB' } });
     expect(packToEngineHints({ pack: await pack([]), trust: 'bundled-reviewed', offer: gb, intent: intent(), now: NOW, engine }).applicability).toBe('does_not_apply');
+  });
+
+  it('F25 version scope: a reviewed pack about one terms version never applies to another, and is never "applies" when the offer\'s version is unknown', async () => {
+    const p = await pack([cancelTiming()], { version: 'terms-2026-11' });
+    const other = fitnessOffer({ scope: { ...fitnessOffer().scope, version: 'terms-2026-12' } });
+    const h = packToEngineHints({ pack: p, trust: 'bundled-reviewed', offer: other, intent: intent(), now: NOW, engine });
+    expect(h.applicability).toBe('does_not_apply');
+    expect(h.appliedFacts).toEqual([]);
+    expect(h.candidates.every((c) => c.status === 'not_applicable')).toBe(true);
+    const unstated = packToEngineHints({ pack: p, trust: 'bundled-reviewed', offer: fitnessOffer(), intent: intent(), now: NOW, engine });
+    expect(unstated.applicability).toBe('unknown');
+    expect(unstated.appliedFacts).toEqual([]);
+    const same = fitnessOffer({ scope: { ...fitnessOffer().scope, version: 'terms-2026-11' } });
+    const ok = packToEngineHints({ pack: p, trust: 'bundled-reviewed', offer: same, intent: intent(), now: NOW, engine });
+    expect(ok.applicability).toBe('applies');
+    expect(ok.appliedFacts.length).toBeGreaterThan(0);
   });
 
   it('property: arbitrary imported candidates never change the state and never yield a definite witness', async () => {

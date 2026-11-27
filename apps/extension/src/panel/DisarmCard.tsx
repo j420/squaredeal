@@ -31,8 +31,11 @@ export type DisarmApi = {
 };
 
 type Prepared = { tabId: number; documentId: string | null };
-/** A candidate plus the capture it was computed from (the "before" for verification). */
-type Step = { cand: DisarmCandidate; base: CaptureResult };
+/**
+ * A candidate plus the capture it was computed from (the "before" for verification) and the
+ * ORIGINAL revision: the page as Square Deal first read it, fixed before the untick preview opens.
+ */
+type Step = { cand: DisarmCandidate; base: CaptureResult; origin: string };
 type View =
   | { kind: 'idle' }
   | { kind: 'preview'; op: DisarmOp; step: Step; prepared: Prepared }
@@ -78,6 +81,12 @@ export function DisarmCard({ capture, currentRevision, api }: { capture: Capture
     if (v.op === 'untick' && currentRevision !== null && currentRevision !== cand.revision) {
       setView({ kind: 'refused', op: v.op, reason: 'stale_panel' }); return;
     }
+    // Undo is revalidated against the CURRENT page: the latest revision the panel was told about must
+    // be the verified post-untick state (or, if that change's own notice has not arrived yet, still the
+    // original). Any other revision means the page changed after "Verified": refuse, send nothing.
+    if (v.op === 'retick' && currentRevision !== null && currentRevision !== cand.revision && currentRevision !== v.step.origin) {
+      setView({ kind: 'refused', op: v.op, reason: 'stale_panel' }); return;
+    }
     const minted = api.orchestrator.mint({ ...v.prepared, revision: cand.revision, controlId: cand.controlId, op: v.op });
     setView({ kind: 'working', op: v.op });
     void api.orchestrator.execute(minted.token).then((out) => {
@@ -85,11 +94,11 @@ export function DisarmCard({ capture, currentRevision, api }: { capture: Capture
       if (out.kind === 'unknown') { setView({ kind: 'unknown', op: v.op }); return; }
       const r = out.result;
       if (r.status === 'refused') { setView({ kind: 'refused', op: v.op, reason: r.reason }); return; }
-      const check = verifyObserved(cand, v.op, r, base);
+      const check = verifyObserved(cand, v.op, r, base, v.step.origin);
       // Undo binds to what the page shows NOW; offered whenever our change took effect.
       const undoFrom = (afterControlId: string | null, after: CaptureResult, observed: Money | null): Step | null =>
         v.op === 'untick' && afterControlId
-          ? { cand: { ...cand, controlId: afterControlId, revision: after.revision, totalAfter: observed ?? cand.totalAfter }, base: after }
+          ? { cand: { ...cand, controlId: afterControlId, revision: after.revision, totalAfter: observed ?? cand.totalAfter }, base: after, origin: v.step.origin }
           : null;
       if (check.kind === 'verified') {
         // The label shown is what the page shows NOW for that control.
@@ -128,7 +137,7 @@ export function DisarmCard({ capture, currentRevision, api }: { capture: Capture
         <>
           <p>Optional add-on ticked: “{plan.candidate.label}”.</p>
           <p className="sd-muted">Demo store only. Square Deal shows you exactly what it will change first.</p>
-          <button type="button" className="sd-button" onClick={() => openPreview('untick', { cand: plan.candidate, base: capture })}>Preview untick</button>
+          <button type="button" className="sd-button" onClick={() => openPreview('untick', { cand: plan.candidate, base: capture, origin: plan.candidate.revision })}>Preview untick</button>
         </>
       ) : null}
       {view.kind === 'preview' ? <PreviewSheet v={view} onConfirm={() => confirm(view)} onCancel={() => setView({ kind: 'idle' })} /> : null}

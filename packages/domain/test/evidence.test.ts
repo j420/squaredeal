@@ -33,6 +33,15 @@ describe('evidence refs', () => {
     const noPlan: SourceScope = { merchantKey: scope.merchantKey, observedAt: scope.observedAt, language: scope.language };
     expect(scopeApplies(scope, noPlan)).toBe('unknown');
   });
+  it('F25 version scope: stated versions must agree; a versioned fact against an unversioned target is unknown, never applies', () => {
+    const v = (version?: string): SourceScope => ({ ...scope, ...(version !== undefined ? { version } : {}) });
+    expect(scopeCheck(v('terms-2026-11'), v('terms-2026-12'))).toEqual({ applicability: 'does_not_apply', mismatch: 'version' });
+    expect(scopeCheck(v('terms-2026-11'), v())).toEqual({ applicability: 'unknown', mismatch: null });
+    expect(scopeCheck(v('terms-2026-11'), v('terms-2026-11'))).toEqual({ applicability: 'applies', mismatch: null });
+    expect(scopeCheck(v(), v('terms-2026-12'))).toEqual({ applicability: 'applies', mismatch: null });
+    // A version mismatch is reported as such even when the fact has also expired (not mislabelled 'expired').
+    expect(scopeCheck({ ...v('terms-2026-11'), validTo: '2020-01-01T00:00:00Z' }, v('terms-2026-12')).mismatch).toBe('version');
+  });
   it('validTo is one shared exclusive boundary (UTC epoch seconds); scopeCheck names "expired" apart from other mismatches', () => {
     const V = '2027-11-20T00:00:00Z';
     expect(validToReached(V, '2027-11-19T23:59:59Z')).toBe(false);
