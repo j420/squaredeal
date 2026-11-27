@@ -88,7 +88,7 @@ describe('round 6: every reviewer sentence leaves the absence unconfirmed (trial
 
 describe('round 6: closed restatement templates bind every slot to an accepted value', () => {
   const acc: AcceptedValues = {
-    plans: [{ label: 'Monthly', minor: '2000', unit: 'month' }], dueNow: new Set(['0']), addOns: [], trialDays: new Set([7]),
+    plans: [{ label: 'Monthly', minor: '2000', unit: 'month' }], dueNow: new Set(['0']), addOnsAll: [], addOns: [], trialDays: new Set([7]),
     instantsMin: new Set([Math.floor(Date.UTC(2026, 11, 3) / 60_000)]), instantsDay: new Set([Math.floor(Date.UTC(2026, 11, 3) / 86_400_000)]), labels: ['Monthly'],
   };
   it.each([
@@ -99,7 +99,7 @@ describe('round 6: closed restatement templates bind every slot to an accepted v
 });
 
 describe('round 6 mutation guards: the closed rule depends on BOTH the neutral check and the exact allowlist match', () => {
-  const acc: AcceptedValues = { plans: [], dueNow: new Set(), addOns: [], trialDays: new Set(), instantsMin: new Set(), instantsDay: new Set(), labels: [] };
+  const acc: AcceptedValues = { plans: [], dueNow: new Set(), addOnsAll: [], addOns: [], trialDays: new Set(), instantsMin: new Set(), instantsDay: new Set(), labels: [] };
   const norm = 'You keep access until the end of your trial or billing period, but you pay for the rest of the plan.';
   const read = new Map([['ev', ['You keep access until the end of your trial or billing period']]]);
   it('(b) rider after a read quote: rejected with the real neutral list; accepted if the neutral check is disabled (mutant)', () => {
@@ -117,4 +117,15 @@ describe('round 6 mutation guards: the closed rule depends on BOTH the neutral c
     expect(absenceConfirmed([{ evidenceId: 'ev3', norm: 'There is no cancellation fee.' }], new Map(), abs, acc, BENIGN_SENTENCES)).toBe(true);
     expect(absenceConfirmed([{ evidenceId: 'ev3', norm: 'There is no cancellation fee, except when you leave early.' }], new Map(), abs, acc, BENIGN_SENTENCES)).toBe(false);
   });
+});
+
+describe('round 6: add-on and order-total restatements (trial G) are bound to accepted values', () => {
+  const acc: AcceptedValues = {
+    plans: [], dueNow: new Set(['0', '499']), addOnsAll: [{ label: 'Add Priority Support — $4.99/month', minor: '499' }], addOns: [],
+    trialDays: new Set(), instantsMin: new Set(), instantsDay: new Set(), labels: [],
+  };
+  it.each([
+    ['Due today: $4.99', true], ['Priority Support: $4.99 today', true],
+    ['Due today: $5.99', false], ['Priority Support: $5.99 today', false], ['Exit support: $4.99 today', false], ['Priority Support: $4.99 today and on exit', false],
+  ])('"%s" → %s', (t, want) => expect(isRestatement(t, acc)).toBe(want));
 });

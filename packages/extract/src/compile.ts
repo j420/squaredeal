@@ -461,7 +461,7 @@ export const ABSENCE_NOT_CONFIRMED = 'absence not confirmed: other text on the p
 export const NEUTRAL_WORDS: ReadonlySet<string> = new Set(['a', 'an', 'the', 'this', 'that', 'these', 'those', 'your', 'our', 'its', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'from', 'with', 'and', 'or']);
 /** Accepted values a whole-sentence restatement may repeat (each slot is bound to an accepted fact). */
 export type AcceptedPlan = { label: string; minor: string; unit: 'month' | 'year' };
-export type AcceptedValues = { plans: readonly AcceptedPlan[]; dueNow: ReadonlySet<string>; addOns: readonly { label: string; minor: string }[]; trialDays: ReadonlySet<number>; instantsMin: ReadonlySet<number>; instantsDay: ReadonlySet<number>; labels: readonly string[] };
+export type AcceptedValues = { plans: readonly AcceptedPlan[]; dueNow: ReadonlySet<string>; addOnsAll: readonly { label: string; minor: string }[]; addOns: readonly { label: string; minor: string }[]; trialDays: ReadonlySet<number>; instantsMin: ReadonlySet<number>; instantsDay: ReadonlySet<number>; labels: readonly string[] };
 const stripEnd = (t: string) => t.trim().replace(/[.!?]+$/, '').trim();
 const reEsc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -517,6 +517,12 @@ export function isRestatement(sentence: string, acc: AcceptedValues): boolean {
   // Due-now restatement: "Due today[:] $X" / "$X today" with X an accepted due-now amount.
   m = /^(?:Due today:? \$(\d{1,6}\.\d{2})|\$(\d{1,6}\.\d{2}) today)$/u.exec(t);
   if (m) { const minor = moneyTokens(`$${m[1] ?? m[2] ?? ''}`).amounts[0]?.minor; return minor !== undefined && acc.dueNow.has(minor); }
+  // Add-on summary line: "<name>: $X today", where the accepted add-on label is "Add <name> — $X/(month|year)".
+  m = /^(.+): \$(\d{1,6}\.\d{2}) today$/u.exec(t);
+  if (m) {
+    const minor = moneyTokens(`$${m[2] ?? ''}`).amounts[0]?.minor;
+    return acc.addOnsAll.some((a) => a.minor === minor && new RegExp(String.raw`^Add ${reEsc(m?.[1] ?? '')} — \$${reEsc(m?.[2] ?? '')}/(?:month|year)$`, 'u').test(a.label));
+  }
   // Price list: every item "<label> $X per (month|year)" must be ONE accepted plan or add-on price.
   m = /^Prices are in US dollars \(USD\): (.+)\.$/u.exec(t);
   if (m) return (m[1] ?? '').split('; ').every((item) => {
@@ -974,6 +980,19 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     for (const a of addOns) if (isDeterminate(a.amount)) accepted.add(a.amount.value.minor);
   }
   const labels = [...built.map((x) => x.option.label), ...src.addOns.map((a) => a.label)];
+  // Accepted due-now amounts: each option's determinate due now, and that plus every preselected add-on
+  // with a determinate amount (the order total a summary line may restate).
+  const dueNowAcc = new Set<string>();
+  const preselected = addOns.filter((a) => a.initiallySelected && isDeterminate(a.amount));
+  for (const b of built) {
+    const dn = b.option.dueNow;
+    if (!isDeterminate(dn)) continue;
+    const base = dn.value;
+    dueNowAcc.add(base.minor);
+    if (preselected.length > 0 && preselected.every((a) => isDeterminate(a.amount) && a.amount.value.currency === base.currency)) {
+      dueNowAcc.add((BigInt(base.minor) + preselected.reduce((n, a) => n + (isDeterminate(a.amount) ? BigInt(a.amount.value.minor) : 0n), 0n)).toString());
+    }
+  }
   // Accepted values for the closed restatement templates (round 6): plans with a determinate monthly or
   // yearly recurrence, accepted trial lengths, and accepted instants (capture minute, cutoff, first and
   // next recurring charge).
@@ -1000,7 +1019,7 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     if (!term && !fee) return o;
     const texts = [...new Set(b.absenceIds)].flatMap((ev) => { const e = idx.byId.get(ev); return e && e.snippet.visibility === 'visible' ? [{ evidenceId: ev, norm: e.norm }] : []; });
     const absences = [...(term ? refsOf(o.minimumTermPeriods) : []), ...(fee ? refsOf(o.exitFee) : [])];
-    if (absenceConfirmed(texts, readQuotes, absences, { plans, dueNow: new Set(built.flatMap((b) => (isDeterminate(b.option.dueNow) ? [b.option.dueNow.value.minor] : []))), addOns: addOns.flatMap((a) => (isDeterminate(a.amount) && a.appliesTo === 'each_charge' ? [{ label: a.label, minor: a.amount.value.minor }] : [])), trialDays: trialDaysAcc, instantsMin, instantsDay: new Set([...instantsMin].map((m) => Math.floor(m / 1440))), labels }, BENIGN_SENTENCES)) return o;
+    if (absenceConfirmed(texts, readQuotes, absences, { plans, dueNow: dueNowAcc, addOnsAll: addOns.flatMap((a) => (isDeterminate(a.amount) ? [{ label: a.label, minor: a.amount.value.minor }] : [])), addOns: addOns.flatMap((a) => (isDeterminate(a.amount) && a.appliesTo === 'each_charge' ? [{ label: a.label, minor: a.amount.value.minor }] : [])), trialDays: trialDaysAcc, instantsMin, instantsDay: new Set([...instantsMin].map((m) => Math.floor(m / 1440))), labels }, BENIGN_SENTENCES)) return o;
     unsupported.add(`absence_not_confirmed:${o.id}`);
     return {
       ...o,
