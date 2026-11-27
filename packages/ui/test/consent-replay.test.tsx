@@ -48,9 +48,10 @@ describe('F14 view model (pure)', () => {
     const offer = withAddOns();
     const diff = compareReplay(offer, { optionId: 'onetime', addOnIds: [] });
     expect(diff.same).toBe(false);
-    expect(diff.lines).toEqual(['You chose onetime; the page had intro selected.', 'You chose no add-ons; the page had Gift wrap selected.']);
+    expect(diff.status).toBe('different');
+    expect(diff.lines).toEqual(['You chose “onetime”; the page had “intro” selected.', 'You left “Gift wrap” unticked; the page had it ticked.']);
     const same = compareReplay(offer, { optionId: 'intro', addOnIds: ['wrap'] });
-    expect(same).toMatchObject({ same: true, lines: [REPLAY_COPY.same] });
+    expect(same).toMatchObject({ status: 'same', same: true, lines: [REPLAY_COPY.same] });
     expect(Object.keys(diff).join(' ')).not.toMatch(/score/i);
     // Unknown ids are ignored, never guessed.
     expect(compareReplay(offer, { optionId: 'nope', addOnIds: ['x'] }).chosen).toMatchObject({ optionId: null, addOnIds: [] });
@@ -72,8 +73,9 @@ describe('F14 ConsentReplay component', () => {
     fireEvent.click(option('onetime'));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Recipe cards' }));
     confirm();
-    expect(result()).toContain('You chose onetime; the page had intro selected.');
-    expect(result()).toContain('You chose Recipe cards; the page had Gift wrap selected.');
+    expect(result()).toContain('You chose “onetime”; the page had “intro” selected.');
+    expect(result()).toContain('You left “Gift wrap” unticked; the page had it ticked.');
+    expect(result()).toContain('You ticked “Recipe cards”; the page had it unticked.');
     expect(result()).toContain(REPLAY_COPY.recordedNote);
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onConfirm.mock.calls[0]?.[0]).toMatchObject({ same: false, chosen: { optionId: 'onetime', addOnIds: ['cards'] } });

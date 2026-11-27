@@ -1,19 +1,38 @@
 /**
  * F14 Consent Replay: pure view model. The consumer picks the option and add-ons again, starting
  * from nothing selected, and the choice is compared with what the page had selected at capture
- * (offer.selectedOptionId and addOns[].initiallySelected). The comparison is a neutral, fixed-template
- * description of the two selections. It never scores, rates or labels the merchant or the consumer,
- * never changes the offer, the price or the terms, and never writes to the merchant page.
+ * (offer.selectedOptionId and addOns[].initiallySelected), but only where that selection was
+ * actually observed. Extraction falls back to the first option when no radio (or several) was
+ * checked and to "not selected" for an add-on with no control; it records those fallbacks in
+ * offer.unsupported, and here they make that part "could not be read" — never "the page had …".
+ * The comparison is a neutral, fixed-template description. It never scores, rates or labels the
+ * merchant or the consumer, never changes the offer, the price or the terms, and never writes to the
+ * merchant page.
  */
-import type { Offer } from '@sd/domain';
-import { quotesForFields, type QuoteRef } from './view-model.js';
+import { isDeterminate, refsOf, type EvidenceRef, type Offer } from '@sd/domain';
 import { fieldDescriptors } from '@sd/engine';
+import { quotesForFields, type QuoteRef } from './view-model.js';
 
-export type ReplayChoice = { id: string; label: string; quotes: QuoteRef[] };
+export const SELECTED_OPTION_NOT_OBSERVED = 'selected_option_not_observed';
+export const addOnSelectionNotObserved = (id: string): string => `addon_selection_not_observed:${id}`;
+
+export type ReplayChoice = {
+  id: string;
+  /** The page's label, shown next to the control (position added only when two labels are identical). */
+  label: string;
+  /** Short, quoted form used inside comparison sentences. */
+  name: string;
+  quotes: QuoteRef[];
+};
+export type ReplayAddOn = ReplayChoice & {
+  /** The page's optional fact says this add-on is required; `requiredQuotes` are that fact's own words. */
+  required: boolean;
+  requiredQuotes: EvidenceRef[];
+};
 
 export type ConsentReplayView = {
   options: ReplayChoice[];
-  addOns: ReplayChoice[];
+  addOns: ReplayAddOn[];
   /** False when the capture does not show that every option was read. */
   optionsComplete: boolean;
 };
@@ -22,26 +41,34 @@ export type ConsentReplayView = {
 export type ReplaySelection = { optionId: string | null; addOnIds: readonly string[] };
 export const EMPTY_SELECTION: ReplaySelection = Object.freeze({ optionId: null, addOnIds: Object.freeze([]) as readonly string[] });
 
+export type ReplayStatus =
+  /** Every part was observed on the page and matches. */
+  | 'same'
+  /** At least one observed part differs (or a required add-on was left unticked). */
+  | 'different'
+  /** No observed difference, but part of the page's selection could not be read. Never "same". */
+  | 'not_comparable';
+
 export type ReplayComparison = {
-  /** True when both the option and the add-ons match what the page had selected. */
+  status: ReplayStatus;
+  /** True only when status is 'same'. */
   same: boolean;
-  optionSame: boolean;
-  addOnsSame: boolean;
-  /** Fixed-template sentences: one per part that differs, or the single "same" sentence. */
+  /** Fixed-template sentences in a stable order. */
   lines: string[];
   /** What the consumer chose (recorded in the panel only). */
-  chosen: { optionId: string | null; optionLabel: string | null; addOnIds: string[]; addOnLabels: string[] };
-  /** What the page had selected when it was read. */
-  page: { optionId: string; optionLabel: string; addOnIds: string[]; addOnLabels: string[] };
+  chosen: { optionId: string | null; addOnIds: string[] };
+  /** What the page had selected, where it was observed (null = could not be read). */
+  page: { optionId: string | null; addOnIds: { id: string; selected: boolean | null }[] };
 };
 
 export const REPLAY_COPY = {
   title: 'Choose for yourself',
-  intro: 'Nothing is selected here. Pick the option and any add-ons you want, using the page’s own words, then confirm. Your choice is compared with what the page had selected.',
+  intro: 'Nothing is selected here. Pick the option and any add-ons you want, using the page’s own words, then confirm. Your choice is compared with what the page had selected, where that could be read.',
   legendOption: 'Which option do you want?',
   legendAddOns: 'Which add-ons do you want? (optional)',
   noAddOns: 'The page lists no add-ons.',
   incomplete: 'The page may offer more options than were read.',
+  requiredNote: 'The page says this is required:',
   confirm: 'Confirm my choice',
   skip: 'Skip this',
   again: 'Choose again',
@@ -55,17 +82,49 @@ export const REPLAY_COPY = {
   stale: 'The page changed since it was read. Check it again before relying on this comparison.',
 } as const;
 
-const joinAnd = (xs: string[]): string =>
-  xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1] ?? ''}`;
+const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'];
+const ordinal = (i: number): string => ORDINALS[i] ?? `number ${i + 1}`;
+export const MAX_NAME_CHARS = 60;
+
+/** Collapse whitespace, drop trailing punctuation, shorten at a word boundary with "…". */
+export function shortLabel(label: string, max = MAX_NAME_CHARS): string {
+  const t = label.replace(/\s+/g, ' ').trim().replace(/[\s.,;:!?·—–-]+$/u, '');
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const sp = cut.lastIndexOf(' ');
+  return `${(sp > max / 2 ? cut.slice(0, sp) : cut).replace(/[\s.,;:!?·—–-]+$/u, '')}…`;
+}
+
+/** Quoted sentence names and control labels; identical names get their position so they never collide. */
+function names(labels: string[], noun: string): { name: string; label: string }[] {
+  const short = labels.map((l) => shortLabel(l) || `the ${noun}`);
+  const count = new Map<string, number>();
+  for (const s of short) count.set(s.toLowerCase(), (count.get(s.toLowerCase()) ?? 0) + 1);
+  return short.map((s, i) => {
+    const dup = (count.get(s.toLowerCase()) ?? 0) > 1;
+    const label = labels[i] ?? '';
+    return dup
+      ? { name: `“${s}” (the ${ordinal(i)} ${noun})`, label: `${label} (the ${ordinal(i)} ${noun})` }
+      : { name: `“${s}”`, label };
+  });
+}
 
 function quotesWithPrefix(offer: Offer, prefix: string): QuoteRef[] {
   return quotesForFields(offer, fieldDescriptors(offer).map((d) => d.id).filter((id) => id.startsWith(prefix)));
 }
 
 export function consentReplayView(offer: Offer): ConsentReplayView {
+  const on = names(offer.options.map((o) => o.label), 'option');
+  const an = names(offer.addOns.map((a) => a.label), 'add-on');
   return {
-    options: offer.options.map((o) => ({ id: o.id, label: o.label, quotes: quotesWithPrefix(offer, `option:${o.id}.`) })),
-    addOns: offer.addOns.map((a) => ({ id: a.id, label: a.label, quotes: quotesWithPrefix(offer, `addon:${a.id}.`) })),
+    options: offer.options.map((o, i) => ({ id: o.id, label: on[i]?.label ?? o.label, name: on[i]?.name ?? '', quotes: quotesWithPrefix(offer, `option:${o.id}.`) })),
+    addOns: offer.addOns.map((a, i) => {
+      const required = isDeterminate(a.optional) && a.optional.value === false;
+      return {
+        id: a.id, label: an[i]?.label ?? a.label, name: an[i]?.name ?? '', quotes: quotesWithPrefix(offer, `addon:${a.id}.`),
+        required, requiredQuotes: required ? refsOf(a.optional) : [],
+      };
+    }),
     optionsComplete: offer.optionsComplete,
   };
 }
@@ -77,42 +136,69 @@ export function toggleAddOn(offer: Offer, sel: ReplaySelection, addOnId: string)
   return { optionId: sel.optionId, addOnIds: offer.addOns.map((a) => a.id).filter((id) => on.has(id)) };
 }
 
-const addOnText = (labels: string[]): string => (labels.length === 0 ? 'no add-ons' : joinAnd(labels));
-
 /**
- * Compare the consumer's selection with the page's selection at capture. Unknown ids in the
- * selection are ignored (only listed options/add-ons can be chosen). Never computes a score.
+ * Compare the consumer's selection with the page's observed selection. Unknown ids in the selection
+ * are ignored (only listed options/add-ons can be chosen). A part whose page selection was not
+ * observed is described as "could not be read" and keeps the result from being "same". Never
+ * computes a score.
  */
 export function compareReplay(offer: Offer, sel: ReplaySelection): ReplayComparison {
-  const optLabel = (id: string | null): string | null => (id === null ? null : offer.options.find((o) => o.id === id)?.label ?? null);
-  const chosenOptionId = sel.optionId !== null && offer.options.some((o) => o.id === sel.optionId) ? sel.optionId : null;
-  const chosenAddOns = offer.addOns.filter((a) => sel.addOnIds.includes(a.id));
-  const pageAddOns = offer.addOns.filter((a) => a.initiallySelected);
-  const pageOptionLabel = optLabel(offer.selectedOptionId) ?? 'an option not listed here';
-  const chosenOptionLabel = optLabel(chosenOptionId);
+  const v = consentReplayView(offer);
+  const unsupported = new Set(offer.unsupported);
+  const optName = (id: string): string => v.options.find((o) => o.id === id)?.name ?? 'an option not listed here';
 
-  const optionSame = chosenOptionId !== null && chosenOptionId === offer.selectedOptionId;
-  const chosenIds = chosenAddOns.map((a) => a.id);
-  const pageIds = pageAddOns.map((a) => a.id);
-  const addOnsSame = chosenIds.length === pageIds.length && chosenIds.every((id) => pageIds.includes(id));
-  const same = optionSame && addOnsSame;
+  const chosenOptionId = sel.optionId !== null && offer.options.some((o) => o.id === sel.optionId) ? sel.optionId : null;
+  const pageOptionKnown = offer.options.some((o) => o.id === offer.selectedOptionId) && !unsupported.has(SELECTED_OPTION_NOT_OBSERVED);
+  const pageOptionId = pageOptionKnown ? offer.selectedOptionId : null;
 
   const lines: string[] = [];
-  if (same) lines.push(REPLAY_COPY.same);
-  else {
-    if (!optionSame) {
-      lines.push(chosenOptionLabel === null
-        ? `You didn’t choose an option; the page had ${pageOptionLabel} selected.`
-        : `You chose ${chosenOptionLabel}; the page had ${pageOptionLabel} selected.`);
-    }
-    if (!addOnsSame) {
-      const chosenText = addOnText(chosenAddOns.map((a) => a.label));
-      lines.push(`You chose ${chosenText}; the page had ${addOnText(pageAddOns.map((a) => a.label))} selected.`);
+  let differs = false;
+  let unknown = false;
+  const matches: string[] = [];
+
+  // option
+  if (offer.options.length > 0) {
+    if (!pageOptionKnown) {
+      unknown = true;
+      lines.push(chosenOptionId === null
+        ? 'You didn’t choose an option. The page’s selected option could not be read, so it can’t be compared.'
+        : `You chose ${optName(chosenOptionId)}. The page’s selected option could not be read, so it can’t be compared.`);
+    } else if (chosenOptionId === null) {
+      differs = true;
+      lines.push(`You didn’t choose an option; the page had ${optName(offer.selectedOptionId)} selected.`);
+    } else if (chosenOptionId !== offer.selectedOptionId) {
+      differs = true;
+      lines.push(`You chose ${optName(chosenOptionId)}; the page had ${optName(offer.selectedOptionId)} selected.`);
+    } else matches.push(`Your option, ${optName(chosenOptionId)}, matches the page’s selected option.`);
+  }
+
+  // add-ons, one sentence per add-on that differs or can't be compared
+  const chosenAddOnIds = offer.addOns.filter((a) => sel.addOnIds.includes(a.id)).map((a) => a.id);
+  const pageAddOns: { id: string; selected: boolean | null }[] = [];
+  for (const [i, a] of offer.addOns.entries()) {
+    const name = v.addOns[i]?.name ?? '';
+    const required = v.addOns[i]?.required === true;
+    const ticked = chosenAddOnIds.includes(a.id);
+    const known = !unsupported.has(addOnSelectionNotObserved(a.id));
+    pageAddOns.push({ id: a.id, selected: known ? a.initiallySelected : null });
+    if (!known) {
+      unknown = true;
+      lines.push(`You ${ticked ? 'ticked' : 'didn’t tick'} ${name}. The page’s selection for it could not be read, so it can’t be compared.`);
+    } else if (ticked !== a.initiallySelected) {
+      differs = true;
+      lines.push(ticked ? `You ticked ${name}; the page had it unticked.` : `You left ${name} unticked; the page had it ticked.`);
+    } else if (ticked) matches.push(`You ticked ${name}, matching the page.`);
+    if (required && !ticked) {
+      differs = true;
+      lines.push(`You left ${name} unticked; the page says it is required.`);
     }
   }
+
+  const status: ReplayStatus = differs ? 'different' : unknown ? 'not_comparable' : 'same';
   return {
-    same, optionSame, addOnsSame, lines,
-    chosen: { optionId: chosenOptionId, optionLabel: chosenOptionLabel, addOnIds: chosenIds, addOnLabels: chosenAddOns.map((a) => a.label) },
-    page: { optionId: offer.selectedOptionId, optionLabel: pageOptionLabel, addOnIds: pageIds, addOnLabels: pageAddOns.map((a) => a.label) },
+    status, same: status === 'same',
+    lines: status === 'same' ? [REPLAY_COPY.same] : [...lines, ...matches],
+    chosen: { optionId: chosenOptionId, addOnIds: chosenAddOnIds },
+    page: { optionId: pageOptionId, addOnIds: pageAddOns },
   };
 }

@@ -105,10 +105,16 @@ export function ConsentReplay(p: ConsentReplayProps): ReactNode {
                 <div key={a.id} className="sd-replay__choice">
                   <QuoteList quotes={a.quotes} {...quoteProps} />
                   <div className="sd-field sd-field--inline">
-                    <input id={`${id}-a-${a.id}`} type="checkbox" value={a.id}
+                    <input id={`${id}-a-${a.id}`} type="checkbox" value={a.id} aria-describedby={a.required ? `${id}-a-${a.id}-req` : undefined}
                       checked={sel.addOnIds.includes(a.id)} onChange={() => setSel(toggleAddOn(p.offer, sel, a.id))} />
                     <label htmlFor={`${id}-a-${a.id}`}>{a.label}</label>
                   </div>
+                  {a.required ? (
+                    <div className="sd-muted" id={`${id}-a-${a.id}-req`}>
+                      <p>{REPLAY_COPY.requiredNote}</p>
+                      <ul className="sd-list">{a.requiredQuotes.map((q, i) => <li key={i}>{`“${q.quote}”`}</li>)}</ul>
+                    </div>
+                  ) : null}
                 </div>
               ))}
             </fieldset>
@@ -121,7 +127,7 @@ export function ConsentReplay(p: ConsentReplayProps): ReactNode {
             {phase === 'confirmed' && result ? (
               <div className="sd-replay__result">
                 <h4 className="sd-subhead">{REPLAY_COPY.recordedHead}</h4>
-                <ul className="sd-list">{result.lines.map((l) => <li key={l}>{l}</li>)}</ul>
+                <ul className="sd-list">{result.lines.map((l, i) => <li key={i}>{l}</li>)}</ul>
                 <p className="sd-muted">{REPLAY_COPY.recordedNote}</p>
               </div>
             ) : null}
