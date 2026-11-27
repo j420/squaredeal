@@ -47,7 +47,7 @@ export function importReasonText(reason: string): string {
 const short = (digest: string): string => `${digest.slice(0, 15)}…${digest.slice(-8)}`;
 const day = (at: string | null): string => (at ? at.slice(0, 10) : 'not stated');
 
-export function PackImport({ api, applied }: { api: PackImportApi; applied: boolean | null }): ReactNode {
+export function PackImport({ api, applied, onChange }: { api: PackImportApi; applied: boolean | null; onChange?: () => void }): ReactNode {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const [view, setView] = useState<View>(() => (api.importedPack ? { kind: 'accepted', name: 'imported file', pack: api.importedPack } : { kind: 'idle' }));
@@ -67,6 +67,7 @@ export function PackImport({ api, applied }: { api: PackImportApi; applied: bool
     ).then((out) => {
       if (n !== seq.current) return;
       setView(out.ok ? { kind: 'accepted', name, pack: out } : { kind: 'invalid', name, reasons: out.reasons });
+      if (out.ok) onChange?.();
     });
   };
 
@@ -105,7 +106,7 @@ export function PackImport({ api, applied }: { api: PackImportApi; applied: bool
             </dl>
             {view.pack.ignoredReviewState ? <p>The file says it is &ldquo;{view.pack.ignoredReviewState}&rdquo;. That is ignored: only a pack reviewed and bundled with Square Deal can be reviewed.</p> : null}
             {applied === false ? <p className="sd-muted">Not used on this page: it is for a different merchant, plan or region.</p> : null}
-            <button type="button" className="sd-button sd-button--secondary" onClick={() => { seq.current++; api.clearImportedPack(); setView({ kind: 'idle' }); }}>Stop using this pack</button>
+            <button type="button" className="sd-button sd-button--secondary" onClick={() => { seq.current++; api.clearImportedPack(); setView({ kind: 'idle' }); onChange?.(); }}>Stop using this pack</button>
           </>
         ) : null}
       </div>

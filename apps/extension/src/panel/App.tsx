@@ -15,11 +15,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CaptureResult, EvidenceRef, Instant, Intent, LocalCapability } from '@sd/domain';
 import { scanPatterns } from '@sd/extract';
-import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type PackInput, type PackTestsInput, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
+import { DecisionFlow, ReversibilityMap, ScanFindings, clarificationView, hasExitTerms, localLaneView, type CaptureStatus, type PrivacyEvent, type PrivacyCounts, EMPTY_PRIVACY_COUNTS, foldPrivacyEvent } from '@sd/ui';
 import { createReceiptRecord, randomId, type RecordStore } from '@sd/records';
-import type { PanelController, PanelState, PackNotUsed, PackTests } from './controller.js';
+import type { PanelController, PanelState } from './controller.js';
 import { observeRecords } from './observed-records.js';
 import { localLane } from './lane.js';
+import { packInput, packTestsInput } from './pack-view.js';
 import { SubscriptionsLedger } from './SubscriptionsLedger.js';
 import { ReceiptPanel } from './ReceiptPanel.js';
 import { DisarmCard, type DisarmApi } from './DisarmCard.js';
@@ -188,28 +189,7 @@ function TabPicker({ target, onPick }: { target: TabTargetApi; onPick: () => voi
   );
 }
 
-/**
- * Pack identity for the provenance strip: when the pack's tests ran on this offer, or (F26) when a
- * pack for this offer was not used because it is out of date — then labelled as such, never as used.
- */
-export function packInput(t: PackTests | null | undefined, notUsed?: PackNotUsed | null): PackInput {
-  if (!t && notUsed) {
-    return {
-      packId: notUsed.packId, version: notUsed.version, trust: notUsed.trust, digest: notUsed.digest, provider: notUsed.provider,
-      ...(notUsed.tooling !== undefined ? { tooling: notUsed.tooling } : {}),
-      builtAt: notUsed.builtAt, validTo: notUsed.validTo, now: notUsed.now, notUsed: notUsed.reason,
-    };
-  }
-  return t ? {
-    packId: t.packId, version: t.version, trust: t.trust, digest: t.digest, provider: t.provider, ...(t.tooling !== undefined ? { tooling: t.tooling } : {}),
-    // F26: pack age, aged by the controller clock the tests ran at.
-    builtAt: t.builtAt, ...(t.validTo !== undefined ? { validTo: t.validTo } : {}), now: t.now,
-  } : null;
-}
-/** The pack tests list for the Crash test (packToEngineHints output, unchanged). */
-export function packTestsInput(t: PackTests | null | undefined): PackTestsInput {
-  return t ? { packId: t.packId, version: t.version, trust: t.trust, provider: t.provider, ...(t.tooling !== undefined ? { tooling: t.tooling } : {}), candidates: t.hints.candidates, material: t.hints.material, baseline: t.hints.baseline } : null;
-}
+export { packInput, packTestsInput } from './pack-view.js';
 
 type SaveState = { kind: 'idle' } | { kind: 'saved'; count: number } | { kind: 'failed'; reason: string };
 
@@ -263,6 +243,8 @@ export function App({ controller, local, privacy, target, records: inner, clock,
 
   const lane = localLane(s);
   // F21/F23: whether the user-imported pack was used for the shown result (null: nothing to say yet).
+  // Re-render when the imported pack changes (the controller publishes state only for a shown result).
+  const [, setPackTick] = useState(0);
   const imported = controller.importedPack;
   const importApplied = imported && result?.intent && s.phase === 'ready'
     ? result.packTests?.digest === imported.digest || result.packNotUsed?.digest === imported.digest
@@ -300,7 +282,7 @@ export function App({ controller, local, privacy, target, records: inner, clock,
       <LocalAiCard local={local} />
       <details className="sd-details sd-panel__pack-import" open={imported !== null}>
         <summary>Policy pack: use a pack file (optional)</summary>
-        <PackImport api={controller} applied={importApplied} />
+        <PackImport api={controller} applied={importApplied} onChange={() => setPackTick((n) => n + 1)} />
       </details>
       {target.mode === 'full_tab' ? <TabPicker target={target} onPick={() => setPickTick((n) => n + 1)} /> : null}
       {modelNote ? <p className="sd-muted sd-panel__note">On-device AI: {modelNote}</p> : null}

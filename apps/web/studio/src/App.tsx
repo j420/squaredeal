@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PUBLIC_CORPUS, type PublicDoc } from '@sd/ai-cloud';
 import type { CloudStatus } from './firebase.js';
-import { assemblePack, compare, runC1, runC2, toInstant, type CloudRun, type Comparison, type PackBuild } from './logic.js';
+import { assemblePack, compare, packExportFile, runC1, runC2, toInstant, type CloudRun, type Comparison, type PackBuild } from './logic.js';
 import type { ClauseFactValidation, ItemVerdict, ScenarioValidation } from './deps.js';
 import { DEMO_CASES } from './demo.js';
 
@@ -151,15 +151,15 @@ export function App({ cloud, clock }: Props) {
       const p = await assemblePack(doc, c1, c2, now);
       if (doc.id !== docRef.current) return;
       setPack(p);
-      if (p.ok) {
-        setDownload(URL.createObjectURL(new Blob([p.json], { type: 'application/json' })));
-        setComparison(compare(p.pack, p.trust, doc.id, now));
-      }
+      const file = packExportFile(p);
+      if (p.ok) setComparison(compare(p.pack, p.trust, doc.id, now));
+      if (file.ok) setDownload(URL.createObjectURL(new Blob([file.json], { type: 'application/json' })));
       setStep(4);
     } finally { setBusy(null); }
   };
 
   const demo = DEMO_CASES.find((d) => d.docId === docId);
+  const exported = pack ? packExportFile(pack) : null;
   return (
     <div className="studio">
       <header>
@@ -224,7 +224,12 @@ export function App({ cloud, clock }: Props) {
                 <dt>Trust</dt><dd>{pack.trust} — review state in the file is ignored</dd>
               </dl>
               <p className="note">Imported packs stay candidates in the extension. Only a digest added to the bundled manifest after human review becomes “bundled-reviewed”.</p>
-              {download ? <a className="button" href={download} download={`${pack.pack.packId}-${pack.pack.version}.json`}>Export pack JSON</a> : null}
+              {download ? (
+                <>
+                  <a className="button" href={download} download={exported?.ok ? exported.filename : undefined}>Export pack JSON (candidate)</a>
+                  <p className="muted">The file is saved on your device only. To use it, open the Square Deal panel (or the web preview) and choose &ldquo;Use a pack file&rdquo;. It stays a candidate there: its tests are conditional and never change a result.</p>
+                </>
+              ) : exported && !exported.ok ? <p className="fail">✗ This pack cannot be exported (<code>{exported.reason}</code>).</p> : null}
             </>
           )}
         </section>
