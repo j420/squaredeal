@@ -97,7 +97,20 @@ export class PublicCloudModel {
       return { ok: true, value: v.data, source: SOURCE.IN_CLOUD, durationMs, promptId: p.id, promptVersion: p.version };
     } catch (e) {
       const timeout = e instanceof Error && e.message === 'timeout';
-      return { ok: false, reason: timeout ? 'timeout' : 'sdk_error', source: SOURCE.UNKNOWN, detail: e instanceof Error ? `${e.name}` : 'error' };
+      return { ok: false, reason: timeout ? 'timeout' : 'sdk_error', source: SOURCE.UNKNOWN, detail: safeErrorDetail(e) };
     } finally { if (timer !== undefined) clearTimeout(timer); }
   }
+}
+
+/**
+ * Diagnosable but safe error detail: the error name, plus the SDK's error code and HTTP status when
+ * present (e.g. "FirebaseError:AI/fetch-error 404"). Never the message body (it may echo request
+ * content). Only [A-Za-z0-9/_.:-] survive, capped at 80 characters.
+ */
+export function safeErrorDetail(e: unknown, prefix = ''): string {
+  if (!(e instanceof Error)) return `${prefix}error`;
+  const r = e as Error & { code?: unknown; customErrorData?: { status?: unknown } };
+  const code = typeof r.code === 'string' ? `:${r.code}` : '';
+  const st = r.customErrorData && typeof r.customErrorData.status === 'number' ? ` ${r.customErrorData.status}` : '';
+  return `${prefix}${e.name}${code}${st}`.replace(/[^A-Za-z0-9/_.: -]/g, '').slice(0, 80);
 }

@@ -69,3 +69,17 @@ describe('PublicCloudModel', () => {
   });
 });
 
+
+describe('safeErrorDetail (owner diagnosis of a real sdk_error, no message body)', () => {
+  it('keeps name, SDK code and HTTP status; drops the message and unsafe characters', async () => {
+    const { safeErrorDetail } = await import('../src/cloud-adapter.js');
+    const e = Object.assign(new Error('secret prompt text "x"'), { name: 'FirebaseError', code: 'AI/fetch-error', customErrorData: { status: 404, statusText: 'Not Found' } });
+    expect(safeErrorDetail(e)).toBe('FirebaseError:AI/fetch-error 404');
+    expect(safeErrorDetail(e, 'init:')).toBe('init:FirebaseError:AI/fetch-error 404');
+    expect(safeErrorDetail(new TypeError('boom'))).toBe('TypeError');
+    expect(safeErrorDetail('nope')).toBe('error');
+    const evil = Object.assign(new Error('m'), { name: 'X<script>', code: 'a"b'.repeat(40) });
+    expect(safeErrorDetail(evil)).toMatch(/^[A-Za-z0-9/_.: -]{1,80}$/);
+    expect(safeErrorDetail(e)).not.toContain('secret');
+  });
+});

@@ -14,6 +14,7 @@
  * privacy property of this route is that nothing but allowlisted synthetic fixtures can be sent.
  * App Check must be initialised by the caller on `app` BEFORE constructing this (ADR-0005).
  */
+import { safeErrorDetail } from './cloud-adapter.js';
 import type { FirebaseApp } from 'firebase/app';
 import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode, InferenceSource, type GenerativeModel } from 'firebase/ai';
 import type { z } from 'zod';
@@ -133,7 +134,7 @@ export class HybridFixtureModel {
     if (input.payload.length > p.maxInputChars) return { ok: false, reason: 'input_too_large', source: SOURCE.UNAVAILABLE, detail: `${input.payload.length}>${p.maxInputChars}` };
     let model: GenerativeModel;
     try { model = this.#modelFor(p, mode); } catch (e) {
-      return { ok: false, reason: 'sdk_error', source: SOURCE.UNAVAILABLE, detail: e instanceof Error ? `init:${e.name}` : 'init' };
+      return { ok: false, reason: 'sdk_error', source: SOURCE.UNAVAILABLE, detail: safeErrorDetail(e, 'init:') };
     }
     const t0 = this.#clock();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -155,7 +156,7 @@ export class HybridFixtureModel {
       return { ok: true, value: v.data, source, durationMs, promptId: p.id, promptVersion: p.version };
     } catch (e) {
       const timeout = e instanceof Error && e.message === 'timeout';
-      return { ok: false, reason: timeout ? 'timeout' : 'sdk_error', source: SOURCE.UNKNOWN, detail: e instanceof Error ? e.name : 'error' };
+      return { ok: false, reason: timeout ? 'timeout' : 'sdk_error', source: SOURCE.UNKNOWN, detail: safeErrorDetail(e) };
     } finally { if (timer !== undefined) clearTimeout(timer); }
   }
 }
