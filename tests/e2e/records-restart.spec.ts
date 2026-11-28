@@ -70,13 +70,20 @@ async function openPanel(env: Env, query: string, init?: string): Promise<{ pane
   await expect(panel.getByRole('heading', { level: 1, name: 'Square Deal' })).toBeVisible();
   return { panel, errors };
 }
+/** The id of the newest fixture tab opened by openFixture() (see below). */
+let currentTabId: number | null = null;
+async function openFixtureTab(env: Env): Promise<void> {
+  currentTabId = (await openFixture(env, FIXTURE)).tabId;
+}
 async function checkPage(panel: Page, first: boolean): Promise<void> {
   if (first) {
     const select = panel.getByRole('combobox', { name: 'Tab to check' });
     await panel.getByRole('button', { name: 'Refresh tab list' }).click();
-    const option = select.locator('option', { hasText: TITLE });
+    // Pick the tab by its id, never by title: a list fetched before openFixture() replaced the tab
+    // still shows the closed tab under the same title until the refresh lands (race seen in full runs).
+    const option = currentTabId === null ? select.locator('option', { hasText: TITLE }) : select.locator(`option[value="${currentTabId}"]`);
     await expect(option).toHaveCount(1);
-    await select.selectOption({ label: (await option.textContent()) ?? '' });
+    await select.selectOption({ value: (await option.getAttribute('value')) ?? '' });
   }
   await panel.getByRole('button', { name: 'Check this page', exact: true }).click();
   await expect(panel.getByText(`Read: ${TITLE}`)).toBeVisible({ timeout: 15_000 });
@@ -168,7 +175,7 @@ let before: { ledger: Awaited<ReturnType<typeof ledgerSnapshot>>; record: string
 
 test('F33/F17/F38/F46 (TEST build opt-in): save two records + reports → close the browser → relaunch the same profile → decrypted, identical', async () => {
   const env = await restart();
-  await openFixture(env, FIXTURE);
+  await openFixtureTab(env);
   const { panel, errors } = await openPanel(env, '?sdPersistRecords=1');
   await expect(panel.getByText('Records are encrypted on this device.')).toBeVisible();
   await checkPage(panel, true);
@@ -270,7 +277,7 @@ test('F38/F46 delete in real Chromium: totals, deadlines and overlaps recalculat
 
 test('F33/F38 tamper after restart: a changed ciphertext is listed as unreadable with a delete control; deleting it removes it', async () => {
   const env = e ?? await restart();
-  await openFixture(env, FIXTURE);
+  await openFixtureTab(env);
   const { panel } = await openPanel(env, '?sdPersistRecords=1');
   await checkPage(panel, true);
   await saveDefault(panel, 1);
@@ -302,7 +309,7 @@ test('F33/F38 tamper after restart: a changed ciphertext is listed as unreadable
 
 test('F33 delete all (TEST build opt-in): crypto-erases every record and the key; the panel keeps working', async () => {
   const env = e ?? await restart();
-  await openFixture(env, FIXTURE);
+  await openFixtureTab(env);
   const { panel, errors } = await openPanel(env, '?sdPersistRecords=1');
   await checkPage(panel, true);
   await saveDefault(panel, 1);
@@ -348,7 +355,7 @@ test('F33 delete all (TEST build opt-in): crypto-erases every record and the key
   await bad.getByRole('button', { name: 'Delete permanently' }).click();
   await expect(ledger.getByText('No saved records yet.')).toBeVisible();
   // The panel reopened a fresh encrypted store (a new key): saving works again.
-  await openFixture(env, FIXTURE);
+  await openFixtureTab(env);
   await checkPage(panel, true);
   await saveDefault(panel, 1);
   expect((await rawIdb(panel)).receipts).toBe(1);
@@ -357,7 +364,7 @@ test('F33 delete all (TEST build opt-in): crypto-erases every record and the key
 
 test('F33 crypto/storage failure with the opt-in: ephemeral only, the panel says why, nothing written', async () => {
   const env = e ?? await restart();
-  await openFixture(env, FIXTURE);
+  await openFixtureTab(env);
   // Remove IndexedDB from this panel page before any panel code runs (as a browser without it would).
   const { panel, errors } = await openPanel(env, '?sdPersistRecords=1', 'Object.defineProperty(globalThis, "indexedDB", { value: undefined, configurable: true });');
   await expect(panel.getByTestId('records-ephemeral-reason')).toHaveText('Encrypted on-device storage could not be used (this browser did not offer on-device storage), so records are kept in this panel’s memory only and are gone when it closes. Nothing is written to disk, encrypted or not.');
@@ -380,7 +387,7 @@ test('F33 crypto failure in real Chromium (IndexedDB present, key generation ref
   });
   expect(baseline).not.toContain('sd-private');
   expect(baseline).not.toContain('sd-profile');
-  await openFixture(env, FIXTURE);
+  await openFixtureTab(env);
   const { panel, errors } = await openPanel(env, '?sdPersistRecords=1',
     'SubtleCrypto.prototype.generateKey = function () { return Promise.reject(new DOMException("refused by the test", "NotSupportedError")); };');
   await expect(panel.getByTestId('records-ephemeral-reason')).toHaveText('Encrypted on-device storage could not be used (this browser did not offer the encryption Square Deal needs), so records are kept in this panel’s memory only and are gone when it closes. Nothing is written to disk, encrypted or not.');
@@ -422,7 +429,7 @@ const profileCard = (panel: Page) => panel.getByRole('region', { name: 'Saved re
 
 test('F11 (TEST build opt-in): saved requirements are encrypted, survive a browser restart, pre-fill a per-check override that leaves the saved base unchanged', async () => {
   const env = e ?? await restart();
-  await openFixture(env, FIXTURE);
+  await openFixtureTab(env);
   const { panel, errors } = await openPanel(env, '?sdPersistRecords=1');
   await expect(profileCard(panel).getByText('None saved.')).toBeVisible();
   await expect(panel.getByText('These apply to this check only; saving them as your default is a separate step.')).toBeVisible();
@@ -448,7 +455,7 @@ test('F11 (TEST build opt-in): saved requirements are encrypted, survive a brows
 
   // Real restart: the saved base is decrypted on the same profile.
   const env2 = await restart();
-  await openFixture(env2, FIXTURE);
+  await openFixtureTab(env2);
   const { panel: p2, errors: e2 } = await openPanel(env2, '?sdPersistRecords=1');
   const current = profileCard(p2).getByTestId('profile-current');
   await expect(current).toHaveAttribute('data-revision', '1');
