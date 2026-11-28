@@ -8,6 +8,14 @@ Checked against commit `5410769` on `claude/sharp-mendel-4xqboq`. Every command,
 
 **Copy config values straight from the Firebase console**, never from a chat message: chat surfaces mask API keys (e.g. `AIzaSyBM••••…`), and a masked or invisible character breaks every cloud request. Since `65da719` the build and the pages reject any config value that is not printable ASCII and name the field (never the value).
 
+> **Hosting site changed (28 Nov 2026).** Google Safe Browsing flagged both `fb-ailogic26vrt-3214` hosts
+> (review requests submitted). The public site is now `square-deal-demo-kqvt` in the same project. Deploy as
+> before to the default site's `preview` channel, then copy it across:
+> `npx -y firebase-tools@15.36.0 hosting:clone fb-ailogic26vrt-3214:preview square-deal-demo-kqvt:preview --project fb-ailogic26vrt-3214`,
+> check it, then `... hosting:clone square-deal-demo-kqvt:preview square-deal-demo-kqvt:live --project fb-ailogic26vrt-3214`.
+> Add every new hostname to the reCAPTCHA key before testing. Build the extension with
+> `SD_DEMO_STORE_ORIGINS=https://square-deal-demo-kqvt.web.app`.
+
 **Already done:** project `fb-ailogic26vrt-3214` on Blaze (credits), AI Logic enabled, App Check registered for `square-deal-studio` with Fraud Defense (formerly reCAPTCHA Enterprise), enforcement observed (a request without a token got HTTP 401).
 
 Commands are written for macOS/Linux Terminal, or **Git Bash** on Windows.
@@ -111,7 +119,7 @@ npx -y firebase-tools@15.36.0 hosting:channel:deploy preview --expires 7d --proj
 App Check only works on domains that are listed on the key. The preview hostname is new.
 
 Google Cloud console → project `fb-ailogic26vrt-3214` → **Security → Fraud Defense / reCAPTCHA** → open the key → **Edit** the domain list. Make sure it contains:
-- `fb-ailogic26vrt-3214.web.app`
+- `square-deal-demo-kqvt.web.app`
 - `fb-ailogic26vrt-3214.firebaseapp.com`
 - `localhost`
 - the preview hostname from 1.6, for example `fb-ailogic26vrt-3214--preview-xxxxxxxx.web.app`
@@ -143,7 +151,7 @@ Open each one at `https://<preview-host>`:
 ```bash
 npx -y firebase-tools@15.36.0 deploy --only hosting --project fb-ailogic26vrt-3214
 ```
-**Expect** `Deploy complete!` and `Hosting URL: https://fb-ailogic26vrt-3214.web.app`. Repeat the table in 1.8 on `https://fb-ailogic26vrt-3214.web.app`.
+**Expect** `Deploy complete!` and `Hosting URL: https://square-deal-demo-kqvt.web.app`. Repeat the table in 1.8 on `https://square-deal-demo-kqvt.web.app`.
 
 ### 1.10 Rollback and kill switch (read now, use if needed)
 
@@ -163,7 +171,7 @@ npx -y firebase-tools@15.36.0 deploy --only hosting --project fb-ailogic26vrt-32
 
 ## Step 2: One real Studio generation on the live site (about 10 min)
 
-Open `https://fb-ailogic26vrt-3214.web.app/studio/` in a normal browser window, and keep the **Policy pipeline** view.
+Open `https://square-deal-demo-kqvt.web.app/studio/` in a normal browser window, and keep the **Policy pipeline** view.
 
 1. **Check the top line.** It must read **"● Cloud configured …"** (see 1.8).
 2. **1. Public terms:** choose **"Fictional Fitness Plus — membership terms (synthetic)"**. Only fixed, fictional documents can be chosen; there is no text box.
@@ -232,7 +240,7 @@ pnpm build
 
 Rebuild with the hosted store origin set, so the panel recognises the fictional store's demo controls. You need `apps/extension/firebase.web-config.local.json` from 1.3.
 ```bash
-SD_DEMO_STORE_ORIGINS=https://fb-ailogic26vrt-3214.web.app pnpm build:release
+SD_DEMO_STORE_ORIGINS=https://square-deal-demo-kqvt.web.app pnpm build:release
 ```
 ```bash
 pnpm verify:release
@@ -243,7 +251,7 @@ pnpm verify:release
 
 ### 3.5 Check a store page in the side panel
 
-1. Open `https://fb-ailogic26vrt-3214.web.app/store/#s=trial-annual-a&t=2026-11-26T12:00Z&m=none`.
+1. Open `https://square-deal-demo-kqvt.web.app/store/#s=trial-annual-a&t=2026-11-26T12:00Z&m=none`.
 2. Click the **Square Deal** toolbar icon. The side panel opens.
 3. The **On-device AI status** card shows one of:
    - "On-device AI is ready. …": continue.
@@ -258,7 +266,7 @@ pnpm verify:release
 
 ### 3.6 `/hybrid/` with the on-device model
 
-In the same Chrome, open `https://fb-ailogic26vrt-3214.web.app/hybrid/`.
+In the same Chrome, open `https://square-deal-demo-kqvt.web.app/hybrid/`.
 1. The status line must read **"● Configured …"**. Note the **On-device** line, for example "This browser reports the on-device model is available". If it says "can be downloaded", click **Download the on-device model** and wait.
 2. Pick the fixture **Fictional Fitness Plus — Annual trial**, variant **Original page wording** (id `fitness-annual-original`).
 3. Click **Run: prefer on device (PREFER_ON_DEVICE)**. **Expect** the badge **"On this device (on_device) · built-in browser model; the SDK does not report which model"**. If the model was not ready, you get "In the cloud (in_cloud) · Gemini via Firebase AI Logic"; record whichever appears.
@@ -272,7 +280,7 @@ In the same Chrome, open `https://fb-ailogic26vrt-3214.web.app/hybrid/`.
 
 Paste text, not secrets. Screenshots must show only the page.
 
-- [ ] **Deploy:** preview URL and status of each page (1.8); live URL `https://fb-ailogic26vrt-3214.web.app` and status of each page (1.9).
+- [ ] **Deploy:** preview URL and status of each page (1.8); live URL `https://square-deal-demo-kqvt.web.app` and status of each page (1.9).
 - [ ] **reCAPTCHA domains:** the list on the key (domain names only).
 - [ ] **Studio run:** the block from Step 2, including any error text.
 - [ ] **Chrome:** version, OS, GPU/VRAM or RAM/CPU, and the model status/version line from `chrome://on-device-internals`; flags used (or "none").
