@@ -79,7 +79,13 @@ describe('safeErrorDetail (owner diagnosis of a real sdk_error, no message body)
     expect(safeErrorDetail(new TypeError('boom'))).toBe('TypeError');
     expect(safeErrorDetail('nope')).toBe('error');
     const evil = Object.assign(new Error('m'), { name: 'X<script>', code: 'a"b'.repeat(40) });
-    expect(safeErrorDetail(evil)).toMatch(/^[A-Za-z0-9/_.: -]{1,80}$/);
+    expect(safeErrorDetail(evil)).toMatch(/^[A-Za-z0-9/_.: -]{1,100}$/);
+    // App Check failure wrapped by the AI SDK: only the appCheck code and HTTP status survive.
+    const ac = Object.assign(new Error('Error fetching from https://firebasevertexai.googleapis.com/v1beta/projects/p/models/m:generateContent: AppCheck: Fetch server returned an HTTP error status. HTTP status: 403. (appCheck/fetch-status-error).'), { name: 'FirebaseError', code: 'AI/error' });
+    expect(safeErrorDetail(ac)).toBe('FirebaseError:AI/error appCheck/fetch-status-error 403');
+    const ac2 = Object.assign(new Error('x HTTP status 403 (appCheck/fetch-status-error)'), { name: 'FirebaseError', code: 'AI/error' });
+    expect(safeErrorDetail(ac2)).toBe('FirebaseError:AI/error appCheck/fetch-status-error 403');
+    expect(safeErrorDetail(ac)).not.toContain('googleapis');
     expect(safeErrorDetail(e)).not.toContain('secret');
   });
 });

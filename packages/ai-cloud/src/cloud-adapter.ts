@@ -105,12 +105,19 @@ export class PublicCloudModel {
 /**
  * Diagnosable but safe error detail: the error name, plus the SDK's error code and HTTP status when
  * present (e.g. "FirebaseError:AI/fetch-error 404"). Never the message body (it may echo request
- * content). Only [A-Za-z0-9/_.:-] survive, capped at 80 characters.
+ * content). Only [A-Za-z0-9/_.: -] survive, capped at 100 characters. A wrapped App Check failure adds its
+ * own code, e.g. "appCheck/fetch-status-error 403".
  */
 export function safeErrorDetail(e: unknown, prefix = ''): string {
   if (!(e instanceof Error)) return `${prefix}error`;
   const r = e as Error & { code?: unknown; customErrorData?: { status?: unknown } };
   const code = typeof r.code === 'string' ? `:${r.code}` : '';
   const st = r.customErrorData && typeof r.customErrorData.status === 'number' ? ` ${r.customErrorData.status}` : '';
-  return `${prefix}${e.name}${code}${st}`.replace(/[^A-Za-z0-9/_.: -]/g, '').slice(0, 80);
+  // A wrapped App Check failure carries its own code in the message, e.g. "(appCheck/fetch-status-error)":
+  // only that code is kept, never the URL or the rest of the message.
+  const ac = /\((appCheck\/[a-z-]{1,40})\)/.exec(typeof e.message === 'string' ? e.message : '');
+  // An HTTP status inside an App Check fetch error ("... HTTP status 403 ...") is kept as a number only.
+  const acStatus = ac ? /HTTP status:? (\d{3})/.exec(e.message) : null;
+  const acPart = ac ? ` ${ac[1]}${acStatus ? ` ${acStatus[1]}` : ''}` : '';
+  return `${prefix}${e.name}${code}${st}${acPart}`.replace(/[^A-Za-z0-9/_.: -]/g, '').slice(0, 100);
 }
