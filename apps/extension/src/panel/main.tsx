@@ -7,7 +7,7 @@ import { onEgressBlocked } from './boot.js';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { GuardedLocalModel, checkImageCapability } from '@sd/ai-local';
-import { N1_EXTRACT_PROMPT } from '@sd/extract';
+import { N1C_CANCEL_PROMPT } from '@sd/extract';
 import { EphemeralRecordStore, RecordsError, openProfileStore, openRecordsWithFallback, resetProfileStorage, type ProfileStore, type RecordStore, type RecordsErrorCode } from '@sd/records';
 import '@sd/ui/ui.css';
 import './panel.css';
@@ -77,7 +77,7 @@ async function main(): Promise<void> {
   const local: LocalAi = {
     get capability() { return model.capability; },
     refreshCapability: () => model.refreshCapability(),
-    arm: (onProgress) => model.arm(N1_EXTRACT_PROMPT, onProgress),
+    arm: (onProgress) => model.arm(N1C_CANCEL_PROMPT, onProgress),
     pictureCapability: () => checkImageCapability(),
   };
 
