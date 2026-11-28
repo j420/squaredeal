@@ -180,7 +180,7 @@ export function App({ cloud, clock }: Props) {
         <h1>Policy Studio <span className="muted">— public, synthetic terms only</span></h1>
         <p role="status" aria-live="polite" className={`status ${ready ? 'status-ready' : 'status-off'}`}>
           {cloud.state === 'ready'
-            ? <>● Cloud configured · Firebase AI Logic · model <code>{cloud.modelId}</code> (pinned; to be verified) · App Check: {cloud.appCheck === 'debug-token' ? 'debug token (dev only)' : 'reCAPTCHA Enterprise'}</>
+            ? <>● Cloud configured · Firebase AI Logic · model <code>{cloud.modelId}</code> (pinned; requested id accepted by the backend in a real call, 28 Nov 2026; serving version not reported) · App Check: {cloud.appCheck === 'debug-token' ? 'debug token (dev only)' : 'reCAPTCHA Enterprise'}</>
             : cloud.state === 'not_configured'
               ? <>○ Cloud not configured: {cloud.reason}. No cloud request can be made and no AI output is shown. The validator, pack format and engine below are local code.</>
               : <>✗ Cloud initialisation failed ({cloud.reason}). No AI output is shown.</>}

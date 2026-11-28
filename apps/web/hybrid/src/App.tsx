@@ -94,7 +94,7 @@ function RunCard({ run, fixture }: { run: HybridRun; fixture: HybridFixture | un
         <>
           <p className="meta">
             Source reported by the SDK response: {SOURCE_LABEL[run.source]} <small className="sdk-term">({run.source})</small>
-            {run.source === 'in_cloud' ? <> · cloud model <code>{run.modelId}</code> (pinned; to be verified)</> : <> · the SDK does not report the on-device model version</>}
+            {run.source === 'in_cloud' ? <> · cloud model <code>{run.modelId}</code> (pinned; requested id accepted by the backend in a real call, 28 Nov 2026; serving version not reported)</> : <> · the SDK does not report the on-device model version</>}
             {' '}· {run.outcome.durationMs} ms · prompt <code>{run.outcome.promptId}@{run.outcome.promptVersion}</code> · sent payload sha256 <code>{short(run.payloadSha256)}</code>
           </p>
           <p>
@@ -190,7 +190,7 @@ export function App({ status, clock }: { status: HybridUiStatus; clock: () => nu
         </p>
         <p role="status" aria-live="polite" className={`status ${ready ? 'status-ready' : 'status-off'}`}>
           {status.state === 'ready'
-            ? <>● Configured · Firebase AI Logic · cloud model <code>{status.modelId}</code> (pinned; to be verified) · App Check: {status.appCheck === 'debug-token' ? 'debug token (dev only)' : 'reCAPTCHA Enterprise'}</>
+            ? <>● Configured · Firebase AI Logic · cloud model <code>{status.modelId}</code> (pinned; requested id accepted by the backend in a real call, 28 Nov 2026; serving version not reported) · App Check: {status.appCheck === 'debug-token' ? 'debug token (dev only)' : 'reCAPTCHA Enterprise'}</>
             : status.state === 'not_configured'
               ? <>○ Not configured: {status.reason}. No model call can be made and no AI output is shown. The fixtures, rules and engine below are local code.</>
               : <>✗ Firebase initialisation failed ({status.reason}). No model call is made and no AI output is shown.</>}

@@ -205,7 +205,7 @@ export function CaseFile({ cloud, clock, testGenerator }: Props) {
           {isTest
             ? <>● {TEST_GENERATOR_LABEL}: replies are hand-written test data, not AI output.</>
             : cloud.state === 'ready'
-              ? <>● Cloud configured · Firebase AI Logic · model <code>{cloud.modelId}</code> (pinned; to be verified). The C3 payload is not in the adapter&apos;s public allowlist, so the adapter is expected to refuse it.</>
+              ? <>● Cloud configured · Firebase AI Logic · model <code>{cloud.modelId}</code> (pinned; requested id accepted by the backend in a real call, 28 Nov 2026; serving version not reported). The C3 payload is not in the adapter&apos;s public allowlist, so the adapter is expected to refuse it.</>
               : cloud.state === 'not_configured'
                 ? <>○ Cloud not configured ({cloud.reason}). No request can be made and no AI output is shown. Approval and checks below are local code.</>
                 : <>✗ Cloud initialisation failed ({cloud.reason}). No AI output is shown.</>}
