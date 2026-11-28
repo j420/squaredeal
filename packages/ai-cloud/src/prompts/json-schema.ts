@@ -28,6 +28,11 @@ function rewrite(v: unknown): unknown {
   return out;
 }
 
+/** The same cloud-safe rewrite for a schema that is already JSON (e.g. the shared N1 prompt's). */
+export function cloudSafeJsonSchema(json: Record<string, unknown>): Record<string, unknown> {
+  return rewrite(json) as Record<string, unknown>;
+}
+
 export function toCloudJsonSchema(schema: z.ZodType): Record<string, unknown> {
   return rewrite(z.toJSONSchema(schema, { target: 'draft-2020-12' })) as Record<string, unknown>;
 }

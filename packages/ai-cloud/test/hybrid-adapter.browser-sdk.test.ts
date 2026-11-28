@@ -6,12 +6,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { cloudSafeJsonSchema } from '../src/prompts/json-schema.js';
 import { initializeApp, deleteApp, getApps } from 'firebase/app';
 import { HybridFixtureModel, fixtureAllowed, sha256Hex, type HybridPromptSpec } from '../src/index.js';
 import { makeFakeLanguageModel } from '@sd/testkit';
 
 const TEST_CONFIG = { apiKey: 'test-not-a-real-key', projectId: 'sd-ci-synthetic', appId: '1:0:web:0' };
-const Out = z.strictObject({ amount: z.string() });
+const Out = z.strictObject({ amount: z.string().max(20) });
 const P: HybridPromptSpec<z.infer<typeof Out>> = {
   id: 'H_test', version: 't1', system: 'Return JSON only.', jsonSchema: z.toJSONSchema(Out) as Record<string, unknown>,
   schema: Out, maxInputChars: 2000, timeoutMs: 1000,
@@ -65,7 +66,9 @@ describe('HybridFixtureModel (real SDK, fake LanguageModel, recording fetch)', (
       const body = JSON.parse(call.body) as { contents: { parts: { text: string }[] }[]; systemInstruction: unknown; generationConfig: Record<string, unknown> };
       expect(body.contents[0]!.parts[0]!.text).toBe(PAYLOAD);
       expect(JSON.stringify(body.systemInstruction)).toContain('Return JSON only.');
-      expect(body.generationConfig).toMatchObject({ responseMimeType: 'application/json', responseJsonSchema: P.jsonSchema });
+      // Cloud gets the cloud-safe schema (no size/pattern constraints; real 400 'too many states' on 28 Nov).
+      expect(body.generationConfig).toMatchObject({ responseMimeType: 'application/json', responseJsonSchema: cloudSafeJsonSchema(P.jsonSchema) });
+      expect(JSON.stringify(body.generationConfig.responseJsonSchema)).not.toMatch(/"(maxLength|minLength|pattern|maxItems|minItems|minimum|maximum)"/);
     });
 
   it('ONLY_IN_CLOUD (comparison run) never prompts the on-device model, even when it is available', async () => {

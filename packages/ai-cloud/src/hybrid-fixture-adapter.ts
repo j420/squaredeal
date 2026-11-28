@@ -15,6 +15,7 @@
  * App Check must be initialised by the caller on `app` BEFORE constructing this (ADR-0005).
  */
 import { safeErrorDetail } from './cloud-adapter.js';
+import { cloudSafeJsonSchema } from './prompts/json-schema.js';
 import type { FirebaseApp } from 'firebase/app';
 import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode, InferenceSource, type GenerativeModel } from 'firebase/ai';
 import type { z } from 'zod';
@@ -107,7 +108,9 @@ export class HybridFixtureModel {
         model: this.#opts.model,
         systemInstruction: p.system,
         // Gemini 3.x ignores temperature/topP/topK and rejects penalties: set none (REVIEW §2.1).
-        generationConfig: { responseMimeType: 'application/json', responseJsonSchema: p.jsonSchema },
+        // Cloud only: size/pattern constraints are enforced locally (same 'too many states' HTTP 400 as C2
+        // on the first real ONLY_IN_CLOUD run, 28 Nov 2026). On device keeps the full constraint.
+        generationConfig: { responseMimeType: 'application/json', responseJsonSchema: cloudSafeJsonSchema(p.jsonSchema) },
       },
     });
     this.#models.set(key, m);
