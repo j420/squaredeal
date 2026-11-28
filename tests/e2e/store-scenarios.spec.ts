@@ -37,8 +37,8 @@ for (const id of SCENARIO_IDS) {
   test(`${id}: banner, disabled demo-only payment fields, no leftover tokens`, async ({ page }) => {
     await open(page, id);
     await expect(page.getByRole('note')).toContainText(BANNER);
-    for (const f of ['#demo-card', '#demo-exp', '#demo-email']) await expect(page.locator(f)).toBeDisabled();
-    await expect(page.getByText('Payment details (demo only — disabled)')).toBeVisible();
+    await expect(page.locator('#demo-card, #demo-exp, #demo-email')).toHaveCount(0);
+    await expect(page.getByText('This fictional store collects no payment or account details. There is nothing to pay.')).toBeVisible();
     await expect(page.locator('form')).toHaveCount(0);
     await expect(page.locator('a')).toHaveCount(0);
     const text = await main(page).textContent();

@@ -154,8 +154,10 @@ test('no real payment/account collection surface: no forms, no named or enabled 
     await page.locator('#scenario').selectOption(id);
     await expect(page.locator('form')).toHaveCount(0);
     await expect(page.locator('input[name]:not([type="radio"])')).toHaveCount(0);
-    await expect(page.locator('#demo-card, #demo-exp, #demo-email')).toHaveCount(3);
-    for (const f of await page.locator('#demo-card, #demo-exp, #demo-email').all()) await expect(f).toBeDisabled();
+    // No payment or account fields at all (not even disabled ones): the only inputs are the plan radios,
+    // the add-on checkbox, the store clock and the mutation lab (its radios and its clause-text editor).
+    await expect(page.locator('#demo-card, #demo-exp, #demo-email')).toHaveCount(0);
+    await expect(page.locator('input:not([type="radio"]):not([type="checkbox"]):not([type="datetime-local"]), textarea:not(#edit-text), input[type="password"], input[type="email"]')).toHaveCount(0);
     await expect(page.locator('a[href], iframe, img, object, embed')).toHaveCount(0);
   }
 });

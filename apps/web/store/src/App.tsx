@@ -88,7 +88,7 @@ function Checkout({ page, st, dispatch, tk, clauseText }: CheckoutProps): ReactE
     <main className="checkout" id="checkout">
       <header className="merchant">
         <p className="merchant-name">{page.merchant}</p>
-        <p className="merchant-step">Secure checkout (demo)</p>
+        <p className="merchant-step">Checkout (fictional demo)</p>
       </header>
       <h1>{page.productTitle}</h1>
       <p className="tagline">{page.tagline}</p>
@@ -122,15 +122,9 @@ function Checkout({ page, st, dispatch, tk, clauseText }: CheckoutProps): ReactE
         </div>
       </section>
 
-      <section aria-labelledby="pay-h" className="card">
-        <h2 id="pay-h">Payment details (demo only — disabled)</h2>
-        <p className="hint">This fictional store never collects card or account details. These fields cannot be used.</p>
-        <div className="pay-grid">
-          <div><label htmlFor="demo-card">Card number (demo only)</label><input id="demo-card" type="text" disabled autoComplete="off" /></div>
-          <div><label htmlFor="demo-exp">Expiry (demo only)</label><input id="demo-exp" type="text" disabled autoComplete="off" /></div>
-          <div><label htmlFor="demo-email">Email (demo only)</label><input id="demo-email" type="text" disabled autoComplete="off" /></div>
-        </div>
-      </section>
+      {/* No card, expiry or email fields, not even disabled ones: this fictional store collects nothing, and
+          form fields like these on a brand-new host get the page classified as phishing by Safe Browsing. */}
+      <p className="hint">This fictional store collects no payment or account details. There is nothing to pay.</p>
 
       <section aria-labelledby="summary-h" className="card summary">
         <h2 id="summary-h">Order summary</h2>
