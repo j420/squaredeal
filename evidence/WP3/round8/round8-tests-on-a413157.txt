@@ -1,0 +1,26 @@
+ ✓ round 8 B1: page-supplied labels and add-on names are not open vocabulary > control: the real stream-monthly-b capture keeps both absences
+ × round 8 B1: page-supplied labels and add-on names are not open vocabulary > plan label "Basic" renamed "Contract" → not kept
+ × round 8 B1: page-supplied labels and add-on names are not open vocabulary > plan label "Basic" renamed "Committed" → not kept
+ × round 8 B1: page-supplied labels and add-on names are not open vocabulary > plan label "Basic" renamed "Lockin" → not kept
+ × round 8 B1: page-supplied labels and add-on names are not open vocabulary > plan label "Basic" renamed "Noncancellable" → not kept
+ × round 8 B1: page-supplied labels and add-on names are not open vocabulary > plan label "Basic" renamed "Mindestlaufzeit" → not kept
+ × round 8 B1: page-supplied labels and add-on names are not open vocabulary > plan label "Basic" renamed "Kündigungsgebühr" → not kept
+ × round 8 B1: page-supplied labels and add-on names are not open vocabulary > add-on "Offline downloads" renamed "Early exit fee" everywhere → not kept
+ × round 8 B1: page-supplied labels and add-on names are not open vocabulary > add-on "Offline downloads" renamed "Minimum term" everywhere → not kept
+ × round 8 B1: page-supplied labels and add-on names are not open vocabulary > add-on "Offline downloads" renamed "Cancellation charge" everywhere → not kept
+ × round 8 B1: page-supplied labels and add-on names are not open vocabulary > add-on "Offline downloads" renamed "Foo" everywhere → not kept
+ × round 8 B2: the cancellation / fees context is sticky and role-independent > "Cancellation" as role other before the price lines → money templates refused → not kept
+ × round 8 B2: the cancellation / fees context is sticky and role-independent > "Charges and fees" as role other before the price lines → money templates refused → not kept
+ × round 8 B2: the cancellation / fees context is sticky and role-independent > "Cancellation" as role terms before the price lines → money templates refused → not kept
+ × round 8 B2: the cancellation / fees context is sticky and role-independent > "Charges and fees" as role terms before the price lines → money templates refused → not kept
+ × round 8 B2: the cancellation / fees context is sticky and role-independent > "Cancellation" as role notice before the price lines → money templates refused → not kept
+ × round 8 B2: the cancellation / fees context is sticky and role-independent > "Charges and fees" as role notice before the price lines → money templates refused → not kept
+ × round 8 B2: the cancellation / fees context is sticky and role-independent > nested: "Cancellation" heading, then a "Terms" heading, then the prices → still refused → not kept
+ ✓ round 8 B2: the cancellation / fees context is sticky and role-independent > control: an "Order summary" heading before the prices does not refuse them
+ × round 8: text with an unknown controlId is checked as page-level text > "Leaving before 12 months costs $15.00." with controlId ctl_ghost → not kept
+ ✓ round 8: text with an unknown controlId is checked as page-level text > control: an exact benign sentence with controlId ctl_ghost → still kept
+ × round 8: one negative per binding (each fails if that binding is removed) > M7 a single-word label that is not a reviewed plan label ("Nonrefundable") → refused; "Monthly" → accepted
+ × round 8: one negative per binding (each fails if that binding is removed) > M8 an add-on label whose name is not reviewed ("Add Foo — $3.00/month") → refused; a reviewed name → accepted
+ ✓ round 8: one negative per binding (each fails if that binding is removed) > M9 "7-day free trial, then $99.00/month" with a wrong trial length or price → refused
+ ✓ round 8: one negative per binding (each fails if that binding is removed) > M5 the add-on hint without an accepted recurring add-on → refused
+ ✓ round 8: one negative per binding (each fails if that binding is removed) > M11 "Order date: 31 Feb 2026" (no such day) → refused; a real day → accepted

@@ -1,0 +1,10 @@
+== typecheck
+exit 0
+== lint
+exit 0
+== check:boundaries
+exit 0
+== check:secrets
+exit 0
+== build
+exit 0
