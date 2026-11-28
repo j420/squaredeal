@@ -13,7 +13,7 @@ describe('N1_EXTRACT_PROMPT', () => {
     expect(asLocalSpec.id).toBe('N1_extractOffer');
     expect(N1_EXTRACT_PROMPT.version).toBe('n1-1');
     expect(N1_EXTRACT_PROMPT.maxInputChars).toBe(6000);
-    expect(N1_EXTRACT_PROMPT.timeoutMs).toBe(60000);
+    expect(N1_EXTRACT_PROMPT.timeoutMs).toBe(120000);
     const js = N1_EXTRACT_PROMPT.jsonSchema;
     expect(js.type).toBe('object');
     expect(js.additionalProperties).toBe(false);
