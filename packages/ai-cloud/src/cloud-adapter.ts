@@ -119,5 +119,15 @@ export function safeErrorDetail(e: unknown, prefix = ''): string {
   // An HTTP status inside an App Check fetch error ("... HTTP status 403 ...") is kept as a number only.
   const acStatus = ac ? /HTTP status:? (\d{3})/.exec(e.message) : null;
   const acPart = ac ? ` ${ac[1]}${acStatus ? ` ${acStatus[1]}` : ''}` : '';
-  return `${prefix}${e.name}${code}${st}${acPart}`.replace(/[^A-Za-z0-9/_.: -]/g, '').slice(0, 100);
+  // The AI SDK wraps any other failure as "AI: Error fetching from <url>: <cause> (AI/error)". The cause
+  // is a browser/network/SDK message (e.g. "Failed to fetch"), never request content (this adapter only
+  // ever sends allowlisted PUBLIC documents); it is kept as a short class with URLs removed.
+  let cause = '';
+  if (!ac && typeof e.message === 'string' && e.message.includes('Error fetching from')) {
+    const m = /Error fetching from \S+?:\s+(.*?)\s*(?:\(AI\/[a-z-]+\))?\s*$/.exec(e.message);
+    const tail = (m?.[1] ?? '').replace(/https?:\/\/\S+/g, '');
+    const words = tail.replace(/[^A-Za-z0-9 _-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 48);
+    if (words) cause = ` cause=${words.replace(/ /g, '_')}`;
+  }
+  return `${prefix}${e.name}${code}${st}${acPart}${cause}`.replace(/[^A-Za-z0-9/_.:= -]/g, '').slice(0, 120);
 }
