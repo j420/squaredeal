@@ -7,12 +7,22 @@
  */
 import { z } from 'zod';
 
+/**
+ * Size/shape constraints are NOT sent to the model: the Gemini API compiles them into a decoding
+ * automaton and rejected the C2 schema on the first real call (28 Nov 2026: HTTP 400 "The specified
+ * schema produces a constraint that has too many states"). Every one of them is still enforced
+ * locally: the adapter parses the reply with the full Zod schema and the validator re-checks
+ * quotes, values and scope, so dropping them here can only make the model's output be REJECTED
+ * more often, never accepted more loosely.
+ */
+const LOCAL_ONLY = new Set(['$schema', 'pattern', 'minLength', 'maxLength', 'minItems', 'maxItems', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'format', 'multipleOf']);
+
 function rewrite(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(rewrite);
   if (v === null || typeof v !== 'object') return v;
   const out: Record<string, unknown> = {};
   for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-    if (k === '$schema') continue;
+    if (LOCAL_ONLY.has(k)) continue;
     out[k === 'oneOf' ? 'anyOf' : k] = rewrite(x);
   }
   return out;

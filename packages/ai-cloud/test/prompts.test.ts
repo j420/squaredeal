@@ -35,6 +35,19 @@ function walk(v: unknown, f: (o: Record<string, unknown>) => void): void {
 const FIT = PUBLIC_CORPUS[0]!;
 
 describe('C1/C2 prompt specs', () => {
+  it('send no size/pattern constraints to the model (real 400 "too many states" on 28 Nov), while the local Zod schema still enforces them', () => {
+    const LOCAL_ONLY = ['pattern', 'minLength', 'maxLength', 'minItems', 'maxItems', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'format', 'multipleOf'];
+    for (const p of [C1_INTERPRET_POLICY, C2_GENERATE_TESTS]) walk(p.jsonSchema, (o) => { for (const k of LOCAL_ONLY) expect(o[k], `${p.id} ${k}`).toBeUndefined(); });
+    // Enforced locally by the very Zod schema the JSON was derived from (C2OutputStrictSchema, applied by the
+    // pack validator after the adapter's envelope parse): a 601-character quote, 33 candidates or an
+    // out-of-range number is rejected.
+    const ok = { template: 'access_retention', variables: { needAccessDays: 3, requestAnchor: 'purchase', requestOffsetSec: '0' }, rationale: 'r', evidenceQuotes: ['q'] };
+    expect(C2OutputStrictSchema.safeParse({ scenarioCandidates: [ok] }).success).toBe(true);
+    expect(C2OutputStrictSchema.safeParse({ scenarioCandidates: [{ ...ok, evidenceQuotes: ['x'.repeat(601)] }] }).success).toBe(false);
+    expect(C2OutputStrictSchema.safeParse({ scenarioCandidates: Array.from({ length: 33 }, () => ok) }).success).toBe(false);
+    expect(C2OutputStrictSchema.safeParse({ scenarioCandidates: [{ ...ok, variables: { ...ok.variables, needAccessDays: 999 } }] }).success).toBe(false);
+  });
+
   it('have stable ids, short versions and strict JSON schemas (every object closed, no oneOf, no $schema)', () => {
     for (const p of [C1_INTERPRET_POLICY, C2_GENERATE_TESTS]) {
       expect(p.version.length).toBeLessThanOrEqual(32);
@@ -55,7 +68,7 @@ describe('C1/C2 prompt specs', () => {
     expect(C1OutputStrictSchema.safeParse({ clauseFacts: [{ key: 'renewal.automatic', value: true, quote: 'renews automatically', x: 1 }], ambiguities: [] }).success).toBe(false);
     expect(C2OutputStrictSchema.safeParse({ scenarioCandidates: [{ template: 'renewal', variables: {}, evidenceQuotes: ['q'], rationale: '' }] }).success).toBe(false);
     expect(C1_INTERPRET_POLICY.schema.safeParse({ clauseFacts: [], ambiguities: [], url: 'x' }).success).toBe(false);
-    expect(C2_GENERATE_TESTS.schema.safeParse({ scenarioCandidates: [], code: 'x' }).success).toBe(false);
+    expect(C2OutputStrictSchema.safeParse({ scenarioCandidates: [], code: 'x' }).success).toBe(false);
   });
 
   it('system text treats the document as untrusted data, demands verbatim quotes and forbids URLs/code/regex/selectors', () => {
