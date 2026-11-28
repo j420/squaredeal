@@ -99,7 +99,10 @@ export class GuardedLocalModel {
           ...textOnlyCreateOptions(),
           initialPrompts: [{ role: 'system', content: [{ type: 'text', value: p.system }] }],
         },
-        promptOptions: { responseConstraint: p.jsonSchema },
+        // omitResponseConstraintInput: Chrome still enforces the schema while decoding, but does not also
+        // paste the ~9.5k-char schema into the model's input (the system prompt describes the fields).
+        // On the owner's laptop the full N1 request was ~5.7k tokens before any output (28 Nov 2026).
+        promptOptions: { responseConstraint: p.jsonSchema, omitResponseConstraintInput: true } as { responseConstraint: object },
       },
     });
     if (!GuardedLocalModel.hasLocalAdapter(m)) return null;
@@ -182,7 +185,11 @@ export class GuardedLocalModel {
       return { ok: true, value: v.data, source: SOURCE.ON_DEVICE, durationMs, promptId: p.id, promptVersion: p.version };
     } catch (e) {
       const timeout = e instanceof Error && e.message === 'timeout';
-      return { ok: false, reason: timeout ? 'timeout' : 'sdk_error', source: SOURCE.UNKNOWN, detail: e instanceof Error ? e.name : 'error' };
+      // Diagnosable without content: the error class and a short letters-only form of Chrome's message
+      // (e.g. "QuotaExceededError: The input is too large"). Chrome's messages never echo the prompt.
+      const detail = e instanceof Error ? `${e.name}: ${e.message.replace(/[^A-Za-z .]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)}` : 'error';
+      if (!timeout) console.warn(`[Square Deal] on-device model error: ${detail}`);
+      return { ok: false, reason: timeout ? 'timeout' : 'sdk_error', source: SOURCE.UNKNOWN, detail };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }

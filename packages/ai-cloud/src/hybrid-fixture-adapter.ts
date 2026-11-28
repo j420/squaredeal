@@ -102,7 +102,8 @@ export class HybridFixtureModel {
       mode,
       onDeviceParams: {
         createOptions: { ...TEXT_ONLY, initialPrompts: [{ role: 'system', content: [{ type: 'text', value: p.system }] }] },
-        promptOptions: { responseConstraint: p.jsonSchema },
+        // Same as the extension: the schema is enforced but not also pasted into Nano's input.
+        promptOptions: { responseConstraint: p.jsonSchema, omitResponseConstraintInput: true } as { responseConstraint: object },
       },
       inCloudParams: {
         model: this.#opts.model,
