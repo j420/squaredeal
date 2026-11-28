@@ -21,13 +21,13 @@ contains no credentials or personal data.
   expected fail-closed behaviour.
 - **Mutation cases:** the base case A was 5/5 valid. In this saved report, A+effective-time and
   A+access-clause are 0/5 (`sdk_error` ×5), and A+paraphrase is 1/5 (`sdk_error` ×4). The owner's
-  screenshot shows an earlier Run on the same page where those cases were valid (4/5 and 5/5). It is
-  not yet recorded which of the two Runs was the offline one.
+  screenshot shows an earlier Run on the same page where those cases were valid (4/5 and 5/5). **Both
+  Runs were online.** No offline run has been done yet, so the `sdk_error`s are not explained by the
+  network being off. Their cause is open.
 
 **What this shows.** Real Nano runs inside the extension's private context, through the guarded
 adapter, and the source is reported as on_device. The guard fails closed when the API is missing.
 Nano's raw values are often wrong, so the product never trusts them. In the panel, every model
 value is re-derived from an exact quote by the validator, and the engine computes the outcome.
 
-**Not covered by this file:** the release-build panel run on the live demo store, and an explicit
-offline/online pairing.
+**Not covered by this file:** the release-build panel run on the live demo store, and an offline run.
