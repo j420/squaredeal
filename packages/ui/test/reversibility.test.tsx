@@ -10,6 +10,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { calendarMonths, seconds, type Intent } from '@sd/domain';
 import { evaluate } from '@sd/engine';
 import { ReversibilityMap, hasExitTerms, reversibilityView } from '../src/index.js';
+import { refundOf } from '../src/components/ReversibilityMap.js';
 import { F10_NOW, f10Intent, f10Offer, na, obs, unk, usd } from '../../engine/test/fixtures.js';
 import { bannedIn } from './cases.js';
 
@@ -90,12 +91,12 @@ describe('F10 ReversibilityMap component', () => {
   it('renders an accessible table (row/column headers, caption, live region) with the oracle values', () => {
     const { container } = render(<ReversibilityMap offer={f10Offer()} intent={f10Intent()} now={F10_NOW} />);
     const table = screen.getByRole('table');
-    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['If you leave', 'Early-exit fee', 'Total paid']);
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['If you leave', 'Early-exit fee', 'Refund', 'Access until', 'Total paid — cannot be undone']);
     const rows = within(table).getAllByRole('row').slice(1);
     expect(rows).toHaveLength(12);
-    expect(rows[0]!.textContent).toMatch(/After 1 paid month.*\$110\.00.*\$130\.00/);
-    expect(rows[5]!.textContent).toMatch(/After 6 paid months.*\$60\.00.*\$180\.00/);
-    expect(rows[11]!.textContent).toMatch(/After 12 paid months.*none.*\$240\.00/);
+    expect(rows[0]!.textContent).toMatch(/After 1 paid month.*\$110\.00.*not modelled yet.*\$130\.00/);
+    expect(rows[5]!.textContent).toMatch(/After 6 paid months.*\$60\.00.*not modelled yet.*\$180\.00/);
+    expect(rows[11]!.textContent).toMatch(/After 12 paid months.*none.*not modelled yet.*\$240\.00/);
     expect(container.querySelector('[aria-live="polite"]')?.contains(table)).toBe(true);
     expect(screen.getByRole('region', { name: 'Cost of leaving early' })).toBeTruthy();
     expect(container.textContent).toMatch(/Showing the first 12 payments only/);
@@ -131,5 +132,71 @@ describe('F10 ReversibilityMap component', () => {
       for (const w of ACCUSE) expect(t.toLowerCase()).not.toContain(w);
       cleanup();
     }
+  });
+});
+
+describe('F10 WP3 columns: refund, retained access, cost that cannot be undone (real engine)', () => {
+  it('access lasts to the end of the paid month (page: "until the end of the paid month"); no refund stated; total = cannot be undone', () => {
+    const v = reversibilityView({ offer: f10Offer(), intent: f10Intent(), now: F10_NOW });
+    if (v.kind !== 'rows') throw new Error(v.kind);
+    expect(v.rows[0]).toMatchObject({ access: { kind: 'at', at: '2027-02-01T00:00:00Z' }, refund: { kind: 'none', text: 'not modelled yet' } });
+    expect(v.rows[5]).toMatchObject({ access: { kind: 'at', at: '2027-07-01T00:00:00Z' } });
+    // Each access cell equals the engine's own accessUntil for that plan.
+    for (const row of v.rows) {
+      const d = evaluate({ offer: f10Offer(), intent: { ...f10Intent(), accessUntil: f10Intent().horizonEnd }, now: F10_NOW, plans: [{ optionId: 'monthly', addOnIds: [], purchaseAt: F10_NOW, cancelRequestAt: row.cancelRequestAt }] });
+      expect(row.access).toEqual({ kind: 'at', at: d.worlds[0]?.accessUntil });
+    }
+  });
+
+  it('access end unknown on the page → "not stated", never a date', () => {
+    const offer = f10Offer();
+    const o = { ...offer, cancellation: { ...offer.cancellation, accessEnd: unk<'on_request' | 'on_completion' | 'at_period_end'>('access end') } };
+    const v = reversibilityView({ offer: o, intent: f10Intent(), now: F10_NOW });
+    if (v.kind !== 'rows') throw new Error(v.kind);
+    for (const r of v.rows) expect(r.access).toEqual({ kind: 'unknown' });
+    render(<ReversibilityMap offer={o} intent={f10Intent()} now={F10_NOW} />);
+    expect(screen.getAllByRole('row')[1]!.textContent).toMatch(/not stated/);
+  });
+
+  it('the confirmed intent is never changed by the access probe', () => {
+    const i = f10Intent();
+    const before = JSON.stringify(i);
+    reversibilityView({ offer: f10Offer(), intent: i, now: F10_NOW });
+    expect(JSON.stringify(i)).toBe(before);
+    expect(i.accessUntil).toBeUndefined();
+  });
+
+  // WP3 round 4 (integrator decision): the definite term/fee path is disabled. The map is still shown for
+  // page-stated terms, with unknown totals (never $0, never a guessed fee); the $130/$180/$240 oracle
+  // above runs on typed facts.
+  it('extracted page facts → the map is shown, but every exit total and fee is unknown (stated but not checked)', async () => {
+    const { compileOffer, mergeRulesAndModel, rulesExtract, validateProposal } = await import('../../extract/src/index.js');
+    const { storeMinTerm } = await import('../../extract/test/wp3-fixtures.js');
+    const { CTX, NOW } = await import('../../extract/test/fixtures.js');
+    const c = storeMinTerm();
+    const offer = (await compileOffer(mergeRulesAndModel(validateProposal(rulesExtract(c), c).proposal, null), c, CTX)).offer;
+    const intent = { id: 'i', revision: 'r', currency: 'USD' as const, horizonEnd: '2028-01-01T00:00:00Z', recurrencePolicy: 'recurring_ok' as const, explicitlyConfirmed: true as const, confirmedAt: NOW };
+    const v = reversibilityView({ offer, intent, now: NOW });
+    if (v.kind !== 'rows') throw new Error(v.kind);
+    expect(v.rows.length).toBeGreaterThan(0);
+    for (const r of v.rows) { expect(r.total.kind).toBe('unknown'); expect(r.total.text).toBe('unknown'); }
+    expect(v.rows[0]?.fee.kind).toBe('unknown');
+    expect(v.dependsOn.some((f) => /minimumTermPeriods|exitFee/.test(f))).toBe(true);
+  });
+});
+
+describe('round 6: refund column (the engine does not model refunds yet)', () => {
+  const dec = (worlds: { refunds: { currency: string; minor: string }[] }[]) =>
+    ({ worlds: worlds.map((w) => ({ cashflows: w.refunds.map((r) => ({ kind: 'refund', amount: r })), total: null, lowerBound: null })) }) as unknown as Parameters<typeof refundOf>[0];
+  it('no refund cashflow in any reading → "not modelled yet" (never "none", never an assumed refund)', () => {
+    expect(refundOf(dec([{ refunds: [] }, { refunds: [] }]))).toEqual({ kind: 'none', text: 'not modelled yet' });
+  });
+  it('refunds in two currencies across readings → unknown (currency mix), never merged', () => {
+    expect(refundOf(dec([{ refunds: [{ currency: 'USD', minor: '500' }] }, { refunds: [{ currency: 'EUR', minor: '500' }] }]))).toMatchObject({ kind: 'unknown', dependsOn: ['currency_mix'] });
+  });
+  it('one currency → a band in that currency (a reading without a refund counts as 0 in it)', () => {
+    const c = refundOf(dec([{ refunds: [{ currency: 'EUR', minor: '500' }] }, { refunds: [] }]));
+    expect(c.kind).toBe('amount');
+    expect(JSON.stringify(c)).not.toContain('USD');
   });
 });

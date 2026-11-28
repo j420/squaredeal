@@ -84,7 +84,9 @@ describe('ADR-0010 review item 4: no "doesn’t say" / "aren’t stated" copy fo
     expect(c.decision.state).toBe('UNRESOLVED');
     expect(d.headline).toBe(HIDDEN_DEPENDS_HEADLINE);
     const b = beforeYouPayView({ total: c.total, offer: c.offer, decision: c.decision, exitPlan: c.exitPlan });
-    expect(b.cost).toMatch(/^Unknown — can’t rely on some charges: text that may be hidden is on this page\. Known minimum: /);
+    // WP3 F31: with no computed minimum, no minimum is named (never "Known minimum: unknown").
+    if (c.total.minimumCommitted === null) expect(b.cost).toBe('Unknown — can’t rely on some charges: text that may be hidden is on this page. No total or minimum is shown.');
+    else expect(b.cost).toMatch(/^Unknown — can’t rely on some charges: text that may be hidden is on this page\. Known minimum: \$\d/);
     const m = missingPriceB();
     expect(decisionView({ decision: m.decision, offer: m.offer, intent: m.intent, exitPlan: m.exitPlan }).headline).toBe('Depends on something the page doesn’t say');
     expect(beforeYouPayView({ total: m.total, offer: m.offer, decision: m.decision, exitPlan: m.exitPlan }).cost).toMatch(/^Unknown — some charges aren’t stated clearly\./);

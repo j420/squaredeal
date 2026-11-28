@@ -1,0 +1,3 @@
+  ✘  387 [e2e] › tests/e2e/preview-flow.spec.ts:295:8 › F28 free edit of the renewal amount (web preview) › KNOWN GAP F28 ("Remove the price"): the $5.00 renewal makes the projected total definite (1.2s)
+  626 passed (7.0m)
+pw exit 0

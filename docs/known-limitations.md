@@ -72,7 +72,12 @@ It does not mean it failed.
   new revision; this is proven end to end. STATUS's real-store measurement records outcome changes for
   the *effective-time* and *access-clause* presets on trial A and an unchanged outcome for the
   *paraphrase* preset. The other presets are not recorded as outcome changes. Real Nano on mutated text
-  is NOT RUN.
+  is NOT RUN. **Renewal amount in a terms clause is not read** (known gap): a free edit that changes
+  the clause to $5.00 is not modelled as a $5.00 renewal. The projection then becomes unknown (the
+  unread amount means the page's "no minimum term / no cancellation fee" is no longer confirmed),
+  where main kept showing $119.88; with *Remove the price* the renewal stays unknown ("Depends"). Reading the "Unless you cancel
+  before then, …" clause was tried in wave 7 and reverted in review round 5, because it also exposed
+  intro-limited or conditional prices ("$5.00/month for the first 3 months") as the indefinite renewal.
 - Consent Replay (F14) is mounted in both the web preview and the extension panel (since 66f5e0a). Promise Tests (F03),
   My Subscriptions (F38) and the portfolio (F46) are now mounted in the panel; F38/F46 work over the
   in-memory record store only (no persistence).
@@ -99,8 +104,10 @@ It does not mean it failed.
   diff. The page-diff check relies on the fictional store's line pattern (an add-on as one contiguous
   block of lines, only the order total allowed to change amount), and the "optional" classifier is
   heuristic. It never clicks Buy and never submits.
-- **Promise Tests (F03):** only exact "cancel anytime" phrases scoped to the selected plan are tested;
-  paraphrases are skipped. Region, audience or review words that fall **outside the built-in lists**
+- **Promise Tests (F03):** only "cancel anytime" phrases from a small reviewed English list (for example
+  "Cancel whenever you like") scoped to the selected plan are tested; other paraphrases are skipped, and
+  any other word in the sentence outside a finite neutral list (including "contract required", "with a
+  contract" or a date like "by the 15") makes the sentence untested. Region, audience or review words that fall **outside the built-in lists**
   still pass the scope check. In the web preview and the extension panel; on a local dev server the
   store's demo controls are read with the page, and the effect of that is untested.
 - **Subscriptions/portfolio (F38/F46):** in-memory record store only; persistent storage is off until
@@ -110,7 +117,45 @@ It does not mean it failed.
   may not have seen every option and suggests no switch. When the engine's candidate cap is hit, the
   panel shows only the shown option's own search with a note naming the options not compared; there,
   "No plan works" becomes "Depends", and a working plan is worded "Matches for the option shown" (a
-  scoped claim; coverage stays incomplete). Discount dependencies are not modelled.
+  scoped claim; coverage stays incomplete). Discount dependencies are typed but only fail closed:
+  discount or promo wording, or an unknown/unmet condition, makes that option's prices unknown, so no
+  plan with it is robust. **Complete-list switch advice is not supported:** the absence of other
+  options cannot be proven from page text (plan cards without radios, amounts in words, other steps),
+  so a capture never marks the option list complete (a positive completeness signal was tried in wave 7
+  and dropped after review).
+- **Cost of leaving early (F10) extraction — disabled for definite totals:** a minimum term or an
+  early-exit fee read from page text is recorded as "stated on the page but not checked" (unknown) and
+  is never used for a definite total. Three review rounds showed that a denylist / residual-token rule
+  over free page text kept admitting riders it did not read, so the definite path was switched off
+  (round-4 decision). Consequence: on any page with a minimum term or exit fee, including the fictional
+  store's member-monthly-a, the panel shows "Depends" for in-term cancellation; the Reversibility Map
+  still appears with unknown fee/term cells. The engine's own F10 arithmetic ($130 / $180 / $240 for a
+  $20/month, 12-month term, 50%-of-remaining fee) is proven only with hand-built engine facts, not from
+  extraction. "Billing starts today" wording is not read (round 5), so a no-trial plan's first charge
+  date stays unknown.
+- **Evidenced absence of a minimum term / exit fee (closed rule, rounds 7–8):** "There is no minimum
+  term." / "There is no cancellation fee." count as not applicable only if EVERY visible sentence in the
+  option's scope, in the page's add-on text and in any text whose controlId matches no radio or checkbox
+  is one of: (a) the absence sentence itself, exactly;
+  (b') a whole sentence matching a closed template in packages/extract/src/compile.ts (isRestatement)
+  whose every slot equals an accepted value — the plan price line, "N-day free trial, then $X/month",
+  "Your free N-day trial ends on <date>", "N days, ends <date>", "$X per year, first charge <date>", the
+  store's renewal sentence and its paraphrase twin, "Due today $X" (accepted due now, or due now plus
+  preselected add-ons), "<name>: $X today", the store's price list, the processing-hours wordings
+  (bound to the accepted processing bound), a single-word plan label, an exact "Add <name> — $X/month"
+  add-on label, the add-on hint "Billed today and every month until removed." (only with an accepted
+  recurring add-on), and "Order date: <any well-formed date>". A plan label or add-on name in a template
+  slot must be on the closed reviewed lists PLAN_LABELS / ADDON_NAMES (the fictional store's own names);
+  any other label means the template does not match. No template with an amount counts from the first
+  visible snippet, in any role, whose whole text is a section title naming cancellation, fees or charges
+  (the context is never cleared by a later heading); (c) an exact entry of the reviewed allowlist in
+  packages/extract/src/absence-allowlist.ts (the fictional store's banner, headings, product names,
+  buttons, add-on labels "Extras"/"Optional.", "There are no other charges." and its own
+  cancellation-timing wordings, none with an amount, number, duration or cost). Whether a rule cited a
+  sentence is irrelevant. Any other sentence, whatever its words or language, leaves the absence
+  unconfirmed and no total relies on it. Trade-off: fail-closed by construction — an honest page whose
+  wording is not the fictional store's reviewed wording loses the evidenced absence and shows
+  "Depends" where a fee or term matters. The renewal clause's own amount is still never read (F28 gap).
 - **Consent Replay (F14):** in the web preview and the extension panel. The "could not be
   read, so it can't be compared" path is unit-tested on the real extractor only; no preview page
   reaches it. No score is given.

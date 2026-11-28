@@ -1,0 +1,4 @@
+  ✘  404 [e2e] › tests/e2e/preview-flow.spec.ts:297:8 › F28 free edit of the renewal amount (web preview) › KNOWN GAP F28 (original page): the $5.00 clause changes the computed result — modeled, or shown as a conflict (1.3s)
+  ✘  405 [e2e] › tests/e2e/preview-flow.spec.ts:302:8 › F28 free edit of the renewal amount (web preview) › KNOWN GAP F28 ("Remove the price"): the $5.00 clause is modeled as the renewal amount (1.2s)
+  649 passed (7.8m)
+pw exit 0

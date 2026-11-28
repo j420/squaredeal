@@ -10,6 +10,15 @@
  *    the world total) → [lowerBound, lowerBound + (hi − lo)];
  *  - anything else unknown → "unknown" with the fields it depends on (never $0);
  *  - several modeled readings → min..max across worlds.
+ * WP3 columns (no legal inference, no arithmetic outside the engine):
+ *  - Refund: the engine's refund cashflows of that plan (kind 'refund'). The engine does not model
+ *    refunds yet, so this is "not modelled yet" (never "none", never an assumed refund); refunds in
+ *    more than one currency → unknown (currency mix).
+ *  - Access until: the engine's own access end for that plan (`accessUntil`), from a probe run that
+ *    asks for access up to the horizon end only so the engine evaluates the access end; unknown or
+ *    differing readings are shown as such.
+ *  - Cannot be undone: the total paid at that milestone less refunds stated (the engine total is
+ *    already net of refunds, so this is the total), labelled as the cost of leaving at that point.
  */
 import { useId, useMemo, type ReactNode } from 'react';
 import { epochSec, formatMoney, instantFromEpochSec, minorOf, money, type Instant, type Intent, type Money, type Offer, type Plan } from '@sd/domain';
@@ -26,7 +35,19 @@ export type ReversibilityCell =
   | { kind: 'none'; text: string }
   | { kind: 'unknown'; text: string; dependsOn: string[] };
 
-export type ReversibilityRow = { key: string; paid: number; label: string; cancelRequestAt: Instant; fee: ReversibilityCell; total: ReversibilityCell };
+export type AccessCell = { kind: 'at'; at: Instant } | { kind: 'between'; from: Instant; to: Instant } | { kind: 'unknown' };
+export type ReversibilityRow = {
+  key: string; paid: number; label: string; cancelRequestAt: Instant; fee: ReversibilityCell; total: ReversibilityCell;
+  /** Refund the engine models for this exit (none modelled → kind 'none', shown as "not modelled yet"). */
+  refund: ReversibilityCell;
+  /** Access end the engine computes for this exit. */
+  access: AccessCell;
+};
+
+export const REVERSIBILITY_COLUMNS = { refund: 'Refund', access: 'Access until', total: 'Total paid — cannot be undone' } as const;
+const REFUND_NONE = 'not modelled yet';
+const ACCESS_UNKNOWN = 'not stated';
+const COLUMNS_NOTE = 'Refunds are not modelled yet, so no refund is shown or assumed; access is shown only as the page states it, and no legal right is assumed. “Cannot be undone” is what you would have paid by leaving at that point.';
 
 export type ReversibilityView =
   | { kind: 'not_applicable' }
@@ -40,7 +61,10 @@ export function hasExitTerms(offer: Offer): boolean {
   const o = offer.options.find((x) => x.id === offer.selectedOptionId);
   if (!o) return false;
   const evidenced = (k: string): boolean => k !== 'unknown' && k !== 'not_applicable';
-  return evidenced(o.minimumTermPeriods.kind) || evidenced(o.exitFee.kind);
+  // WP3 round 4: a term or fee the page states but the extractor does not check (unknown, "stated on
+  // the page but not checked") still shows the map, with unknown cells — never hidden, never $0.
+  const statedNotChecked = (f: { kind: string; reason?: string }): boolean => f.kind === 'unknown' && /^stated on the page but not checked\b/.test(f.reason ?? '');
+  return evidenced(o.minimumTermPeriods.kind) || evidenced(o.exitFee.kind) || statedNotChecked(o.minimumTermPeriods) || statedNotChecked(o.exitFee);
 }
 
 const big = (m: Money): bigint => minorOf(m);
@@ -91,6 +115,35 @@ function rowFrom(d: EngineDecision, optionId: string, currency: Money['currency'
   return { fee, total, rounding, readings: (spread(fee) || spread(total)) && !rounding };
 }
 
+/**
+ * Refund cashflows of the plan's worlds (engine kind 'refund'). None in any world → "not modelled yet".
+ * Refunds in more than one currency (across all readings) → unknown; no currency is ever assumed.
+ */
+export function refundOf(d: EngineDecision): ReversibilityCell {
+  if (d.worlds.length === 0) return { kind: 'unknown', text: UNKNOWN_WORD, dependsOn: [] };
+  const refunds = d.worlds.map((w) => w.cashflows.filter((c) => c.kind === 'refund'));
+  const currencies = new Set(refunds.flat().map((r) => r.amount.currency));
+  if (currencies.size === 0) return { kind: 'none', text: REFUND_NONE };
+  if (currencies.size > 1) return { kind: 'unknown', text: UNKNOWN_WORD, dependsOn: ['currency_mix'] };
+  const c = [...currencies][0] as Money['currency'];
+  let band: Band | null = null;
+  for (const rs of refunds) {
+    const sum = money(c, rs.reduce((a, r) => a + minorOf(r.amount), 0n));
+    band = merge(band, { lo: sum, hi: sum, rounding: false });
+  }
+  return band ? { kind: 'amount', band, text: fmtBand(band) } : { kind: 'none', text: REFUND_NONE };
+}
+
+function accessOf(d: EngineDecision | null): AccessCell {
+  if (!d || d.worlds.length === 0) return { kind: 'unknown' };
+  const ats = d.worlds.map((w) => w.accessUntil);
+  if (ats.some((a) => a === 'unknown' || a === 'not_applicable')) return { kind: 'unknown' };
+  const sorted = [...new Set(ats as Instant[])].sort((a, b) => (epochSec(a) < epochSec(b) ? -1 : 1));
+  const lo = sorted[0], hi = sorted[sorted.length - 1];
+  if (!lo || !hi) return { kind: 'unknown' };
+  return lo === hi ? { kind: 'at', at: lo } : { kind: 'between', from: lo, to: hi };
+}
+
 function milestoneLabel(n: number, offer: Offer): string {
   const o = offer.options.find((x) => x.id === offer.selectedOptionId);
   const p = o && (o.recurring.kind === 'observed' || o.recurring.kind === 'derived') ? o.recurring.value.period : null;
@@ -110,12 +163,13 @@ export function reversibilityView(input: { offer: Offer; intent: Intent | null |
   const optionId = offer.selectedOptionId;
   const addOnIds = offer.addOns.filter((a) => a.initiallySelected).map((a) => a.id);
   const plan = (cancelRequestAt: Instant | null): Plan => ({ optionId, addOnIds, purchaseAt: now, cancelRequestAt });
-  const run = (p: Plan): EngineDecision | null => {
+  const runWith = (i: Intent, p: Plan): EngineDecision | null => {
     try {
-      const d = evaluate({ offer, intent, now, plans: [p], clarify: false });
+      const d = evaluate({ offer, intent: i, now, plans: [p], clarify: false });
       return d.state === 'STALE' || d.state === 'UNAVAILABLE' ? null : d;
     } catch { return null; }
   };
+  const run = (p: Plan): EngineDecision | null => runWith(intent, p);
   const base = run(plan(null));
   if (!base) return { kind: 'unavailable' };
   const first = base.worlds[0];
@@ -134,9 +188,13 @@ export function reversibilityView(input: { offer: Offer; intent: Intent | null |
     const cancelRequestAt = instantFromEpochSec(epochSec(at) + 1n);
     const d = run(plan(cancelRequestAt));
     const r = d ? rowFrom(d, optionId, currency) : { fee: { kind: 'unknown', text: UNKNOWN_WORD, dependsOn: [] } as ReversibilityCell, total: { kind: 'unknown', text: UNKNOWN_WORD, dependsOn: [] } as ReversibilityCell, rounding: false, readings: false };
+    const refund: ReversibilityCell = d ? refundOf(d) : { kind: 'unknown', text: UNKNOWN_WORD, dependsOn: [] };
+    // Access probe: the engine evaluates the access end only for an access requirement; ask for the
+    // horizon end (a display probe — the consumer's confirmed intent is not changed or reused).
+    const access = accessOf(intent.accessUntil !== undefined ? d : runWith({ ...intent, accessUntil: intent.horizonEnd }, plan(cancelRequestAt)));
     rounding ||= r.rounding; readings ||= r.readings;
     for (const c of [r.fee, r.total]) if (c.kind === 'unknown') for (const x of c.dependsOn) deps.add(x);
-    rows.push({ key: cancelRequestAt, paid: i + 1, label: milestoneLabel(i + 1, offer), cancelRequestAt, fee: r.fee, total: r.total });
+    rows.push({ key: cancelRequestAt, paid: i + 1, label: milestoneLabel(i + 1, offer), cancelRequestAt, fee: r.fee, total: r.total, refund, access });
   }
   return { kind: 'rows', rows, truncated: usable.length > maxRows, rounding, readings, dependsOn: [...deps].sort() };
 }
@@ -161,17 +219,20 @@ export function ReversibilityMap({ offer, intent, now, stale }: ReversibilityMap
           <>
             <table className="sd-table">
               <caption>{REVERSIBILITY_COPY.caption}</caption>
-              <thead><tr><th scope="col">{REVERSIBILITY_COPY.colWhen}</th><th scope="col">{REVERSIBILITY_COPY.colFee}</th><th scope="col">{REVERSIBILITY_COPY.colTotal}</th></tr></thead>
+              <thead><tr><th scope="col">{REVERSIBILITY_COPY.colWhen}</th><th scope="col">{REVERSIBILITY_COPY.colFee}</th><th scope="col">{REVERSIBILITY_COLUMNS.refund}</th><th scope="col">{REVERSIBILITY_COLUMNS.access}</th><th scope="col">{REVERSIBILITY_COLUMNS.total}</th></tr></thead>
               <tbody>
                 {v.rows.map((r) => (
                   <tr key={r.key}>
                     <th scope="row">{r.label}<span className="sd-muted"> ({REVERSIBILITY_COPY.cancelAt}<TimeText at={r.cancelRequestAt} />)</span></th>
                     <td>{r.fee.text}</td>
+                    <td>{r.refund.text}</td>
+                    <td>{r.access.kind === 'at' ? <TimeText at={r.access.at} /> : r.access.kind === 'between' ? <>between <TimeText at={r.access.from} /> and <TimeText at={r.access.to} /></> : ACCESS_UNKNOWN}</td>
                     <td>{r.total.text}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            <p className="sd-muted">{COLUMNS_NOTE}</p>
             {v.truncated ? <p className="sd-muted">{REVERSIBILITY_COPY.truncated(v.rows.length)}</p> : null}
             {v.rounding ? <p>{REVERSIBILITY_COPY.rangeRounding}</p> : null}
             {v.readings ? <p>{REVERSIBILITY_COPY.rangeReadings}</p> : null}

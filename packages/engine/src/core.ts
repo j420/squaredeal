@@ -1,9 +1,9 @@
 /** Shared query cores (verify / plan) used by the public API and by clarification what-ifs. */
 import { isDeterminate, type CoverageGap, type DecisionState, type Offer, type Plan, type Witness } from '@sd/domain';
 import { evalPlan, verifyState, type Env } from './aggregate.js';
-import { delayBreakpoints } from './breakpoints.js';
+import { delayBreakpoints, valueBreakpoints } from './breakpoints.js';
 import { runPlans } from './plan.js';
-import type { Breakpoint, EngineInput, EngineWorld, Limits, NonMonotone, PlanSearch, Uncertainty } from './types.js';
+import type { Breakpoint, EngineInput, EngineWorld, Limits, NonMonotone, PlanSearch, Uncertainty, ValueBreakpoint, ValueNonMonotone } from './types.js';
 import { DEFAULT_LIMITS, EngineInputError, HARD_LIMITS } from './types.js';
 import { uncertaintyOf } from './uncertainty.js';
 import { validateInput } from './validate.js';
@@ -16,6 +16,8 @@ export type Core = {
   coverageGaps: CoverageGap[];
   breakpoints: Breakpoint[];
   nonMonotone: NonMonotone[];
+  valueBreakpoints: ValueBreakpoint[];
+  valueNonMonotone: ValueNonMonotone[];
   uncertainty: Uncertainty | null;
   planSearch: PlanSearch | null;
   steps: number;
@@ -69,9 +71,10 @@ export function guarded<T>(fn: () => T): T {
 export function coreVerify(env: Env, plan: Plan): Core {
   const pe = evalPlan(env, plan, plan);
   const bp = delayBreakpoints(pe);
+  const vb = valueBreakpoints(pe, env.intent);
   return {
     state: verifyState(pe), worlds: pe.worlds, witnesses: pe.witnesses, coverageGaps: pe.coverage.gaps,
-    breakpoints: bp.breakpoints, nonMonotone: bp.nonMonotone, uncertainty: uncertaintyOf(pe, env.offer), planSearch: null, steps: env.budget.steps,
+    breakpoints: bp.breakpoints, nonMonotone: bp.nonMonotone, valueBreakpoints: vb.breakpoints, valueNonMonotone: vb.nonMonotone, uncertainty: uncertaintyOf(pe, env.offer), planSearch: null, steps: env.budget.steps,
   };
 }
 
@@ -79,10 +82,15 @@ export function corePlan(env: Env, plans: Plan[], base: Plan, extraGaps: Coverag
   const run = runPlans(env, plans, base, extraGaps, blockedToggleGaps);
   const breakpoints: Breakpoint[] = [];
   const nonMonotone: NonMonotone[] = [];
-  for (const pe of run.evals) { const b = delayBreakpoints(pe); breakpoints.push(...b.breakpoints); nonMonotone.push(...b.nonMonotone); }
+  const vbs: ValueBreakpoint[] = [];
+  const vnm: ValueNonMonotone[] = [];
+  for (const pe of run.evals) {
+    const b = delayBreakpoints(pe); breakpoints.push(...b.breakpoints); nonMonotone.push(...b.nonMonotone);
+    const v = valueBreakpoints(pe, env.intent); vbs.push(...v.breakpoints); vnm.push(...v.nonMonotone);
+  }
   breakpoints.push(...run.requestBreakpoints);
   return {
     state: run.state, worlds: run.evals.flatMap((e) => e.worlds), witnesses: run.witnesses, coverageGaps: run.coverageGaps,
-    breakpoints, nonMonotone, uncertainty: run.recommended ? uncertaintyOf(run.recommended, env.offer) : null, planSearch: run.search, steps: env.budget.steps,
+    breakpoints, nonMonotone, valueBreakpoints: vbs, valueNonMonotone: vnm, uncertainty: run.recommended ? uncertaintyOf(run.recommended, env.offer) : null, planSearch: run.search, steps: env.budget.steps,
   };
 }

@@ -173,7 +173,7 @@ describe('F45 properties', { timeout: 60_000 }, () => {
       expect(JSON.stringify(b)).toBe(JSON.stringify(a));
       expect(JSON.stringify(c)).toBe(JSON.stringify(a));
     }), { seed: SEED, numRuns: 60 });
-  });
+  }, 20_000);
 
   it('unknown is never 0: offers with an unknown amount or another currency are never ranked; ranked totals are ≥ the known due-now', () => {
     fc.assert(fc.property(fc.array(specArb, { minLength: 1, maxLength: 5 }), (specs) => {
@@ -193,7 +193,7 @@ describe('F45 properties', { timeout: 60_000 }, () => {
         if (p && q) expect(minorOf(p.worstTotal.value) <= minorOf(q.worstTotal.value)).toBe(true);
       }
     }), { seed: SEED, numRuns: 60 });
-  });
+  }, 20_000);
 
   it('replacing a known fee with unknown never moves an offer into the ranking', () => {
     fc.assert(fc.property(fc.array(specArb, { minLength: 1, maxLength: 4 }), fc.nat(), (specs, k) => {
@@ -207,5 +207,5 @@ describe('F45 properties', { timeout: 60_000 }, () => {
       const both = before.ranked.map((x) => x.entryId).filter((id) => after.ranked.some((y) => y.entryId === id));
       expect(after.ranked.map((x) => x.entryId).filter((id) => both.includes(id))).toEqual(both);
     }), { seed: SEED, numRuns: 40 });
-  });
+  }, 20_000);
 });

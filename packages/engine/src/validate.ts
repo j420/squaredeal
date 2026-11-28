@@ -125,6 +125,10 @@ export function validateInput(input: EngineInput): string[] {
         ? (!(Number.isInteger(e.num) && Number.isInteger(e.den) && e.den > 0 && e.num >= 0 && e.num <= e.den) ? 'remaining_fraction needs integers 0 ≤ num ≤ den, den > 0'
           : e.rounding !== undefined && !['floor', 'ceil', 'half_up'].includes(e.rounding) ? 'remaining_fraction rounding must be floor, ceil or half_up' : null)
         : 'unknown exit fee kind');
+    // F13 (optional): a typed discount dependency on an add-on of this offer.
+    if (o.discountDependency !== undefined) {
+      fact(issues, `${p}.discountDependency`, o.discountDependency, (d) => (d !== null && typeof d === 'object' && d.kind === 'requires_add_on' && typeof d.addOnId === 'string' && d.addOnId.length > 0 ? null : 'invalid discount dependency'));
+    }
   }
   if (!optIds.has(offer.selectedOptionId)) issues.push('offer.selectedOptionId: not an option');
   const addIds = new Set<string>();
@@ -139,6 +143,13 @@ export function validateInput(input: EngineInput): string[] {
     if (a.optional && isDeterminate(a.optional) && a.optional.value === false) mandatory.add(a.id);
     if (a.appliesTo !== 'due_now' && a.appliesTo !== 'each_charge') issues.push(`${p}.appliesTo: invalid`);
     if (typeof a.initiallySelected !== 'boolean') issues.push(`${p}.initiallySelected: must be a boolean`);
+  }
+  // F13: a dependency must name an add-on of this offer (under every reading).
+  for (const o of offer.options) {
+    const dep = o && typeof o === 'object' ? o.discountDependency : undefined;
+    if (!dep || typeof dep !== 'object') continue;
+    const vals = dep.kind === 'observed' || dep.kind === 'derived' ? [dep.value] : dep.kind === 'alternatives' && Array.isArray(dep.candidates) ? dep.candidates.map((c) => c?.value) : [];
+    for (const v of vals) if (v && typeof v === 'object' && typeof v.addOnId === 'string' && !addIds.has(v.addOnId)) issues.push(`option:${String(o.id)}.discountDependency: unknown add-on ${v.addOnId}`);
   }
   const c = offer.cancellation;
   if (!c || typeof c !== 'object') issues.push('offer.cancellation: missing');

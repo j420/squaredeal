@@ -1,0 +1,7 @@
+      Tests  5 failed | 1771 passed (1776)
+ FAIL  |unit| apps/extension/test/controller-promise.test.ts > PanelController: F03 promise tests > F19: an out-of-order (older) check result is discarded; the shown tests are from the newer capture
+ FAIL  |unit| apps/extension/test/controller-promise.test.ts > PanelController: F03 promise tests > a paraphrase gives [] (nothing to test), not null
+ FAIL  |unit| apps/extension/test/exit-plan.test.tsx > exitPlanFor (F13) > fallback with a plan for the option shown: scoped "Matches for the option shown" wording and the note
+ FAIL  |unit| apps/extension/test/exit-plan.test.tsx > exitPlanFor (F13) > reviewer repro (optionsComplete=false): capped comparison → never "No plan works"; uncompared options named
+ FAIL  |unit| apps/extension/test/exit-plan.test.tsx > exitPlanFor (F13) > reviewer repro (optionsComplete=true): capped comparison → never "No plan works"; uncompared options named
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 5 ⎯⎯⎯⎯⎯⎯⎯

@@ -190,6 +190,7 @@
    - Add a scoped, evidenced rules extractor in `compile.ts` for a stated minimum term and a "X% of remaining charges" exit fee. An unknown trigger stays unknown.
    - In `ReversibilityMap.tsx`, merge in refund windows, a retained-access column and "irreversible cost by milestone", with no legal inference.
    - Acceptance: unit tests give $130, $180 and $240 for the $20/mo, minimum-term, 50%-of-remaining-fee fixture. WP4's e2e proves the same in the panel.
+   - Update (round 4, integrator decision): the definite extracted path is DISABLED; extracted terms/fees are "stated on the page but not checked" (unknown) and the panel shows "Depends". $130/$180/$240 hold only for hand-built engine facts.
 5. **F03:**
    - Add a finite, reviewed set of "cancel anytime" variants ("cancel at any time", "no commitment, cancel whenever"), with honest-negative tests.
    - Fail closed on unknown region, audience or review qualifier tokens next to the promise.
@@ -234,6 +235,7 @@
    - Confirm the e2e for the existing cancellation flow (`Account.tsx`, `account-flow.ts`: request received vs effective) and reconcile its STATUS row.
 2. **F10:** add the `trial-minterm-fee` scenario ($20/mo plan, stated minimum term, 50% of remaining fee).
    - Acceptance: a real-Chromium e2e shows $130, $180 and $240 in the panel. It depends on WP3's extractor, so write the spec early and enable it after WP3 merges.
+   - Update (round 4): superseded; store-reversibility.spec.ts asserts fail-closed "Depends" and no $130/$180/$240, because the definite extracted path is disabled.
 3. **F28:**
    - Add outcome assertions for the change-total preset in the `store-pipeline` CASES.
    - Record the outcome change for every preset.

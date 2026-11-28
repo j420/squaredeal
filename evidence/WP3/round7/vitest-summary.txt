@@ -1,0 +1,5 @@
+[observation] round5 differential: 2000 cases, candidate definite in 107
+[observation] round7 closed-rule invariant: 2000 cases, kept per base [[0,74],[1,80],[2,74],[3,65]]
+ Test Files  198 passed (198)
+      Tests  2752 passed | 3 expected fail | 2 skipped (2757)
+vitest exit 0

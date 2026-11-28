@@ -96,7 +96,8 @@ Further pieces, each PARTIAL in STATUS and CI-tested in rules-only mode:
   your confirmation, with the new total verified and Undo. It never clicks Buy.
 - **Promise Tests (F03):** test exact "cancel anytime" wording against the page's own processing,
   deadline and fee terms at three cancellation times, in the web preview and the extension panel.
-  Paraphrases are skipped on purpose.
+  A small reviewed set of rewordings (for example "Cancel whenever you like") counts as the same
+  promise; other paraphrases are skipped on purpose.
 - **Escape Hatch (F36):** on the store's fictional cancellation flow, the panel says what each screen
   appears to be, with the quote, and never acts on the page. It adds a record event only when you
   click, as your own report. English allowlist only: most real merchants' wording reads as unknown,

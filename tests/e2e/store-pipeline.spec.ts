@@ -530,7 +530,7 @@ test.describe('F13 option search on the real store (WP-C)', () => {
     console.log(`[observation] F13 trial-annual-a: options=${offer.options.length} option search capped=${searchedCapped} text="${text.slice(0, 400)}"`);
     expect(offer.options.length).toBeGreaterThan(1);
     expect(searchedCapped).toBe(true);
-    expect(text).toContain('We didn’t compare the other options on this page (too many combinations)');
+    expect(text).toContain('We didn’t compare the other option on this page (Monthly): checking every cancellation time for both options would go over our limit of 64 plans.');
     expect(text).toContain('for the option shown');
     expect(text).not.toContain('No plan works');
     const plan = (await exit.locator('.sd-plan').count()) > 0 ? ((await exit.locator('.sd-plan').textContent()) ?? '') : '';

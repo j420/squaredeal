@@ -63,9 +63,18 @@ export function rankClarifications(offer: Offer, worlds: readonly EngineWorld[],
     for (const c of Object.values(w.constraints)) if (c.verdict === 'UNK') for (const d of c.dependsOnUnknown) gatingSet.add(d);
     if (Object.values(w.constraints).some((c) => c.verdict === 'VIOL')) for (const k of Object.keys(w.interpretation)) gatingSet.add(k);
   }
+  // Headline relevance (judge walkthrough): how many of the user's checks an unknown field blocks. A
+  // missing renewal price blocks the budget AND the renewal check; missing fees only the budget.
+  // Internal sort key only (the Clarification contract is unchanged).
+  const blocked = new Map<string, Set<string>>();
+  const block = (f: string, c: string): void => { blocked.set(f, (blocked.get(f) ?? new Set()).add(c)); };
+  for (const w of worlds) {
+    for (const u of w.totalUnknowns) block(u, 'max_total');
+    for (const [cid, c] of Object.entries(w.constraints)) if (c.verdict === 'UNK') for (const dep of c.dependsOnUnknown) block(dep, cid);
+  }
   const current = spreadOf(worlds);
   const descs = new Map(fieldDescriptors(offer).map((d) => [d.id, d]));
-  const out: (Clarification & { spread: bigint | null })[] = [];
+  const out: (Clarification & { spread: bigint | null; blocks: number })[] = [];
   for (const field of [...consulted.keys()].sort(cmpStr)) {
     const d = descs.get(field);
     if (!d) continue;
@@ -90,13 +99,26 @@ export function rankClarifications(offer: Offer, worlds: readonly EngineWorld[],
       question: QUESTION_TEMPLATES[fieldKind(field)] ?? 'Please provide evidence for this term.',
       keys: { gating: gatingSet.has(field), decisiveAnswers: decisive, spreadMinor: spread === null ? null : spread.toString(), worldsResolved: consulted.get(field) ?? 0 },
       spread,
+      blocks: blocked.get(field)?.size ?? 0,
     });
   }
-  out.sort((a, b) =>
+  const mainKey = (a: (typeof out)[number], b: (typeof out)[number]): number =>
     Number(b.keys.gating) - Number(a.keys.gating)
     || b.keys.decisiveAnswers - a.keys.decisiveAnswers
     || (a.spread === null ? (b.spread === null ? 0 : 1) : b.spread === null ? -1 : cmpBig(b.spread, a.spread))
-    || b.keys.worldsResolved - a.keys.worldsResolved
-    || cmpStr(a.field, b.field));
+    || b.keys.worldsResolved - a.keys.worldsResolved;
+  // Main's (F06) order, unchanged: rank keys, then field name.
+  out.sort((a, b) => mainKey(a, b) || cmpStr(a.field, b.field));
+  // WP3 tie-break, ONLY among option price fields tied on every rank key (e.g. renewal vs fees): within
+  // such a tie group, the option fields keep the positions they hold and are reordered by how many of the
+  // user's checks they block. Every non-option field keeps main's exact position.
+  for (let g = 0; g < out.length;) {
+    let e = g + 1;
+    while (e < out.length && mainKey(out[g] as (typeof out)[number], out[e] as (typeof out)[number]) === 0) e++;
+    const pos = [...Array(e - g).keys()].map((k) => g + k).filter((k) => (out[k] as (typeof out)[number]).field.startsWith('option:'));
+    const opts = pos.map((k) => out[k] as (typeof out)[number]).sort((a, b) => b.blocks - a.blocks || cmpStr(a.field, b.field));
+    pos.forEach((k, n) => { out[k] = opts[n] as (typeof out)[number]; });
+    g = e;
+  }
   return { clarifications: out.map((c): Clarification => ({ field: c.field, question: c.question, keys: c.keys })), truncated };
 }

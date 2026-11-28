@@ -4,7 +4,7 @@ import { calendarDays, type DecisionState, type Evidence, type Offer } from '@sd
 import { evaluate, reconcileExpectations } from '@sd/engine';
 import {
   STATE_COPY, beforeYouPayView, clarificationView, decisionView, exitPlanView, expectationsView, fmtMoney, fmtSeconds, futureTotalsView,
-  localLaneView, packLaneView, plainLanguageView, privacyMeterView, trueTotalView,
+  PLAN_LINE_ONLY, localLaneView, packLaneView, plainLanguageView, privacyMeterView, trueTotalView,
 } from '../src/index.js';
 import {
   ALL_CASES, B_NOW, ambiguousB, bannedIn, caseBIntent, caseBOffer, caseBPlan, completionB, exitC, exitCInfeasible, exitCUnresolved, honestB,
@@ -147,7 +147,8 @@ describe('SP-6: "What makes up this total" never puts an unknown component in to
     const c = missingPriceB();
     const rows = trueTotalView(c.total, c.offer).components.map((x) => [x.label, x.amount, x.detail]);
     expect(rows).toContainEqual(['Renewal charge (avoidable only by cancelling in time)', 'unknown', 'may be part of today’s charge · may be part of the minimum']);
-    expect(rows).toContainEqual(['Due now', '$0.00', 'in today’s charge · in the minimum']);
+    // WP3 (F31): today's total is unknown here, so the plan's own $0.00 line is labelled as the plan only.
+    expect(rows).toContainEqual([PLAN_LINE_ONLY, '$0.00', 'in today’s charge · in the minimum']);
     for (const [, amount, detail] of rows) if (amount === 'unknown') expect(detail).not.toMatch(/(^|· )in today’s charge/);
   });
   it('known components keep the definite wording when the engine computed today’s charge', () => {

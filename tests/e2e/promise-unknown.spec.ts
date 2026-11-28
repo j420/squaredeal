@@ -60,7 +60,9 @@ async function assertAfter(root: Locator, before: string[][]): Promise<void> {
   const promises = root.locator('.sd-promises');
   await expect(promises).not.toContainText('Holds');
   await expect(promises).not.toContainText('Fails');
-  for (const li of await cases(root).all()) await expect(li).toContainText('how long a cancellation takes to process'); // the open term, in plain words
+  // WP3 round 6 (closed absence rule): the edited sentence is text the rules do not read, so the page's
+  // "There is no cancellation fee." is no longer confirmed; each case names that open term first.
+  for (const li of await cases(root).all()) await expect(li).toContainText('what leaving early costs'); // the open term, in plain words
   const after = await quoteSets(root);
   // The 72 h quote that the earlier results rested on is gone; no case reuses a holding case's evidence set.
   for (const s of after) {

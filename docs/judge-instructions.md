@@ -103,7 +103,10 @@ page)". These rows are candidates only and never change the main result.
    did not. The *access-clause* preset changes the outcome only when you have also set *I need access
    until (UTC, optional)*, for example `2026-12-02T12:00` (the exit plan then says **Depends**); with
    the step 3 requirements alone it does not. *Remove the price* turns the result into **Depends**. The
-   other presets are not recorded as outcome changes.
+   other presets are not recorded as outcome changes. A free edit that changes the renewal clause to
+   $5.00 is a known gap (see known-limitations): the $5.00 is not read as the renewal; the projected
+   total becomes unknown (the page now has an amount we did not check), and with *Remove the price* as
+   well the renewal stays unknown (**Depends**).
 9. **Reset this scenario and the demo clock** restores the page (the panel then shows *Page changed*).
 
 **Plain-language view (F30).** After step 3, open **Plain-language view of the terms**. A restatement
@@ -130,7 +133,8 @@ processing, deadline and fee terms at three cancellation times.
 2. Open `/preview/#s=stream-monthly-c&t=2026-11-26T12:00Z&m=none` and repeat. The card shows **Holds,
    Holds, Fails**. The last case (a request at 3 Dec 2026, 11:59:59 UTC) fails because a $7.99 renewal on
    3 Dec 2026 at 12:00 UTC can still be taken, citing the "up to 72 hours to process" sentence.
-3. Paraphrased wording (for example "Cancel whenever you like") is not tested, on purpose.
+3. A small reviewed set of English rewordings of "cancel anytime" (for example "Cancel whenever you
+   like") is tested as the same promise. Other paraphrases are not tested, on purpose.
 
 Promise Tests are a model-based check of the page's terms against each other, not a statement by the
 merchant. The same card is in the extension panel (Part 4).

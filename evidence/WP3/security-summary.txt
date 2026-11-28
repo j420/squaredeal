@@ -1,0 +1,3 @@
+  21 passed (57.2s)
+[run-security] exit 0; 21 listed tests; report .reports/security/report.json bound to source edae3fd92eca… and the test+control builds
+sec exit 0

@@ -1,0 +1,2 @@
+ Test Files  157 passed (157)
+      Tests  2246 passed | 2 skipped (2248)

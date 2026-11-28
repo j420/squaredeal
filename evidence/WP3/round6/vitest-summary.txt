@@ -1,0 +1,5 @@
+[observation] round5 differential: 2000 cases, candidate definite in 115
+[observation] round6 unseen-sentence invariant: 2000 cases, absences kept in 0
+ Test Files  179 passed (179)
+      Tests  2598 passed | 3 expected fail | 2 skipped (2603)
+vitest exit 0

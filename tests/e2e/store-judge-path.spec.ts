@@ -188,7 +188,10 @@ test.describe('F31 preselected add-on on the real store (WP4)', () => {
     await expect(trueTotal(panel).locator('.sd-unknowns')).toContainText('whether the add-on is charged on a $0 first payment');
     // The headline figures never show $0.00 for today; the breakdown's plan row ("$0.00 today" on the page) is the plan alone.
     expect(await text(trueTotal(panel).locator('.sd-figure').first())).toBe('Due nowunknown'); // dt + dd textContent
-    await expect(trueTotal(panel).locator('tr', { hasText: 'Due now' }).first()).toContainText('$0.00');
+    // WP3 F31 (35a23f7): with today's total unknown, the plan's own row is labelled as the plan only.
+    const planRow = trueTotal(panel).locator('tr', { hasText: 'Plan price today (plan only — today’s total is unknown)' }).first();
+    await expect(planRow).toContainText('$0.00');
+    await expect(trueTotal(panel).locator('tbody th', { hasText: /^Due now$/ })).toHaveCount(0);
     await expect(panel.locator('.sd-before .sd-statements > li').first()).toHaveText('Today’s charge is unknown: part of it isn’t stated on the page.');
     console.log(`[observation] F31 trial G: due now=${await figure(panel, /^Due now/)}; add-on row="${await text(row)}"`);
     expect(errors).toEqual([]);

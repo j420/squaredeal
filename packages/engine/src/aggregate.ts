@@ -3,6 +3,7 @@ import {
   CONSTRAINT_IDS, addDuration, calendarMonths, epochSec, isDeterminate,
   type ConstraintId, type Coverage, type CoverageGap, type DecisionState, type Intent, type Offer, type OfferAddOn, type Plan, type Witness,
 } from '@sd/domain';
+import { applyDiscountDependency } from './discount.js';
 import { addOnField } from './fields.js';
 import type { SimCtx } from './cashflow.js';
 import type { EngineWorld, Limits } from './types.js';
@@ -82,15 +83,18 @@ export function evalPlan(env: Env, requested: Plan, metricBase: Plan): PlanEval 
   const { offer, intent, zone, limits } = env;
   const plan = effectivePlan(offer, requested);
   const addOnCov = addOnGaps(offer, plan);
-  const option = offer.options.find((o) => o.id === plan.optionId);
-  if (!option) throw new Error(`internal: option ${plan.optionId} missing`);
+  const stated = offer.options.find((o) => o.id === plan.optionId);
+  if (!stated) throw new Error(`internal: option ${plan.optionId} missing`);
+  // F13: a conditional discount whose condition is unknown or unmet makes the option's amounts unknown.
+  const dep = applyDiscountDependency(stated, plan.addOnIds);
+  const option = dep.option;
   const addOns = offer.addOns.filter((a) => plan.addOnIds.includes(a.id)).sort((a, b) => cmpStr(a.id, b.id));
   const P = epochSec(plan.purchaseAt);
   const Hreq = epochSec(intent.horizonEnd);
   // The horizon cap is engine policy, not evidence: computed in UTC.
   const capEnd = epochSec(addDuration(plan.purchaseAt, calendarMonths(limits.maxHorizonMonths), 'UTC'));
   const clipped = Hreq > capEnd;
-  const gaps: CoverageGap[] = [...offer.unsupported.map((id): CoverageGap => ({ kind: 'unsupported', id })), ...addOnCov.gaps];
+  const gaps: CoverageGap[] = [...offer.unsupported.map((id): CoverageGap => ({ kind: 'unsupported', id })), ...addOnCov.gaps, ...dep.gaps];
   if (clipped) gaps.push({ kind: 'cap', factor: 'horizon_months', limit: limits.maxHorizonMonths, actual: limits.maxHorizonMonths + 1 });
   const id = planId(plan);
   const ctx: SimCtx = {

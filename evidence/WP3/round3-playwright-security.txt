@@ -1,0 +1,6 @@
+[axe] invoice: 39 rules passed, 0 need manual review, 0 violations
+[records] tamper {"phase":"tamper","baseline":"accepted","modifiedCiphertext":"decrypt_failed","wrongKey":"decrypt_failed","rightKeyDirect":"accepted","aadSwap":"decrypt_failed","truncatedChain":"integrity","restored":"accepted"}
+  626 passed (7.7m)
+pw exit 0
+> pnpm build && node scripts/run-security.mjs
+[run-security] exit 0; 21 listed tests; report .reports/security/report.json bound to source 589c1f248902… and the test+control builds

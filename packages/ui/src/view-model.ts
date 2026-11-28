@@ -13,12 +13,28 @@ import {
   type Breakpoint, type EngineDecision, type EngineWorld, type ExpectationCheck, type PlanCandidate, type TrueTotal, type UncertaintyGroup,
 } from '@sd/engine';
 import {
-  CONSTRAINT_LABELS, DISCLAIMER, STATE_COPY, fieldLabel, readingPhrase,
+  CONSTRAINT_LABELS, DISCLAIMER, STATE_COPY, fieldLabel as copyFieldLabel, readingPhrase,
   type StateCopy,
 } from './copy.js';
 import { fmtInstantUTC, fmtMoney, fmtOffset, fmtPeriod, fmtSeconds } from './format.js';
 
 // ── small helpers ─────────────────────────────────────────────────────────────────────────────
+
+/** Engine pseudo-fields with a specific plain label (F31 currency mix, F13 discount dependency). */
+export const CURRENCY_MIX_LABEL = 'prices in more than one currency (nothing is converted, so they are not added up)';
+const DISCOUNT_DEPENDENCY_LABEL = 'whether the price depends on a discount or another choice';
+
+/** copy.ts `fieldLabel`, with the engine pseudo-fields that would otherwise read "a term on the page". */
+function fieldLabel(field: string, offer?: Offer): string {
+  if (field === 'currency_mix') return CURRENCY_MIX_LABEL;
+  if (field.endsWith('.discountDependency')) {
+    const base = DISCOUNT_DEPENDENCY_LABEL;
+    const id = /^option:([^.]+)\./.exec(field)?.[1];
+    const o = offer && offer.options.length > 1 ? offer.options.find((x) => x.id === id) : undefined;
+    return o ? `${base} (${o.label})` : base;
+  }
+  return copyFieldLabel(field, offer);
+}
 
 export type Pill = StateCopy & { state: DecisionState };
 export const pillFor = (state: DecisionState): Pill => ({ state, ...STATE_COPY[state] });
@@ -78,6 +94,23 @@ function causeText(cause: Readonly<Record<string, string>>, offer?: Offer): stri
 function optionOf(offer: Offer | undefined, optionId: string): OfferOption | undefined {
   return offer?.options.find((o) => o.id === optionId);
 }
+/**
+ * Plain topic for a quote cited by a modeled cashflow (judge walkthrough: never "recurring charge 1"
+ * or another engine label/index). Keyed by the cashflow id's last segment; unknown kinds get a
+ * generic phrase rather than a raw label.
+ */
+export function cashflowTopic(cashflowId: string, offer?: Offer): string {
+  const tail = cashflowId.slice(cashflowId.lastIndexOf('/') + 1);
+  if (tail === 'due_now') return 'today’s charge';
+  if (tail.startsWith('recurring')) return 'the renewal charge';
+  if (tail.startsWith('fixed#')) return 'the mandatory follow-on charges';
+  if (tail === 'extra_fees') return 'shipping, tax and other fees';
+  if (tail === 'exit_fee') return 'the early-exit fee';
+  const add = /^addon:([^@]+)@/.exec(tail);
+  if (add) { const a = offer?.addOns.find((x) => x.id === add[1]); return a ? `the add-on price (${a.label})` : 'the add-on price'; }
+  return 'a charge on the page';
+}
+
 const optionLabel = (offer: Offer | undefined, optionId: string): string => optionOf(offer, optionId)?.label ?? 'the selected option';
 
 const hasRenewal = (w: EngineWorld): boolean => w.cashflows.some((c) => c.id.includes('/recurring#'));
@@ -349,7 +382,16 @@ const nextSecond = (i: Instant): Instant => instantFromEpochSec(epochSec(i) + 1n
  * is said only when Y is exactly one second after `at`; otherwise the next checked failing time is
  * named without claiming the untested interval. A limited search is reported as a lower bound.
  */
-function latestRequestOf(plan: EngineDecision | null | undefined, ref: Plan | undefined): LatestRequest | null {
+/**
+ * Minute precision for summaries (judge walkthrough): a window's start is rounded UP and its end DOWN
+ * to the minute, so the shown window lies inside the computed one. When that leaves no whole minute,
+ * or for the instant where the result changes, seconds are kept and the reason is said.
+ */
+const ceilMinute = (i: Instant): Instant => { const t = epochSec(i); const r = t % 60n; return r === 0n ? i : instantFromEpochSec(t - r + 60n); };
+const floorMinute = (i: Instant): Instant => { const t = epochSec(i); return instantFromEpochSec(t - (t % 60n)); };
+const hasSeconds = (i: Instant): boolean => epochSec(i) % 60n !== 0n;
+
+function latestRequestOf(plan: EngineDecision | null | undefined, ref: Plan | undefined, opts: { minutes?: boolean } = {}): LatestRequest | null {
   const ps = plan?.planSearch;
   if (!ps || plan.state === 'STALE' || plan.state === 'UNAVAILABLE') return null;
   const optionId = ref?.optionId ?? ps.baseline.optionId;
@@ -379,12 +421,24 @@ function latestRequestOf(plan: EngineDecision | null | undefined, ref: Plan | un
     return cmpMinor(acc, c.worstTotal) <= 0 ? acc : c.worstTotal;
   }, 'none');
   const worstTotal = worst === 'none' ? null : worst;
-  const window = from === lr.at ? `at ${fmtInstantUTC(lr.at)}`
-    : earlierFails ? `between ${fmtInstantUTC(from)} and ${fmtInstantUTC(lr.at)}`
-      : `any time from ${fmtInstantUTC(from)} up to ${fmtInstantUTC(lr.at)}`;
+  // Minute mode: shown window ⊆ computed window; if no whole minute fits, keep seconds and say why.
+  let shownFrom = from, shownAt = lr.at, windowWhy = '';
+  if (opts.minutes) {
+    // The end is kept to the second when it is the boundary itself (the next second no longer works).
+    const endIsBoundary = lr.firstFailingAfter !== null && lr.firstFailingAfter === nextSecond(lr.at);
+    const f = ceilMinute(from), a = endIsBoundary ? lr.at : floorMinute(lr.at);
+    if (epochSec(f) <= epochSec(a)) {
+      shownFrom = f; shownAt = a;
+      if (endIsBoundary && hasSeconds(lr.at)) windowWhy = ' (the end is to the second, because the next second no longer works in every modeled case)';
+    } else if (hasSeconds(from) || hasSeconds(lr.at)) windowWhy = ' (to the second, because the window is shorter than a minute)';
+  }
+  if (opts.minutes && from === lr.at && hasSeconds(lr.at)) windowWhy = ' (to the second, because only that moment was shown to work)';
+  const window = (from === lr.at ? `at ${fmtInstantUTC(lr.at)}`
+    : earlierFails ? `between ${fmtInstantUTC(shownFrom)} and ${fmtInstantUTC(shownAt)}`
+      : `any time from ${fmtInstantUTC(shownFrom)} up to ${fmtInstantUTC(shownAt)}`) + windowWhy;
   const totalTxt = worstTotal ? `the modeled total is at most ${fmtMoney(worstTotal)} in every modeled case` : 'your requirements hold in every modeled case';
   let after = '';
-  if (limited) after = ` This works at least until ${fmtInstantUTC(lr.at)}; later times weren’t all checked.${capNote}`;
+  if (limited) after = ` This works at least until ${fmtInstantUTC(opts.minutes && epochSec(floorMinute(lr.at)) >= epochSec(from) ? floorMinute(lr.at) : lr.at)}; later times weren’t all checked.${capNote}`;
   else if (lr.firstFailingAfter && lr.firstFailingAfter === nextSecond(lr.at)) after = ` From ${fmtInstantUTC(lr.firstFailingAfter)} it no longer works in every modeled case.`;
   else if (lr.firstFailingAfter) after = ` The next time we checked, ${fmtInstantUTC(lr.firstFailingAfter)}, doesn’t work in every modeled case; times in between weren’t checked.`;
   const before = earlierFails ? ` Earlier requests don’t work in every modeled case (for example ${fmtInstantUTC(timed[iFrom - 1]?.plan.cancelRequestAt ?? from)}).` : '';
@@ -443,7 +497,11 @@ function coverageChips(d: EngineDecision, offer?: Offer): Chip[] {
           ? `The page doesn’t settle ${fieldLabel(g.field, offer)}, so results that depend on it aren’t definite.`
           : isHiddenNextToCited(factOf(g.field, offer))
             ? `Can’t rely on ${fieldLabel(g.field, offer)}: ${pageWhy(factOf(g.field, offer))}.`
-            : `Not stated on the page: ${fieldLabel(g.field, offer)}.` });
+            : isStatedNotChecked(factOf(g.field, offer))
+              ? `Stated on the page but not checked: ${fieldLabel(g.field, offer)}, so no total relies on it.`
+              : isAbsenceNotConfirmed(factOf(g.field, offer))
+                ? `The page says there is no ${fieldLabel(g.field, offer).replace(/^the /, '')}, but other text on it wasn’t checked against that, so no total relies on it.`
+                : `Not stated on the page: ${fieldLabel(g.field, offer)}.` });
         break;
       case 'conflict': chips.push({ key: `conflict:${g.field}`, text: `The page contradicts itself about ${fieldLabel(g.field, offer)}.` }); break;
       case 'non_exhaustive': if (!interp.includes(g.field)) chips.push({ key: `nonex:${g.field}`, text: `The page may allow other readings of ${fieldLabel(g.field, offer)}.` }); break;
@@ -539,7 +597,7 @@ export function decisionView({ decision: d, offer, intent, exitPlan, registry }:
     ...d.coverage.gaps.flatMap((g) => ('field' in g ? [g.field] : [])),
   ]);
   if (d.breakpoints.length > 0) { relevantFields.add('cancellation.processing'); relevantFields.add('cancellation.cutoff'); }
-  const witnessRefs: QuoteRef[] = d.witnesses.flatMap((x) => worldById.get(x.worldId)?.cashflows.flatMap((c) => c.refs.map((r) => ({ ...r, field: null, fieldLabel: c.label.toLowerCase() }))) ?? []);
+  const witnessRefs: QuoteRef[] = d.witnesses.flatMap((x) => worldById.get(x.worldId)?.cashflows.flatMap((c) => c.refs.map((r) => ({ ...r, field: null, fieldLabel: cashflowTopic(c.id, offer) }))) ?? []);
   const quotes = dedupeQuotes([...(offer ? quotesForFields(offer, relevantFields) : []), ...witnessRefs]);
 
   const inactive = inactiveState;
@@ -620,14 +678,34 @@ export type TrueTotalView = {
   unknowns: string[];
 };
 
+/**
+ * WP3 round 4: the extractor records a minimum term / exit fee it read but does not use as unknown with
+ * a "stated on the page but not checked" reason. Shown honestly, never as "Not stated on the page".
+ */
+export const STATED_NOT_CHECKED_COPY = 'Stated on the page, but not checked, so no total relies on it.';
+const isStatedNotChecked = (f: Fact<unknown> | undefined): boolean => f?.kind === 'unknown' && /^stated on the page but not checked\b/.test(f.reason);
+/** WP3 round 5 (B1): the page states there is none, but other text on it was not checked against that. */
+export const ABSENCE_NOT_CONFIRMED_COPY = 'The page says there is none, but other text on the page wasn’t checked against that, so no total relies on it.';
+const isAbsenceNotConfirmed = (f: Fact<unknown> | undefined): boolean => f?.kind === 'unknown' && /^absence not confirmed\b/.test(f.reason);
+
 function componentLabel(field: string, offer?: Offer): string {
   const k = fieldKindOf(field);
+  // A recurring series whose first charge is at purchase: that first charge is not avoidable by cancelling.
+  if (k === 'recurring') {
+    const id = /^option:([^.]+)\./.exec(field)?.[1];
+    const r = offer?.options.find((o) => o.id === id)?.recurring;
+    const atPurchase = r && isDeterminate(r) && r.value.first.kind === 'after_purchase' && (r.value.first.offset.unit === 'seconds' ? r.value.first.offset.n === '0' : r.value.first.offset.n === 0);
+    if (atPurchase) return 'Recurring charge (the first is charged at purchase; later ones are avoidable only by cancelling in time)';
+  }
   if (field.startsWith('addon:')) {
     const id = /^addon:([^.]+)\./.exec(field)?.[1];
     return `Add-on: ${offer?.addOns.find((a) => a.id === id)?.label ?? 'selected add-on'}`;
   }
   return ({ dueNow: 'Due now', extraFees: 'Mandatory extra fees', fixedCharges: 'Mandatory follow-on charges', recurring: 'Renewal charge (avoidable only by cancelling in time)' } as Record<string, string>)[k] ?? 'Charge';
 }
+
+/** Label of the plan's own due-now component when today's total is unknown (trial G: an add-on of unknown optionality). */
+export const PLAN_LINE_ONLY = 'Plan price today (plan only — today’s total is unknown)';
 
 export function trueTotalView(t: TrueTotal, offer?: Offer): TrueTotalView {
   const projected = t.projectedToHorizon ? fmtMoney(t.projectedToHorizon)
@@ -646,7 +724,8 @@ export function trueTotalView(t: TrueTotal, offer?: Offer): TrueTotalView {
     // it is mandatory are known (SP-6).
     components: t.components.map((c) => ({
       key: c.field,
-      label: componentLabel(c.field, offer),
+      // WP3 (F31): when today's total is unknown, the plan's own due-now line must not read as that total.
+      label: t.dueNow === null && fieldKindOf(c.field) === 'dueNow' ? PLAN_LINE_ONLY : componentLabel(c.field, offer),
       amount: fmtMoney(c.amount),
       detail: [
         c.occurrences > 1 ? `${c.occurrences} times` : null,
@@ -712,7 +791,13 @@ export function exitPlanView(d: EngineDecision, offer?: Offer, registry?: Readon
   const reasons: string[] = [];
   if (uncompared && ps) {
     const others = (offer?.options ?? []).filter((o) => o.id !== ps.baseline.optionId).map((o) => o.label);
-    reasons.push(`We didn’t compare the other options on this page (too many combinations)${others.length > 0 ? `: ${joinAnd(others)}` : ''}. ${ps.recommended ? 'This plan is for the option shown.' : 'This result is for the option shown.'}`);
+    // Judge walkthrough: name the actual reason. "Too many combinations" only when the engine's own
+    // candidate-plan cap is on the decision (the panel's fallback carries it); then say what was too
+    // many (every cancellation time for every option), which holds even with two options.
+    const capped = d.coverage.gaps.find((g) => g.kind === 'cap' && g.factor === 'candidate_plans');
+    const which = others.length === 1 ? `the other option on this page (${others[0] ?? ''})` : others.length > 1 ? `the other options on this page (${joinAnd(others)})` : 'the other options on this page';
+    const why = capped && capped.kind === 'cap' ? `: checking every cancellation time for ${others.length === 1 ? 'both options' : 'every option'} would go over our limit of ${capped.limit} plans` : '';
+    reasons.push(`We didn’t compare ${which}${why}. ${ps.recommended ? 'This plan is for the option shown.' : 'This result is for the option shown.'}`);
   }
   // Never a union across plans: each plan fails for its own reasons (see the table).
   if (ps && d.state === 'NO_SUPPORTED_PLAN') reasons.push('Each plan we checked conflicts with at least one of your requirements in some modeled case. The table shows which.');
@@ -1057,6 +1142,8 @@ export function expectedTypedFacts(kind: string, f: Fact<unknown>): TypedFacts |
       return e;
     }
     case 'effectiveOn': case 'inclusivity': case 'accessEnd': return e;
+    case 'amount': e.amounts.push(moneyToken(v)); return e;
+    case 'optional': return typeof f.value === 'boolean' ? e : null;
     default: return null;
   }
 }
@@ -1095,13 +1182,18 @@ const NEUTRAL: Readonly<Record<string, ReadonlySet<string>>> = {
   'accessEnd:on_completion': W(`${NEUTRAL_COMMON} access ends stops when once cancellation is processed processing complete completed`),
   'inclusivity:before': W(`${NEUTRAL_COMMON} you must cancel before trial ends deadline`),
   'inclusivity:at_or_before': W(`${NEUTRAL_COMMON} you must cancel on or before by deadline`),
+  // WP3 (F30): add-on terms. The add-on's own name is merchant text and is never exempt, so a quote
+  // that names the product ("Dessert pack — $3.49") stays quote-only ("Shown as written.").
+  amount: W(`${NEUTRAL_COMMON} add on addon price costs cost is extra`), // "add-on" tokenises as add + on
+  'optional:true': W(`${NEUTRAL_COMMON} optional this add on addon is you can remove it`),
+  'optional:false': W(`${NEUTRAL_COMMON} required mandatory this add on addon is`),
 };
 
 function neutralFor(kind: string, f: Fact<unknown>): ReadonlySet<string> | null {
   if (f.kind === 'not_applicable') return NEUTRAL[`${kind}:na`] ?? null;
   if (!isDeterminate(f)) return null;
   if (kind === 'exitFee') return NEUTRAL[(f.value as { kind: string }).kind === 'fixed' ? 'exitFee:fixed' : 'exitFee:fraction'] ?? null;
-  if (kind === 'effectiveOn' || kind === 'accessEnd' || kind === 'inclusivity') return NEUTRAL[`${kind}:${String(f.value)}`] ?? null;
+  if (kind === 'effectiveOn' || kind === 'accessEnd' || kind === 'inclusivity' || kind === 'optional') return NEUTRAL[`${kind}:${String(f.value)}`] ?? null;
   return NEUTRAL[kind] ?? null;
 }
 
@@ -1285,6 +1377,8 @@ function paraphraseOf(kind: string, f: Fact<unknown>, quotes: readonly string[])
     case 'processing': { const p = f.value as { maxSec: string; maxClosed: boolean }; return `A cancellation can take up to ${fmtSeconds(p.maxSec)} to process.`; }
     case 'cutoff': return `Deadline to cancel: ${fmtTimeRef(f.value as TimeRef)}.`;
     case 'effectiveOn': case 'inclusivity': case 'accessEnd': { const p = readingPhrase(kind, f.value); return p ? `${capitalise(p)}.` : null; }
+    case 'amount': return `Add-on price: ${fmtMoney(v)}.`;
+    case 'optional': return f.value === true ? 'You can remove this add-on.' : f.value === false ? 'This add-on is required.' : null;
     default: return null;
   }
 }
@@ -1295,11 +1389,12 @@ export function plainLanguageView(offer: Offer, optionId?: string): PlainItem[] 
   const items: PlainItem[] = [];
   for (const d of fieldDescriptors(offer)) {
     if (d.id.startsWith('option:') && !d.id.startsWith(`option:${opt}.`)) continue;
-    if (d.id.startsWith('addon:')) continue;
+    // WP3 (F30): add-on terms are listed too — restated only under the same fail-closed checks,
+    // otherwise shown as written (never silently dropped).
     const kind = fieldKindOf(d.id);
     const quotes = refsOf(d.fact);
     if (quotes.length === 0) {
-      if (d.fact.kind === 'unknown') items.push({ key: d.id, topic: capitalise(fieldLabel(d.id, offer)), quotes, paraphrase: null, doubt: isHiddenNextToCited(d.fact) ? (isUnreadContent(d.fact) ? UNREAD_CONTENT_COPY : HIDDEN_NEXT_TO_CITED_COPY) : 'Not stated on the page.' });
+      if (d.fact.kind === 'unknown') items.push({ key: d.id, topic: capitalise(fieldLabel(d.id, offer)), quotes, paraphrase: null, doubt: isHiddenNextToCited(d.fact) ? (isUnreadContent(d.fact) ? UNREAD_CONTENT_COPY : HIDDEN_NEXT_TO_CITED_COPY) : isStatedNotChecked(d.fact) ? STATED_NOT_CHECKED_COPY : isAbsenceNotConfirmed(d.fact) ? ABSENCE_NOT_CONFIRMED_COPY : 'Not stated on the page.' });
       continue;
     }
     const texts = quotes.map((q) => q.quote);
@@ -1372,7 +1467,7 @@ export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decisio
   else if (rec?.kind === 'not_applicable') s2 = 'It doesn’t renew.';
   else if (isHiddenNextToCited(rec)) s2 = `Can’t rely on whether it renews: ${pageWhy(rec)}.`;
   else s2 = 'Whether it renews isn’t stated clearly on the page.';
-  const latest = latestRequestOf(exitPlan, undefined);
+  const latest = latestRequestOf(exitPlan, undefined, { minutes: true });
   let s3: string;
   if (latest) s3 = latest.text;
   else {
@@ -1384,8 +1479,11 @@ export function beforeYouPayView(args: { total: TrueTotal; offer: Offer; decisio
     statements: [s1, s2, s3],
     cost: t.projectedToHorizon ? `${fmtMoney(t.projectedToHorizon)} if you don’t cancel, up to ${fmtInstantUTC(t.horizon.to)}.`
       : t.projectedRange ? `${fmtMoney(t.projectedRange.min)} to ${fmtMoney(t.projectedRange.max)} if you don’t cancel, up to ${fmtInstantUTC(t.horizon.to)}.`
-        : costHidden ? `Unknown — can’t rely on some charges: ${pageWhy(firstHidden([...t.unknowns, ...fromDecision], offer))}. Known minimum: ${fmtMoney(t.minimumCommitted)}.`
-          : `Unknown — some charges aren’t stated clearly. Known minimum: ${fmtMoney(t.minimumCommitted)}.`,
+        // ADR-0010 hidden/unread branch first; WP3 (F31): never "Known minimum: unknown" in either branch.
+        : costHidden ? (t.minimumCommitted ? `Unknown — can’t rely on some charges: ${pageWhy(firstHidden([...t.unknowns, ...fromDecision], offer))}. Known minimum: ${fmtMoney(t.minimumCommitted)}.`
+          : `Unknown — can’t rely on some charges: ${pageWhy(firstHidden([...t.unknowns, ...fromDecision], offer))}. No total or minimum is shown.`)
+          : t.minimumCommitted ? `Unknown — some charges aren’t stated clearly. Known minimum: ${fmtMoney(t.minimumCommitted)}.`
+            : 'Unknown — some charges aren’t stated clearly. No total or minimum is shown.',
     unknowns: uniq(uniq([...t.unknowns, ...fromDecision]).sort().map((f) => fieldLabel(f, offer))),
     stale: false,
     staleText: null,

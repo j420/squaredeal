@@ -21,6 +21,14 @@ export type ExitFee =
     rounding?: Rounding;
   };
 
+/**
+ * F13 option-to-discount dependency (additive, optional). The option's stated amounts rest on a
+ * discount whose condition is another choice in the same checkout.
+ *  - `requires_add_on`: the stated amounts hold only when that add-on is part of the plan.
+ * Any other condition is not representable here and must be recorded as `unknown`.
+ */
+export type DiscountDependency = { kind: 'requires_add_on'; addOnId: string };
+
 export type OfferOption = {
   id: string;
   label: string;
@@ -36,6 +44,15 @@ export type OfferOption = {
   /** Minimum term in recurrence periods (for exit fees). not_applicable = none. */
   minimumTermPeriods: Fact<number>;
   exitFee: Fact<ExitFee>;
+  /**
+   * F13 (optional, additive). Absent = no discount wording was associated with the option (legacy
+   * offers). not_applicable = evidenced that the stated amounts carry no conditional discount.
+   * observed/derived = the dependency above. unknown / conflict / alternatives = whether the stated
+   * amounts depend on a discount is not established: the engine then treats the option's amounts as
+   * unknown (never as the discounted price) and reports a coverage gap, so no plan with this option
+   * is robust and no switch to it is recommended.
+   */
+  discountDependency?: Fact<DiscountDependency>;
 };
 
 export type OfferAddOn = {
