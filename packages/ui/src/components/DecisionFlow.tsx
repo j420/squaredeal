@@ -114,7 +114,7 @@ function Step({ n, title, children, headingRef }: { n: number; title: string; ch
 function CaptureLine({ c }: { c: CaptureStatus }): ReactNode {
   switch (c.kind) {
     case 'none': return <p className="sd-muted">Nothing read yet. Square Deal only reads a page when you ask it to.</p>;
-    case 'capturing': return <p className="sd-muted" role="status">Reading the visible page text on this device…</p>;
+    case 'capturing': return <p className="sd-muted" role="status">Reading the visible page text on this device… On-device AI can take a few minutes on some computers; if it takes too long, the result comes from fixed rules only.</p>;
     case 'captured': return <p className="sd-muted">Read: {c.title}</p>;
     case 'changed': return <div role="status"><Notice tone="stale">The page changed since it was read ({c.title}). Check it again before relying on the result.</Notice></div>;
     case 'unwatched': return <div role="status"><Notice tone="stale">{UNWATCHED_COPY.capture(c.title)}</Notice></div>;

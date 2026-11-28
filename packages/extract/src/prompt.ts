@@ -48,10 +48,11 @@ export const N1_EXTRACT_PROMPT: PromptSpecShape<OfferProposal> = {
   jsonSchema: z.toJSONSchema(OfferProposalSchema) as Record<string, unknown>,
   schema: OfferProposalSchema,
   maxInputChars: N1_MAX_INPUT_CHARS,
-  // 120 s: the first real Gemini Nano run on the owner's laptop (GPU, performance class Medium) took
-  // 59.1 s for this prompt, and the next one hit a 60 s limit (28 Nov 2026). A slow answer only delays
-  // the result; a timeout still falls back to the rules-only result, never to a guess.
-  timeoutMs: 120000,
+  // 300 s: on the owner's laptop (GPU, performance class Medium) real Gemini Nano took 59.1 s for a
+  // hosted fixture and did not finish a full checkout page within 120 s in the extension panel
+  // (28 Nov 2026). A slow answer only delays the result; a timeout still falls back to the
+  // rules-only result, never to a guess.
+  timeoutMs: 300000,
 };
 
 export type N1Record = { evidenceId: string; role: Snippet['role']; text: string; controlId?: string };
