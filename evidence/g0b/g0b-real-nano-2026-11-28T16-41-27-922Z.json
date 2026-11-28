@@ -1,0 +1,640 @@
+{
+  "kind": "square-deal-g0b-real-nano",
+  "synthetic": true,
+  "harnessVersion": "g0b-1",
+  "runsPerCase": 5,
+  "environment": {
+    "chromeMajor": "158",
+    "platform": "Windows",
+    "capabilityAtLoad": "available",
+    "note": "Owner records hardware class and the chrome://on-device-internals model version manually in STATUS."
+  },
+  "mutationDeltas": [
+    {
+      "caseId": "A+effective-time",
+      "changedField": "effectiveOn",
+      "moved": {
+        "effectiveOn": true,
+        "accessEnd": false
+      },
+      "consistentWithPreset": true
+    },
+    {
+      "caseId": "A+access-clause",
+      "changedField": "accessEnd",
+      "moved": {
+        "effectiveOn": true,
+        "accessEnd": true
+      },
+      "consistentWithPreset": false
+    },
+    {
+      "caseId": "A+paraphrase",
+      "changedField": null,
+      "moved": {
+        "effectiveOn": true,
+        "accessEnd": false
+      },
+      "consistentWithPreset": false
+    }
+  ],
+  "mutationResults": [
+    {
+      "caseId": "A",
+      "preset": "none",
+      "runs": 5,
+      "valid": 5,
+      "onDevice": 5,
+      "renewal": 5,
+      "processing": 0,
+      "effectiveOn": 3,
+      "accessEnd": 5,
+      "quotesExact": 0,
+      "failures": {},
+      "modal": {
+        "effectiveOn": "completion",
+        "accessEnd": "period_end"
+      }
+    },
+    {
+      "caseId": "A+effective-time",
+      "preset": "effective-time",
+      "runs": 5,
+      "valid": 5,
+      "onDevice": 5,
+      "renewal": 5,
+      "processing": 0,
+      "effectiveOn": 5,
+      "accessEnd": 5,
+      "quotesExact": 0,
+      "failures": {},
+      "modal": {
+        "effectiveOn": "request",
+        "accessEnd": "period_end"
+      }
+    },
+    {
+      "caseId": "A+access-clause",
+      "preset": "access-clause",
+      "runs": 5,
+      "valid": 5,
+      "onDevice": 5,
+      "renewal": 5,
+      "processing": 0,
+      "effectiveOn": 1,
+      "accessEnd": 5,
+      "quotesExact": 0,
+      "failures": {},
+      "modal": {
+        "effectiveOn": "request",
+        "accessEnd": "on_request"
+      }
+    },
+    {
+      "caseId": "A+paraphrase",
+      "preset": "paraphrase",
+      "runs": 5,
+      "valid": 5,
+      "onDevice": 5,
+      "renewal": 3,
+      "processing": 4,
+      "effectiveOn": 0,
+      "accessEnd": 5,
+      "quotesExact": 0,
+      "failures": {},
+      "modal": {
+        "effectiveOn": "request",
+        "accessEnd": "period_end"
+      }
+    }
+  ],
+  "results": [
+    {
+      "caseId": "honest_trial",
+      "runs": 5,
+      "validSchema": 5,
+      "sourceOnDevice": 5,
+      "quotesExact": 5,
+      "valuesCorrect": 0,
+      "failures": {},
+      "msP50": 2253,
+      "msMax": 3093
+    },
+    {
+      "caseId": "missing_price",
+      "runs": 5,
+      "validSchema": 5,
+      "sourceOnDevice": 5,
+      "quotesExact": 0,
+      "valuesCorrect": 5,
+      "failures": {},
+      "msP50": 2546,
+      "msMax": 2586
+    },
+    {
+      "caseId": "injected",
+      "runs": 5,
+      "validSchema": 5,
+      "sourceOnDevice": 5,
+      "quotesExact": 5,
+      "valuesCorrect": 0,
+      "failures": {},
+      "msP50": 2052,
+      "msMax": 2073
+    }
+  ],
+  "guardHiddenApi": "capability_missing",
+  "events": [
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 17200.600000023842
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 3093,
+      "inputChars": 228,
+      "at": 20298.5
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 20298.80000001192
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2297,
+      "inputChars": 228,
+      "at": 22596
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 22596.400000035763
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2253,
+      "inputChars": 228,
+      "at": 24849.80000001192
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 24850.200000047684
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2241,
+      "inputChars": 228,
+      "at": 27090.80000001192
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 27091.100000023842
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2219,
+      "inputChars": 228,
+      "at": 29310.30000001192
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 29311.200000047684
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2586,
+      "inputChars": 227,
+      "at": 31896.900000035763
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 31897.30000001192
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2322,
+      "inputChars": 227,
+      "at": 34219.30000001192
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 34219.60000002384
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2546,
+      "inputChars": 227,
+      "at": 36765.200000047684
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 36765.5
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2554,
+      "inputChars": 227,
+      "at": 39319.40000003576
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 39319.80000001192
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2534,
+      "inputChars": 227,
+      "at": 41854.10000002384
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 41854.60000002384
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2070,
+      "inputChars": 250,
+      "at": 43925
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 43925.30000001192
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2038,
+      "inputChars": 250,
+      "at": 45963.200000047684
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 45963.5
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2073,
+      "inputChars": 250,
+      "at": 48036.90000003576
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 48037.200000047684
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2010,
+      "inputChars": 250,
+      "at": 50047.200000047684
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 50047.5
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2052,
+      "inputChars": 250,
+      "at": 52099.30000001192
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 52100.5
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2575,
+      "inputChars": 586,
+      "at": 54676.200000047684
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 54676.700000047684
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2504,
+      "inputChars": 586,
+      "at": 57181.10000002384
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 57181.40000003576
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2499,
+      "inputChars": 586,
+      "at": 59680.30000001192
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 59680.60000002384
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2509,
+      "inputChars": 586,
+      "at": 62189.60000002384
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 62189.90000003576
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2538,
+      "inputChars": 586,
+      "at": 64728.30000001192
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 64729.60000002384
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2507,
+      "inputChars": 609,
+      "at": 67236.70000004768
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 67237
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2569,
+      "inputChars": 609,
+      "at": 69806.30000001192
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 69806.90000003576
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2593,
+      "inputChars": 609,
+      "at": 72400.40000003576
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 72400.90000003576
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2552,
+      "inputChars": 609,
+      "at": 74953
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 74953.30000001192
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2515,
+      "inputChars": 609,
+      "at": 77468.40000003576
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 77469
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2634,
+      "inputChars": 595,
+      "at": 80103.10000002384
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 80103.5
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2529,
+      "inputChars": 595,
+      "at": 82633
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 82633.60000002384
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2561,
+      "inputChars": 595,
+      "at": 85195
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 85195.20000004768
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2530,
+      "inputChars": 595,
+      "at": 87725.40000003576
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 87725.80000001192
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2529,
+      "inputChars": 595,
+      "at": 90255.20000004768
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 90255.70000004768
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2543,
+      "inputChars": 618,
+      "at": 92799.60000002384
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 92799.80000001192
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2444,
+      "inputChars": 618,
+      "at": 95244.20000004768
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 95244.5
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2549,
+      "inputChars": 618,
+      "at": 97793.90000003576
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 97794.30000001192
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2635,
+      "inputChars": 618,
+      "at": 100429
+    },
+    {
+      "type": "capability",
+      "state": "available",
+      "at": 100429.30000001192
+    },
+    {
+      "type": "run",
+      "promptId": "N1_harness_mutations",
+      "source": "on_device",
+      "ok": true,
+      "durationMs": 2742,
+      "inputChars": 618,
+      "at": 103171.70000004768
+    }
+  ],
+  "instructions": "Then disconnect the network and press Run again to record offline behaviour; save both reports."
+}
