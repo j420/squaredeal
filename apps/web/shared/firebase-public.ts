@@ -48,7 +48,12 @@ export function parseStudioEnv(env: StudioEnv): ParsedConfig {
   const options: Record<string, string> = {};
   for (const k of ALLOWED_KEYS) {
     const v = rec[k];
-    if (typeof v === 'string' && v.length > 0 && v.length <= 200) options[k] = v;
+    if (typeof v !== 'string' || v.length === 0) continue;
+    // Printable ASCII only: a pasted invisible or non-Latin-1 character (seen on the owner's Windows
+    // build) otherwise surfaces much later as "Failed to execute 'append' on 'Headers'" inside the SDK.
+    // Names the field, never the value.
+    if (v.length > 200 || !/^[\x21-\x7E]+$/.test(v)) return { ok: false, reason: `VITE_FIREBASE_CONFIG field ${k} has unexpected characters (printable ASCII only; re-type it)` };
+    options[k] = v;
   }
   for (const k of ['apiKey', 'projectId', 'appId'] as const) if (!options[k]) return { ok: false, reason: `VITE_FIREBASE_CONFIG lacks ${k}` };
   const siteKey = env.VITE_APPCHECK_SITE_KEY ?? '';

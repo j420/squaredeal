@@ -35,6 +35,8 @@ function ownerConfig() {
   if (!existsSync(p)) return null;
   const c = JSON.parse(readFileSync(p, 'utf8'));
   for (const k of ['apiKey', 'projectId', 'appId']) if (typeof c[k] !== 'string' || !c[k]) throw new Error(`firebase config missing ${k}`);
+  // Printable ASCII only (an invisible pasted character breaks request headers at runtime). Field name only.
+  for (const k of ['apiKey', 'projectId', 'appId', 'authDomain']) if (c[k] !== undefined && (typeof c[k] !== 'string' || !/^[\x21-\x7E]{1,200}$/.test(c[k]))) throw new Error(`firebase config field ${k} has unexpected characters (printable ASCII only; re-type it)`);
   return { apiKey: c.apiKey, projectId: c.projectId, appId: c.appId, ...(c.authDomain ? { authDomain: c.authDomain } : {}) };
 }
 
