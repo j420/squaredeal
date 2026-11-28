@@ -14,6 +14,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { existsSync } from 'node:fs';
 import { launch, teardown, SHOP, type Env } from '../fixtures/pages/_support/env.js';
+import type { Hit } from '../security/sink.js';
 
 const TITLE = 'Fictional demo store — Square Deal test checkout';
 const T = Math.floor(Date.now() / 60_000) * 60_000;
@@ -23,10 +24,17 @@ const HORIZON = utcMinute(T + 395 * 86_400_000);
 type Counts = { setItem: string[]; idbOpen: string[] };
 declare global { var __sdWrites: Counts; }
 
+const hostOf = (h: Hit): string => h.sni ?? (/\r\nHost: ([^\r\n:]+)/i.exec(h.bytes.toString('latin1'))?.[1] ?? `raw:${h.first.slice(0, 40)}`);
+const FORBIDDEN_HOST = /(sd-canary|firebase|googleapis|generativelanguage|aiplatform|recaptcha|gstatic)/;
+
 let e: Env;
+/** Hosts the browser contacted on its own right after launch, before any panel or page (differential baseline). */
+let launchHosts = new Set<string>();
 test.beforeAll(async () => {
   if (!existsSync('apps/web/dist/store/index.html')) throw new Error('apps/web/dist/store missing — run `pnpm build` first');
   e = await launch();
+  await new Promise((r) => setTimeout(r, 3000));
+  launchHosts = new Set(e.sink.hits.map(hostOf));
 });
 test.afterAll(async () => { await teardown(e); });
 
@@ -125,6 +133,53 @@ test.describe('F11 profile change in the real extension panel (WP4)', () => {
     const after = await persisted(panel);
     console.log(`[observation] F11 storage after reload: ${JSON.stringify(after)}`);
     expect(after).toEqual({ writes: { setItem: [], idbOpen: [] }, local: 0, session: 0, idb: [], chromeStorage: false });
+    expect(errors).toEqual([]);
+    await panel.close();
+    await store.close();
+  });
+});
+
+test.describe('F11 no profile is uploaded (real panel, ground-truth egress sink)', () => {
+  // Distinctive synthetic requirement values (canaries): a budget and an odd horizon/access minute.
+  const BUDGET = '4321.09';
+  const H = new Date(T + 401 * 86_400_000); H.setUTCHours(13, 37, 0, 0);
+  const ACCESS = new Date(T + 203 * 86_400_000); ACCESS.setUTCHours(5, 29, 0, 0);
+  const CANARIES = [BUDGET, '432109', '4,321.09', utcMinute(H.getTime()), utcMinute(ACCESS.getTime()), String(H.getTime() / 1000), String(ACCESS.getTime() / 1000)];
+
+  test('F11: confirmed requirements (A, then B, then again after a reload) never leave the browser: no canary in any connection, no AI/Firebase host, no host beyond the launch baseline', async () => {
+    for (const p of e.ctx.pages()) if (p.url().startsWith(SHOP)) await p.close();
+    const store = await e.ctx.newPage();
+    await store.goto(`${SHOP}/store/#s=trial-annual-a&t=${utcMinute(T)}Z&m=none`);
+    await store.waitForSelector('[data-sd-demo-controls]');
+    const { panel, errors } = await openPanel();
+    const confirmCanary = async (renewOk: boolean): Promise<void> => {
+      await panel.getByLabel('Most you want to pay in total (US dollars, optional)').fill(renewOk ? '' : BUDGET);
+      await panel.getByLabel('Check charges up to (UTC)').fill(utcMinute(H.getTime()));
+      await panel.getByLabel('I need access until (UTC, optional)').fill(utcMinute(ACCESS.getTime()));
+      if (renewOk) await panel.getByLabel('Renewing is fine').check();
+      await panel.getByRole('button', { name: 'Review requirements' }).click();
+      await panel.getByRole('button', { name: 'Confirm requirements' }).click();
+      await expect(panel.getByRole('region', { name: 'Your requirements' })).toBeVisible();
+    };
+    await checkStore(panel);
+    await confirmCanary(false);
+    await expect(panel.getByRole('region', { name: 'Your requirements' })).toContainText('$4,321.09');
+    await panel.getByRole('button', { name: 'Change requirements' }).click();
+    await confirmCanary(true);
+    await panel.reload();
+    await expect(panel.getByRole('heading', { level: 1, name: 'Square Deal' })).toBeVisible();
+    await checkStore(panel);
+    await confirmCanary(false);
+    await expect(panel.locator('.sd-crash').first()).toBeVisible();
+    await panel.waitForTimeout(1500); // let any (forbidden) late request reach the sink
+
+    const bad = e.sink.hits.filter((h) => {
+      const b = h.bytes.toString('latin1');
+      return CANARIES.some((c) => b.includes(c)) || FORBIDDEN_HOST.test(hostOf(h)) || !launchHosts.has(hostOf(h));
+    }).map((h) => `${hostOf(h)} ${h.first}`);
+    const udp = e.sink.udp.filter((u) => CANARIES.some((c) => u.bytes.toString('latin1').includes(c))).map((u) => `udp ${u.from}`);
+    console.log(`[observation] F11 egress: ${e.sink.hits.length} sink connection(s) in total, launch-baseline hosts: ${[...launchHosts].join(', ') || '(none)'}`);
+    expect([...bad, ...udp]).toEqual([]);
     expect(errors).toEqual([]);
     await panel.close();
     await store.close();

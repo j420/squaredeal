@@ -58,10 +58,11 @@ export function intentOf(over: Partial<Intent> = {}): Intent {
   };
 }
 
-export function receiptFor(kind: 'intro' | 'onetime', opts: { intent?: Partial<Intent>; postingDelay?: PostingDelay; cancel?: Offer['cancellation']; plan?: Plan; zone?: 'evidenced' | 'missing' } = {}): ReceiptRecord {
+export function receiptFor(kind: 'intro' | 'onetime', opts: { intent?: Partial<Intent>; postingDelay?: PostingDelay; cancel?: Offer['cancellation']; plan?: Plan; zone?: 'evidenced' | 'missing'; region?: string } = {}): ReceiptRecord {
   const opt = kind === 'intro' ? introOption() : oneTimeOption();
   const offer = offerOf(opt, opt.id, opts.zone ?? 'evidenced');
   if (opts.cancel) offer.cancellation = opts.cancel;
+  if (opts.region !== undefined) offer.scope.region = opts.region;
   const intent = intentOf(opts.intent);
   const decision = evaluate({ offer, intent, now: PURCHASE, clarify: false, ...(opts.plan ? { plans: [opts.plan] } : {}) });
   return createReceiptRecord({

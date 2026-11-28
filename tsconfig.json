@@ -24,6 +24,7 @@
       "@sd/testkit": ["./packages/testkit/src/index.ts"],
       "@sd/ui": ["./packages/ui/src/index.ts"],
       "@sd/records": ["./packages/records/src/index.ts"],
+      "@sd/records/draft": ["./packages/records/src/draft-public.ts"],
       "@sd/extract": ["./packages/extract/src/index.ts"]
     }
   },

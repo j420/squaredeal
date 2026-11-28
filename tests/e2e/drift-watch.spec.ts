@@ -52,6 +52,7 @@ async function checkAndSave(panel: Page): Promise<void> {
   await panel.getByRole('button', { name: 'Confirm requirements' }).click();
   await expect(panel.locator('.sd-crash').first()).toBeVisible();
   await panel.getByRole('button', { name: 'Save a record on this device' }).click();
+  await panel.getByRole('button', { name: 'Save the selected fields' }).click(); // F33 preview: keep the default selection
   await expect(panel.getByRole('region', { name: 'Your record' })).toBeVisible();
 }
 

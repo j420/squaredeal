@@ -221,6 +221,7 @@ test.describe('B. Escape Hatch in the real TEST extension on the fixture shop or
     await panel.getByRole('button', { name: 'Review requirements' }).click();
     await panel.getByRole('button', { name: 'Confirm requirements' }).click();
     await panel.getByRole('button', { name: 'Save a record on this device' }).click();
+    await panel.getByRole('button', { name: 'Save the selected fields' }).click(); // F33 preview: keep the default selection
     await expect(panel.getByRole('region', { name: 'Your record' })).toBeVisible();
 
     for (const id of ACCOUNT_SCREEN_IDS) {
@@ -282,6 +283,7 @@ test.describe('B. Escape Hatch in the real TEST extension on the fixture shop or
     await panel.getByRole('button', { name: 'Review requirements' }).click();
     await panel.getByRole('button', { name: 'Confirm requirements' }).click();
     await panel.getByRole('button', { name: 'Save a record on this device' }).click();
+    await panel.getByRole('button', { name: 'Save the selected fields' }).click(); // F33 preview: keep the default selection
     await expect(panel.getByRole('region', { name: 'Your record' })).toBeVisible();
 
     const d = hatch(panel);

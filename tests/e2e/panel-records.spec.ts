@@ -54,6 +54,7 @@ test('save a record → user-reported charges reconciled → draft → .ics down
   // Save → the receipt section: locked snapshot + empty timeline + reminder.
   const savedAt = new Date();
   await panel.getByRole('button', { name: 'Save a record on this device' }).click();
+  await panel.getByRole('button', { name: 'Save the selected fields' }).click(); // F33 preview: keep the default selection
   const rec = panel.getByRole('region', { name: 'Your record' });
   await expect(rec).toBeVisible();
   await expect(rec.getByText('Locked when you saved it', { exact: false })).toBeVisible();

@@ -14,6 +14,7 @@ import { EXTENSION_PAGES_CSP } from './csp.mjs';
 import { sourceHash } from './source-hash.mjs';
 import { buildContent } from './content.build.mjs';
 import { noticesCollector } from '../../scripts/third-party-notices.mjs';
+import { recordsPersist } from './records-persist.mjs';
 
 /**
  * Origins of the hosted FICTIONAL test store where the content script may skip the store's own
@@ -35,12 +36,6 @@ function ownerConfig() {
   const c = JSON.parse(readFileSync(p, 'utf8'));
   for (const k of ['apiKey', 'projectId', 'appId']) if (typeof c[k] !== 'string' || !c[k]) throw new Error(`firebase config missing ${k}`);
   return { apiKey: c.apiKey, projectId: c.projectId, appId: c.appId, ...(c.authDomain ? { authDomain: c.authDomain } : {}) };
-}
-
-/** F33: 'off' (default) | 'opt-in' (TEST build: `panel.html?sdPersistRecords=1` only) | 'on' (owner G4 build flag). */
-function recordsPersist(variant) {
-  if (process.env.SD_RECORDS_PERSIST === '1') return 'on';
-  return variant === 'test' ? 'opt-in' : 'off';
 }
 
 async function buildVariant(variant) {

@@ -15,3 +15,4 @@ export * from './zone.js';
 export * from './ledger.js';
 export * from './portfolio.js';
 export * from './reminders.js';
+export * from './profile.js';

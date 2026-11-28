@@ -433,10 +433,8 @@ describe('F33 encrypted IndexedDB store', () => {
       const { store, error } = await openRecordsWithFallback({ db: 'sd-private' });
       expect(error?.code).toBe('crypto_unavailable');
       expect(store.persistence).toBe('ephemeral');
-      const db = await raw();
-      expect(await db.count('keyRecords')).toBe(0);
-      expect(await db.count('receipts')).toBe(0);
-      db.close();
+      // The key is probed before IndexedDB is touched: no database (not even an empty schema) is left.
+      expect((await indexedDB.databases()).map((d) => d.name)).not.toContain('sd-private');
     } finally { if (realSubtle) Object.defineProperty(globalThis.crypto, 'subtle', realSubtle); }
   });
 });

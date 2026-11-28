@@ -18,7 +18,7 @@ import {
 } from '@sd/ai-cloud';
 import {
   approveDraft, checkDraftGrounded, isApprovalCurrent, type DraftApproval, type DraftLineTemplate,
-} from '../../../../packages/records/src/draft.js';
+} from '@sd/records/draft';
 import type { CloudStatus } from './firebase.js';
 import { toInstant, type Generator } from './logic.js';
 

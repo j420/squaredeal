@@ -15,8 +15,8 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { formatMoney, type Currency, type Instant } from '@sd/domain';
 import {
-  DEFAULT_OVERLAP_WINDOW_SEC, buildPortfolio, filterLedgerRows, horizonAt, loadLedger, shiftHorizon,
-  type ContingentTotal, type Cutoff, type Horizon, type HorizonKind, type Ledger, type LedgerRow, type ModeledTotal, type NextCharge, type ObservedTotal,
+  DEFAULT_OVERLAP_WINDOW_SEC, buildLedger, buildPortfolio, filterLedgerRows, horizonAt, loadAllReceipts, partitionByHorizon, shiftHorizon,
+  type ContingentTotal, type Cutoff, type Horizon, type HorizonCell, type HorizonKind, type HorizonPartition, type Ledger, type LedgerRow, type ModeledTotal, type NextCharge, type ObservedTotal,
   type ObservedUnknown, type Portfolio, type RecordStore,
 } from '@sd/records';
 import { TimeText } from '@sd/ui';
@@ -86,6 +86,34 @@ export function contingentWords(k: ContingentTotal | null): string {
   return `between ${formatMoney(k.lo)} and ${formatMoney(k.hi)} (${n}, each depending on something the page left open${k.complete ? '' : `; ${unclear}`})`;
 }
 
+/** One month of the F46 horizon partition: unknown → "unknown", zero reports → "none recorded". */
+export function cellWords(c: HorizonCell | undefined, k: 'charged' | 'refunded'): string {
+  if (!c) return NONE_RECORDED;
+  const v = c[k];
+  if (v === null) return UNKNOWN;
+  return (k === 'charged' ? c.chargeCount : c.refundCount) === 0 ? NONE_RECORDED : formatMoney(v);
+}
+
+/** F46: a year's recorded charges/refunds split into its calendar months (all records, one currency). */
+function MonthByMonth({ partition, currency }: { partition: HorizonPartition; currency: Currency }): ReactNode {
+  return (
+    <details className="sd-details sd-ledger__months" data-months-currency={currency}>
+      <summary>Charges and refunds you recorded, month by month</summary>
+      <p className="sd-muted">Each month is a separate period ({partition.span.zone}); the months add up to the year only when none of them is {UNKNOWN}.</p>
+      <table className="sd-ledger__months-table">
+        <thead><tr><th scope="col">Month</th><th scope="col">Charges</th><th scope="col">Refunds</th></tr></thead>
+        <tbody>
+          {partition.buckets.map((b) => {
+            const c = b.cells.find((x) => x.currency === currency);
+            const key = `${b.horizon.year}-${String(b.horizon.month ?? 0).padStart(2, '0')}`;
+            return <tr key={key} data-month={key}><th scope="row">{MONTHS[(b.horizon.month ?? 1) - 1]}</th><td>{cellWords(c, 'charged')}</td><td>{cellWords(c, 'refunded')}</td></tr>;
+          })}
+        </tbody>
+      </table>
+    </details>
+  );
+}
+
 // ── Pieces ────────────────────────────────────────────────────────────────────────────────────
 const ZONE_NOTE = 'the merchant’s time zone was not stated, so this is the earliest it could be';
 /**
@@ -128,10 +156,10 @@ function DeleteControl({ pending, busy, onAsk, onConfirm, onKeep }: { pending: b
   );
 }
 
-function RecordItem({ row, currency, overlaps, labels, pending, busy, onAskDelete, onConfirmDelete, onKeep, observed, modeled, contingent, periodWords }: {
+function RecordItem({ row, currency, overlaps, labels, pending, busy, onAskDelete, onConfirmDelete, onKeep, observed, modeled, contingent, periodWords, onOpen }: {
   row: LedgerRow; currency: Currency; overlaps: Overlaps; labels: ReadonlyMap<string, string>; pending: boolean; busy: boolean;
   onAskDelete: () => void; onConfirmDelete: () => void; onKeep: () => void; observed: ObservedTotal | null; modeled: ModeledTotal | null;
-  contingent: ContingentTotal | null; periodWords: string;
+  contingent: ContingentTotal | null; periodWords: string; onOpen: (() => void) | null;
 }): ReactNode {
   const own = row.currency === currency;
   const near = overlaps.get(row.receiptId) ?? [];
@@ -156,6 +184,7 @@ function RecordItem({ row, currency, overlaps, labels, pending, busy, onAskDelet
       </dl>
       {own && row.reported.cancelRequest ? <p className="sd-muted">You reported a cancellation request.</p> : null}
       {own && row.reported.cancelConfirmationSeen ? <p className="sd-muted">You reported seeing a cancellation confirmation.</p> : null}
+      {own && onOpen ? <button type="button" className="sd-button sd-button--secondary" onClick={onOpen}>Show this record</button> : null}{' '}
       {own ? <DeleteControl pending={pending} busy={busy} onAsk={onAskDelete} onConfirm={onConfirmDelete} onKeep={onKeep} /> : null}
     </li>
   );
@@ -170,16 +199,18 @@ export type SubscriptionsLedgerProps = {
   overlapWindowSec?: bigint;
   /** Bumped by the host whenever the store changed elsewhere (a save or a reported event): re-read. */
   version?: number;
+  /** Open one saved record (its locked snapshot and timeline) in the host; omitted → no button. */
+  onOpen?: ((receiptId: string) => void) | undefined;
 };
 
-export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = DEFAULT_OVERLAP_WINDOW_SEC, version = 0 }: SubscriptionsLedgerProps): ReactNode {
+export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = DEFAULT_OVERLAP_WINDOW_SEC, version = 0, onOpen }: SubscriptionsLedgerProps): ReactNode {
   const id = useId();
   /** The clock is read at mount and again only when the user presses Refresh (explicit, never polled). */
   const [now, setNow] = useState<Instant>(() => clock());
   const [kind, setKind] = useState<HorizonKind>('month');
   const [offset, setOffset] = useState(0);
   const [currency, setCurrency] = useState<Currency | ''>('');
-  const [data, setData] = useState<{ ledger: Ledger; portfolio: Portfolio } | null>(null);
+  const [data, setData] = useState<{ ledger: Ledger; portfolio: Portfolio; months: HorizonPartition | null } | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -197,10 +228,13 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
     setNow(clock());
   }, [version, clock]);
 
-  const compute = useCallback(async (): Promise<{ ledger: Ledger; portfolio: Portfolio }> => {
+  const compute = useCallback(async (): Promise<{ ledger: Ledger; portfolio: Portfolio; months: HorizonPartition | null }> => {
     const h = shiftHorizon(horizonAt(kind, now, zone), offset);
-    const ledger = await loadLedger(records, { now, horizon: h });
-    return { ledger, portfolio: buildPortfolio(ledger, { overlapWindowSec }) };
+    // One read of the store feeds the ledger and (yearly) the F46 month-by-month partition.
+    const { loaded, unreadable, mode } = await loadAllReceipts(records);
+    const ledger = buildLedger(loaded, { now, horizon: h, mode, unreadable });
+    const months = kind === 'year' ? partitionByHorizon(loaded, { now, span: h, mode, unreadable }) : null;
+    return { ledger, portfolio: buildPortfolio(ledger, { overlapWindowSec }), months };
   }, [records, now, zone, kind, offset, overlapWindowSec, version, tick]);
 
   useEffect(() => {
@@ -223,7 +257,7 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
   if (loadFailed) return <section className="sd-card sd-ledger" aria-labelledby={`${id}-h`}>{title}<p role="status">Your saved records could not be read.</p></section>;
   if (!data) return <section className="sd-card sd-ledger" aria-labelledby={`${id}-h`}>{title}<p className="sd-muted">Loading your saved records…</p></section>;
 
-  const { ledger, portfolio } = data;
+  const { ledger, portfolio, months } = data;
   const period = horizonWords(horizon);
   const periodWords = `in ${period}`;
   const rows = filterLedgerRows(ledger.rows, { currency: currency === '' ? null : currency });
@@ -309,6 +343,7 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
           <p className="sd-ledger__total">
             Refunds you recorded {periodWords}, all records: {p.refunded === null ? UNKNOWN : reportCount(p, 'refundCount') === 0 ? NONE_RECORDED : formatMoney(p.refunded)}
           </p>
+          {months && months.currencies.includes(p.currency) ? <MonthByMonth partition={months} currency={p.currency} /> : null}
           <p className="sd-muted">Amounts by the saved terms and possible charges are shown per record and are not added up: each depends on how its own terms are read.</p>
           <ul className="sd-list">
             {rows.filter((r) => p.receipts.some((x) => x.receiptId === r.receiptId)).map((r) => {
@@ -316,6 +351,7 @@ export function SubscriptionsLedger({ records, clock, zone, overlapWindowSec = D
               return (
                 <RecordItem key={r.receiptId} row={r} currency={p.currency} overlaps={overlaps} labels={labels} pending={pending === r.receiptId} busy={busy}
                   observed={fig?.observed ?? null} modeled={fig?.modeled ?? null} contingent={fig?.contingent ?? null} periodWords={periodWords}
+                  onOpen={onOpen ? () => onOpen(r.receiptId) : null}
                   onAskDelete={() => { setPending(r.receiptId); setNotice(null); }} onConfirmDelete={() => remove(r.receiptId)} onKeep={() => setPending(null)} />
               );
             })}

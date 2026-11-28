@@ -323,6 +323,9 @@ export type OpenOptions = { db: DbName; migrations?: DataMigrations; /** deleteA
 export async function openEncryptedStore(opts: OpenOptions): Promise<RecordStore> {
   if (typeof globalThis.crypto?.subtle === 'undefined' || typeof CryptoKey === 'undefined') throw new RecordsError('crypto_unavailable', 'WebCrypto unavailable');
   if (typeof indexedDB === 'undefined') throw new RecordsError('idb_unavailable', 'IndexedDB unavailable');
+  // Probe WebCrypto BEFORE touching IndexedDB: if a key cannot be made, no (empty) database is created.
+  // The fresh key is used only when the database has none yet.
+  const fresh = await generateStorageKey();
   let db: IDBPDatabase;
   const state: ConnState = { closed: false };
   try {
@@ -347,8 +350,7 @@ export async function openEncryptedStore(opts: OpenOptions): Promise<RecordStore
   try {
     let rec = await db.get('keyRecords', KEY_ID) as { id: string; key: unknown } | undefined;
     if (!rec) {
-      const key = await generateStorageKey();
-      try { await db.add('keyRecords', { id: KEY_ID, key, createdEnvVersion: ENV_VERSION }); } catch { /* another context won the race */ }
+      try { await db.add('keyRecords', { id: KEY_ID, key: fresh, createdEnvVersion: ENV_VERSION }); } catch { /* another context won the race */ }
       rec = await db.get('keyRecords', KEY_ID) as { id: string; key: unknown } | undefined;
     }
     if (!rec || !isUsableKey(rec.key)) throw new RecordsError('key_unavailable', 'stored key missing or not a non-extractable AES-GCM-256 CryptoKey');

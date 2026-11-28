@@ -33,6 +33,21 @@ const input = (o: Partial<Parameters<typeof driftView>[0]> = {}) => ({
 });
 
 describe('driftView (F16/F34 narrow)', () => {
+  it('F16: an unmatched region remains unresolved, even with a different amount on the page', () => {
+    const us = receiptFor('intro', { region: 'US' });
+    const scoped = (region?: string): Offer => { const o = pageNow(); return { ...o, scope: { ...o.scope, ...(region ? { region } : {}) } }; };
+    const claims = claimsWith(['17.99']);
+    expect(driftView(input({ receipt: us, offer: scoped('US'), claims })).verdict).toBe('price_change_detected');
+    const other = driftView(input({ receipt: us, offer: scoped('GB'), claims }));
+    expect(other.verdict).toBe('unresolved');
+    expect(other.details).toEqual(['Reason: the price on this page is for a different region from the saved record.']);
+    const none = driftView(input({ receipt: us, offer: scoped(), claims }));
+    expect(none.verdict).toBe('unresolved');
+    expect(none.details[0]).toMatch(/does not say which region/);
+    const unsaved = driftView(input({ offer: scoped('GB'), claims }));
+    expect(unsaved.verdict).toBe('unresolved');
+    expect(unsaved.details[0]).toMatch(/saved record does not say which region/);
+  });
   it('compares at the first renewal time of the saved terms (modeled, labelled)', () => {
     expect(savedRenewalAt(receipt)).toBe('2027-02-26T10:00:00Z');
     const v = driftView(input());

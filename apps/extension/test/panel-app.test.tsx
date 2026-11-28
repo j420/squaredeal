@@ -201,6 +201,7 @@ describe('panel App (real extract + engine + guarded adapter; fake capture)', ()
     await checkPage(el, controller);
     expect(text(el)).toContain('Records are kept in this panel’s memory only');
     await click(button(el, 'Save a record on this device'));
+    await click(button(el, 'Save the selected fields')); // F33 preview: keep the default selection
     await vi.waitFor(async () => { await flush(); expect(text(el)).toMatch(/Record saved|Not saved/); }, WAIT);
     expect(records.persistence).toBe('ephemeral');
     const ids = await records.listReceiptIds();
@@ -223,6 +224,11 @@ function input(el: HTMLElement, label: string): HTMLInputElement {
 describe('F11 (WP4): changing the requirements on one captured page changes the outcome; nothing is persisted', () => {
   type Spied = { mock: { calls: unknown[] } };
   let spies: Spied[] = [];
+  let net: Spied[] = [];
+  let sendMessage: Spied;
+  let urlAttrs: Spied;
+  let eventSource: Spied;
+  let hadEventSource = false, savedEventSource: unknown;
   const g = globalThis as unknown as { chrome?: unknown; indexedDB?: unknown };
   let savedChrome: unknown, savedIdb: unknown, hadChrome = false, hadIdb = false;
   beforeEach(() => {
@@ -231,7 +237,38 @@ describe('F11 (WP4): changing the requirements on one captured page changes the 
     // jsdom has no chrome.* and no indexedDB: install spy-only shapes so any write attempt is counted.
     const area = () => ({ set: vi.fn(async () => undefined), get: vi.fn(async () => ({})) });
     const storage = { local: area(), session: area(), sync: area() };
-    g.chrome = { storage };
+    // F11 "no profile is uploaded": every outbound channel a page script has is a counted spy.
+    sendMessage = vi.fn(async () => undefined);
+    // setAttribute is used by React for every attribute: count only URL-bearing ones.
+    const setAttr = Element.prototype.setAttribute;
+    const urlCalls: unknown[] = [];
+    urlAttrs = { mock: { calls: urlCalls } };
+    vi.spyOn(Element.prototype, 'setAttribute').mockImplementation(function (this: Element, n: string, v: string) {
+      if (/^(src|srcset|href|action|formaction|ping|data|poster)$/i.test(n)) urlCalls.push([n, v]);
+      return setAttr.call(this, n, v);
+    });
+    // jsdom has no EventSource: install a counted stub so a stream could not go unseen.
+    hadEventSource = 'EventSource' in globalThis; savedEventSource = (globalThis as { EventSource?: unknown }).EventSource;
+    eventSource = vi.fn();
+    (globalThis as { EventSource?: unknown }).EventSource = eventSource;
+    g.chrome = { storage, runtime: { sendMessage } };
+    net = [
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('fetch must not be called'); }),
+      vi.spyOn(XMLHttpRequest.prototype, 'open'),
+      vi.spyOn(XMLHttpRequest.prototype, 'send'),
+      ...(typeof navigator.sendBeacon === 'function' ? [vi.spyOn(navigator, 'sendBeacon')] : []),
+      ...(typeof WebSocket === 'function' ? [vi.spyOn(globalThis, 'WebSocket' as never)] : []),
+      sendMessage,
+      // Element-based beacons: an image/script/link URL, a form submission, a new window, a stream.
+      vi.spyOn(HTMLImageElement.prototype, 'src', 'set'),
+      vi.spyOn(HTMLScriptElement.prototype, 'src', 'set'),
+      vi.spyOn(HTMLAnchorElement.prototype, 'href', 'set'),
+      vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => undefined),
+      vi.spyOn(HTMLFormElement.prototype, 'requestSubmit').mockImplementation(() => undefined),
+      vi.spyOn(window, 'open').mockImplementation(() => null),
+      urlAttrs,
+      eventSource,
+    ];
     const idb = { open: vi.fn(() => { throw new Error('indexedDB.open must not be called'); }) };
     g.indexedDB = idb;
     spies = [
@@ -244,12 +281,23 @@ describe('F11 (WP4): changing the requirements on one captured page changes the 
     vi.restoreAllMocks();
     if (hadChrome) g.chrome = savedChrome; else delete g.chrome;
     if (hadIdb) g.indexedDB = savedIdb; else delete g.indexedDB;
+    if (hadEventSource) (globalThis as { EventSource?: unknown }).EventSource = savedEventSource; else delete (globalThis as { EventSource?: unknown }).EventSource;
   });
   const writes = (): number => spies.reduce((n, s) => n + s.mock.calls.length, 0);
 
   it('F11: intent A → Conflicts; "Change requirements" → intent B (renewing OK, no budget) → a different pill; remount → empty form; zero storage writes', async () => {
     const first = setup();
     await checkPage(first.el, first.controller);
+    // A distinctive synthetic budget (canary): it must not leave the panel through any channel.
+    fill(first.el, 'Most you want to pay in total (US dollars, optional)', '4321.09');
+    fill(first.el, 'Check charges up to (UTC)', '2027-12-01T00:00');
+    await click(button(first.el, 'Review requirements'));
+    await click(button(first.el, 'Confirm requirements'));
+    await flush();
+    const canary = first.controller.state.phase === 'ready' ? first.controller.state.intent : null;
+    expect(canary?.maxTotal).toEqual({ currency: 'USD', minor: '432109' });
+    expect(canary?.revision).toBe('r1');
+    await click(button(first.el, 'Change requirements'));
     await confirmIntent(first.el);
     await flush();
     expect(crashPill(first.el)).toBe('Conflicts');
@@ -271,6 +319,9 @@ describe('F11 (WP4): changing the requirements on one captured page changes the 
     expect(s.capture.revision).toBe(revisionA);
     expect(s.intent?.recurrencePolicy).toBe('recurring_ok');
     expect(s.intent?.maxTotal).toBeUndefined();
+    // F11 revision: canary r1 → A r2 → B r3 on the same mount history; the decision names it.
+    expect(s.intent?.revision).toBe('r3');
+    expect(s.verify?.intentRevision).toBe('r3');
     const pillB = crashPill(first.el);
     expect(pillB).not.toBe('');
     expect(pillB).not.toBe('Conflicts');
@@ -295,6 +346,8 @@ describe('F11 (WP4): changing the requirements on one captured page changes the 
     expect(text(second.el)).toContain('Check a page and confirm what you want to see the crash test.');
 
     expect(writes()).toBe(0);
+    // No network or messaging call at all (so no profile value could be sent).
+    expect(net.map((x) => x.mock.calls.length)).toEqual(net.map(() => 0));
   });
 });
 

@@ -89,6 +89,7 @@ async function checkAndSave(el: HTMLElement, c: PanelController): Promise<Elemen
   await vi.waitFor(async () => { await flush(); expect(c.state.phase).toBe('ready'); }, WAIT);
   await flush();
   await click(button(el, 'Save a record on this device'));
+  await click(button(el, 'Save the selected fields')); // F33 preview: keep the default selection
   await vi.waitFor(async () => { await flush(); expect(el.querySelector('.sd-receipt h2')).not.toBeNull(); }, WAIT);
   await vi.waitFor(async () => { await flush(); expect(text(el)).not.toContain('Working out the reminder time'); }, WAIT);
   const sec = el.querySelector('.sd-receipt');
@@ -244,7 +245,11 @@ describe('panel step 4: saved record, user reports, reconciliation, reminder, dr
     await vi.waitFor(async () => { await flush(); expect(text(sec)).toContain('Approved and frozen.'); }, WAIT);
     // F25: the SHA-256 shown is a fingerprint of the exact approved text, never presented as proof of authorship or authenticity.
     expect(text(sec)).toMatch(/Copy gives exactly this text \(SHA-256 [0-9a-f]{16}…\)/);
-    expect(text(sec)).not.toMatch(/\b(verif\w*|authentic\w*|signed|signature|certif\w*|genuine)\b/i);
+    // The F33 observation disclaimer ('It is not independently authenticated …') is a NEGATION and must stay;
+    // every other sentence of the record section must make no authenticity claim.
+    const claims = text(sec).replace(/It is not independently authenticated and is not a merchant record\./g, '');
+    expect(text(sec)).toContain('It is not independently authenticated');
+    expect(claims).not.toMatch(/\b(verif\w*|authentic\w*|signed|signature|certif\w*|genuine)\b/i);
     expect(ta.readOnly).toBe(true);
     expect(button(sec, 'Copy').disabled).toBe(false);
     await click(button(sec, 'Edit text'));

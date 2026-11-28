@@ -25,7 +25,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import type { Instant } from '@sd/domain';
 import { StatePill, TimeText } from '@sd/ui';
 import {
-  approveDraft, buildIcs, buildRequestDraft, checkDraftGrounded, deriveStatus, isApprovalCurrent, observedChargeFromEvent, reminderInputFromReceipt,
+  EXPORT_WARNING, approveDraft, buildIcs, buildRequestDraft, checkDraftGrounded, deriveStatus, isApprovalCurrent, observedChargeFromEvent, reminderInputFromReceipt,
   type CancelDeadline, type DraftApproval, type IcsResult, type LoadedReceipt, type RecordStore, type RequestDraft, type TimelineEntry,
 } from '@sd/records';
 import {
@@ -38,6 +38,28 @@ import { driftView, type DriftView } from './drift.js';
 /** Remind one day before the latest safe cancellation request time. */
 export const REMINDER_BUFFER_SEC = '86400';
 export const ICS_FILENAME = 'square-deal-cancel-reminder.ics';
+export const EXPORT_FILENAME = 'square-deal-record-export.json';
+
+/**
+ * Same-origin blob download (boot.ts allows exactly this shape: an attached <a download> whose href
+ * is a blob: URL minted by this page). Used by the reminder and the F33 export.
+ */
+function downloadBlob(host: HTMLElement, data: string, type: string, filename: string): void {
+  const url = URL.createObjectURL(new Blob([data], { type }));
+  if (!url.startsWith(`blob:${self.origin}/`)) { URL.revokeObjectURL(url); return; }
+  const a = document.createElement('a');
+  // Reviewed exception to the URL-assignment lint ban: the value is a blob: URL this page just
+  // minted (checked above), used only with `download`; boot.ts allows exactly this shape and
+  // cancels every other link click (apps/extension/test/panel-boot-guard.test.ts).
+  // eslint-disable-next-line no-restricted-syntax
+  a.href = url;
+  a.download = filename;
+  a.hidden = true;
+  host.append(a); // attached, so the boot.ts click guard inspects it
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
 
 function Pill({ k }: { k: PillKey }): ReactNode {
   return (
@@ -133,6 +155,7 @@ export function ReceiptPanel({ records, receiptId, clock, recheck }: {
   const [draft, setDraft] = useState<DraftState | null>(null);
   const [copy, setCopy] = useState<'idle' | 'copied' | 'selected'>('idle');
   const [drift, setDrift] = useState<DriftState>({ kind: 'idle' });
+  const [exporting, setExporting] = useState<'idle' | 'confirm' | 'busy' | 'done' | 'failed'>('idle');
   const dlRef = useRef<HTMLDivElement>(null);
   const draftRef = useRef<HTMLTextAreaElement>(null);
   // Clock read once per receipt (explicit dtstamp; stable across renders).
@@ -195,20 +218,18 @@ export function ReceiptPanel({ records, receiptId, clock, recheck }: {
 
   const download = (): void => {
     if (!ics?.ok || !dlRef.current) return;
-    const url = URL.createObjectURL(new Blob([ics.ics], { type: 'text/calendar' }));
-    if (!url.startsWith(`blob:${self.origin}/`)) { URL.revokeObjectURL(url); return; }
-    const a = document.createElement('a');
-    // Reviewed exception to the URL-assignment lint ban: the value is a blob: URL this page just
-    // minted from the ICS text (checked above), used only with `download`; boot.ts allows exactly
-    // this shape and cancels every other link click (apps/extension/test/panel-boot-guard.test.ts).
-    // eslint-disable-next-line no-restricted-syntax
-    a.href = url;
-    a.download = ICS_FILENAME;
-    a.hidden = true;
-    dlRef.current.append(a); // attached, so the boot.ts click guard inspects it
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    downloadBlob(dlRef.current, ics.ics, 'text/calendar', ICS_FILENAME);
+  };
+
+  /** F33 export: the warning is shown first; the file is written only after the second click. */
+  const exportNow = (): void => {
+    const host = dlRef.current;
+    if (!host) return;
+    setExporting('busy');
+    void records.exportReceipt(receiptId).then(
+      (x) => { downloadBlob(host, `${JSON.stringify(x, null, 2)}\n`, 'application/json', EXPORT_FILENAME); setExporting('done'); },
+      () => setExporting('failed'),
+    );
   };
 
   const askMerchant = (entry: TimelineEntry): void => {
@@ -270,6 +291,7 @@ export function ReceiptPanel({ records, receiptId, clock, recheck }: {
         <dt>Plan</dt><dd>{receipt.planLabel}</dd>
         <dt>Result when saved</dt><dd><StatePill state={receipt.decision.state} /></dd>
       </dl>
+      <ObservationFacts receipt={receipt} />
       <ul className="sd-list">{savedPriceWords(receipt).map((w) => <li key={w}>{w}</li>)}</ul>
       {quotes.length > 0 ? (
         <>
@@ -366,7 +388,44 @@ export function ReceiptPanel({ records, receiptId, clock, recheck }: {
           <button type="button" className="sd-button" onClick={download}>Download calendar reminder (.ics)</button>
         </>
       ) : <p>{REMINDER_REASON_TEXT[ics.reason]}</p>}
+
+      <h3 className="sd-receipt__h">Export</h3>
+      <p className="sd-muted">This record is your observation of the page. It is not independently authenticated and is not a merchant record.</p>
+      {exporting === 'confirm' || exporting === 'busy' ? (
+        <p role="alert" data-testid="export-warning">
+          {EXPORT_WARNING}{' '}
+          <button type="button" className="sd-button" disabled={exporting === 'busy'} onClick={exportNow}>Download unencrypted file (.json)</button>{' '}
+          <button type="button" className="sd-button sd-button--secondary" disabled={exporting === 'busy'} onClick={() => setExporting('idle')}>Cancel</button>
+        </p>
+      ) : <button type="button" className="sd-button sd-button--secondary" onClick={() => setExporting('confirm')}>Export this record (unencrypted file)</button>}
+      {exporting === 'done' ? <p role="status">Exported. The file is not encrypted.</p> : null}
+      {exporting === 'failed' ? <p role="status">The record could not be exported.</p> : null}
       <div ref={dlRef} hidden />
     </section>
+  );
+}
+
+/** F33: the saved observed state and source/revision (only the fields the user chose to keep). */
+function ObservationFacts({ receipt }: { receipt: LoadedReceipt['receipt'] }): ReactNode {
+  const o = receipt.observation;
+  if (!o) return <p className="sd-muted">This record was saved without page details.</p>;
+  return (
+    <>
+      <dl className="sd-receipt__facts" data-testid="receipt-observation">
+        <dt>Page checked</dt><dd><TimeText at={o.capturedAt} /> (version <code>{o.revision.slice(7, 19)}</code>)</dd>
+        <dt>Page address</dt><dd>{o.url ?? 'not saved'}</dd>
+        <dt>Page title</dt><dd>{o.title ?? 'not saved'}</dd>
+      </dl>
+      {o.controls ? (
+        o.controls.length > 0 ? (
+          <>
+            <p className="sd-muted">What was selected on the page when you checked it:</p>
+            <ul className="sd-list" data-testid="receipt-controls">
+              {o.controls.map((c) => <li key={c.controlId}>{c.label ?? 'An option'}: {c.kind === 'select' ? c.state : c.state === 'checked' ? 'selected' : 'not selected'}{c.disabled ? ' (could not be changed)' : ''}</li>)}
+            </ul>
+          </>
+        ) : <p className="sd-muted">The page had no options or add-ons to select.</p>
+      ) : <p className="sd-muted">What was selected on the page was not saved.</p>}
+    </>
   );
 }

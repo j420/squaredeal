@@ -139,6 +139,7 @@ describe('"Check this page again for changes" (F16/F34)', { timeout: 30_000 }, (
     const { el, controller, setPage } = setup();
     await check(el, controller);
     await click(button(el, 'Save a record on this device'));
+    await click(button(el, 'Save the selected fields')); // F33 preview: keep the default selection
     await vi.waitFor(async () => { await flush(); expect(el.querySelector('.sd-receipt h2')).not.toBeNull(); }, WAIT);
     const sec = el.querySelector('.sd-receipt') as Element;
 

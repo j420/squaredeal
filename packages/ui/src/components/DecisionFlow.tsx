@@ -15,7 +15,7 @@ import { replayBasis } from '../consent-replay.js';
 import { CrashTestCard } from './CrashTestCard.js';
 import { ExitPlan } from './ExitPlan.js';
 import { FutureLab } from './FutureLab.js';
-import { IntentForm, intentSummary } from './IntentForm.js';
+import { IntentForm, intentSummary, type IntentDraft } from './IntentForm.js';
 import type { PackTestsInput } from './PackTests.js';
 import { PlainLanguageView } from './PlainLanguageView.js';
 import { PrivacyMeter } from './PrivacyMeter.js';
@@ -63,6 +63,14 @@ export type DecisionFlowProps = {
   onShowOnPage?: ((ref: EvidenceRef) => void) | undefined;
   onAnswer?: ((field: string, value: unknown) => void) | undefined;
   onIntentConfirmed?: ((intent: Intent) => void) | undefined;
+  /**
+   * F11 per-purchase override: open the requirements form pre-filled (e.g. from the user's saved
+   * requirements). Pre-filling never confirms: the user still reviews and confirms for this check,
+   * which yields a new revision. A new `key` re-opens the form with the new values.
+   */
+  intentPrefill?: { key: string; draft: Partial<IntentDraft>; intentId: string; note: string; base?: { revision: number; intent: Intent } } | null | undefined;
+  /** Replaces the form's "Nothing is saved in this version." note. */
+  intentSaveNote?: string | undefined;
   onSaveRecord?: (() => void) | undefined;
   /**
    * F03: engine `testPromise` results for the page's "cancel anytime" wording ([] = none found).
@@ -126,6 +134,10 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
   const intent = p.intent ?? undefined;
   const shared = { registry: p.registry, currentRevision: p.currentRevision, onShowOnPage: p.onShowOnPage };
   const showIntentForm = !intent || editingIntent;
+  const prefill = p.intentPrefill ?? null;
+  // A new pre-fill (another key) re-opens the form with its values; the confirmed intent is unchanged until confirmed.
+  const prefillKey = prefill?.key ?? null;
+  useEffect(() => { if (prefillKey !== null) setEditingIntent(true); }, [prefillKey]);
   // Confirming the requirements replaces the form (and its focused "Confirm" button) with a summary:
   // move focus to the step-2 heading so keyboard and screen-reader users land on the result, not <body>.
   const resultHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -144,7 +156,12 @@ export function DecisionFlow(p: DecisionFlowProps): ReactNode {
             <CaptureLine c={p.capture} />
             <ProvenanceStrip local={p.local} pack={p.pack} />
             {showIntentForm ? (
-              <IntentForm clock={p.clock} focusOnMount={editingIntent} onConfirm={(i) => { focusResultPending.current = true; setEditingIntent(false); p.onIntentConfirmed?.(i); }} />
+              <>
+                {prefill ? <p className="sd-muted" role="status">{prefill.note}</p> : null}
+                <IntentForm key={prefillKey ?? 'manual'} clock={p.clock} focusOnMount={editingIntent} previousRevision={intent?.revision} saveNote={p.intentSaveNote}
+                  {...(prefill ? { initial: prefill.draft, intentId: prefill.intentId, compareTo: prefill.base } : {})}
+                  onConfirm={(i) => { focusResultPending.current = true; setEditingIntent(false); p.onIntentConfirmed?.(i); }} />
+              </>
             ) : intent ? (
               <section className="sd-card" aria-label="Your requirements">
                 <ul className="sd-list">{intentSummary(intent).map((s) => <li key={s}>{s}</li>)}</ul>

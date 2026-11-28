@@ -196,6 +196,7 @@ test('real panel: save → report a charge → ledger row re-read → Refresh; t
       await panel.getByRole('button', { name: 'Check this page', exact: true }).click();
       await expect(panel.locator('.sd-crash').first()).toBeVisible({ timeout: 15_000 });
       await panel.getByRole('button', { name: 'Save a record on this device' }).click();
+      await panel.getByRole('button', { name: 'Save the selected fields' }).click(); // F33 preview: keep the default selection
       return;
     }
     await panel.getByRole('button', { name: 'Refresh tab list' }).click();
@@ -208,6 +209,7 @@ test('real panel: save → report a charge → ledger row re-read → Refresh; t
     await panel.getByRole('button', { name: 'Confirm requirements' }).click();
     await expect(panel.locator('.sd-crash').first()).toBeVisible();
     await panel.getByRole('button', { name: 'Save a record on this device' }).click();
+    await panel.getByRole('button', { name: 'Save the selected fields' }).click(); // F33 preview: keep the default selection
   };
   const ledger = panel.getByRole('region', { name: 'My subscriptions' });
   const cmp = ledger.locator('section.sd-compare');

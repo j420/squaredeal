@@ -25,3 +25,5 @@ export const SDK_TOKEN_BASELINE: { aiVersion: string; counts: Record<string, num
 export function cloudTokenCounts(text: string): Record<string, number>;
 export function installedAiVersion(): string | null;
 export function cloudBundleViolations(files: { rel: string; text: string }[], sdk?: { aiVersion: string | null; baseline: { aiVersion: string; counts: Record<string, number> } }): string[];
+/** F33/F11: release/control builds must be stamped recordsPersist 'off' and carry no saved-requirements store code. */
+export function persistenceViolations(variant: string, input: { buildInfo: { recordsPersist?: unknown } | null; bundleTexts: readonly { rel: string; text: string }[] }): string[];

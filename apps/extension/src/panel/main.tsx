@@ -8,7 +8,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { GuardedLocalModel, checkImageCapability } from '@sd/ai-local';
 import { N1_EXTRACT_PROMPT } from '@sd/extract';
-import { EphemeralRecordStore, openRecordsWithFallback, type RecordStore } from '@sd/records';
+import { EphemeralRecordStore, RecordsError, openProfileStore, openRecordsWithFallback, resetProfileStorage, type ProfileStore, type RecordStore, type RecordsErrorCode } from '@sd/records';
 import '@sd/ui/ui.css';
 import './panel.css';
 import { CONTENT_SCRIPT_FILE, createCaptureOrchestrator } from '../capture/orchestrator.js';
@@ -21,7 +21,7 @@ import { revisionNoticeAction } from './page-left-filter.js';
 import { loadBundledPackStatus } from './bundled-pack.js';
 import { meteredLocalPort } from './metered-local.js';
 import { cancelStepLocalPort, capturePort, extractPort, localModelPort, merchantKeyFor, nowInstant, originOf, selectionPort } from './adapters.js';
-import { App, PrivacyLog, type LocalAi, type ShowOnPageApi, type TabChoice, type TabTargetApi } from './App.js';
+import { App, PrivacyLog, type LocalAi, type ProfilesApi, type ShowOnPageApi, type TabChoice, type TabTargetApi } from './App.js';
 import type { DisarmApi } from './DisarmCard.js';
 
 /** Build-time constant (build.mjs): exact demo-store origins, the same list content.js uses. */
@@ -38,11 +38,13 @@ declare const __SD_RECORDS_PERSIST__: 'off' | 'opt-in' | 'on';
  * When on, openRecordsWithFallback never degrades to plaintext: any failure gives the ephemeral
  * store, and the panel then shows its in-memory copy.
  */
-async function openRecords(): Promise<RecordStore> {
+async function openRecords(): Promise<{ store: RecordStore; error: RecordsErrorCode | null }> {
   const flag = typeof __SD_RECORDS_PERSIST__ === 'undefined' ? 'off' : __SD_RECORDS_PERSIST__;
   const on = flag === 'on' || (flag === 'opt-in' && new URL(document.URL).searchParams.get('sdPersistRecords') === '1'); // read-only
-  if (!on) return new EphemeralRecordStore('real');
-  return (await openRecordsWithFallback({ db: 'sd-private' })).store;
+  if (!on) return { store: new EphemeralRecordStore('real'), error: null };
+  // Requested but unavailable: ephemeral only (never plaintext), and the typed code is shown in words.
+  const r = await openRecordsWithFallback({ db: 'sd-private' });
+  return { store: r.store, error: r.error ? r.error.code : null };
 }
 
 /**
@@ -137,6 +139,18 @@ async function main(): Promise<void> {
   // Encrypted persistence is not switched on until verified on the owner's Chrome (records report §7):
   // by default records live in memory only and the UI says so. Never plaintext on disk.
   const records = await openRecords();
+  const reopenRecords = records.store.persistence === 'encrypted' ? openRecords : null;
+  // F11: saved requirements exist only where encrypted persistence is on and working (never plaintext).
+  // An unusable profile store is shown as failed (typed reason) with a keyless reset; never plaintext.
+  let profiles: ProfilesApi | null = null;
+  // The build flag is a compile-time constant: with 'off' (release/control) this branch and the
+  // profile store code are removed from the bundle (verify:release checks for 'sd-profile').
+  if (__SD_RECORDS_PERSIST__ !== 'off' && records.store.persistence === 'encrypted') {
+    const reopen = (): Promise<ProfileStore> => openProfileStore();
+    try { profiles = { store: await openProfileStore(), reopen }; } catch (e) {
+      profiles = { store: null, error: e instanceof RecordsError ? e.code : 'open_failed', resetKeyless: () => resetProfileStorage(), reopen };
+    }
+  }
 
   // F32: the content script is re-injected (idempotent) to learn the top frame's documentId, and the
   // action is sent to exactly that document; a navigated tab cannot receive it.
@@ -159,7 +173,7 @@ async function main(): Promise<void> {
 
   createRoot(root).render(
     <StrictMode>
-      <App controller={controller} local={local} privacy={privacy} target={target} records={records} clock={() => nowInstant()} disarm={disarm} showOnPage={showOnPage} cancelStepLocal={cancelStepLocal} />
+      <App controller={controller} local={local} privacy={privacy} target={target} records={records.store} recordsError={records.error} reopenRecords={reopenRecords} profiles={profiles} clock={() => nowInstant()} disarm={disarm} showOnPage={showOnPage} cancelStepLocal={cancelStepLocal} />
     </StrictMode>,
   );
 }

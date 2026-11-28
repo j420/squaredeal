@@ -292,6 +292,11 @@ export function reconcileAll(events: readonly ReceiptEvent[], r: ReceiptRecord, 
 export type PlanPriceSnapshot = {
   merchantKey: string | null;
   planId: string | null;
+  /**
+   * F16: the region the re-captured page's scope states (validated pack scope.region or an explicit
+   * page claim), or null/absent when it states none. Never inferred from IP or locale.
+   */
+  region?: string | null;
   observedAt: Instant;
   price: Fact<Money>;
   /** Billing period stated with the price, if any. */
@@ -355,6 +360,19 @@ export function savedPriceInEffect(r: ReceiptRecord, t: Instant): InEffect {
 
 const samePeriod = (a: Duration, b: Duration): boolean => a.unit === b.unit && String(a.n) === String(b.n);
 
+/**
+ * F16: why the saved record's region and a re-captured page's region cannot be matched, or null when
+ * they agree (both stated and equal, or neither stated). Saved region-scoped terms need the same
+ * stated region; a region stated now but absent from the saved record cannot be matched either
+ * (unknown is not "the same").
+ */
+export function regionMismatch(saved: string | null, observed: string | null): 'region_unknown' | 'saved_region_unknown' | 'different_region' | null {
+  if (saved !== null && observed === null) return 'region_unknown';
+  if (saved === null && observed !== null) return 'saved_region_unknown';
+  if (saved !== null && saved !== observed) return 'different_region';
+  return null;
+}
+
 export function driftCheck(snap: PlanPriceSnapshot, r: ReceiptRecord): DriftCheck {
   const observed = snap.price.kind === 'observed' || snap.price.kind === 'derived' ? snap.price.value : null;
   const un = (reason: string, saved: DriftCheck['saved'] = null): DriftCheck => ({ verdict: 'unresolved', reasons: [reason], saved, observed });
@@ -362,6 +380,8 @@ export function driftCheck(snap: PlanPriceSnapshot, r: ReceiptRecord): DriftChec
   if (snap.merchantKey !== r.scope.merchantKey) return un('different_merchant');
   if (snap.planId === null) return un('plan_unknown');
   if (snap.planId !== r.scope.planId) return un('different_plan');
+  const region = regionMismatch(r.scope.region ?? null, snap.region ?? null);
+  if (region !== null) return un(region);
   if (observed === null) return un('observed_price_not_determinate');
   if (observed.currency !== r.currency) return un('currency_mismatch_not_converted');
   const now = savedPriceInEffect(r, snap.observedAt);

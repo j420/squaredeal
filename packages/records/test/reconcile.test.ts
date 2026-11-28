@@ -1,7 +1,7 @@
 /** F18 oracle D, F16/F34 narrow. Expected answers are test-only. */
 import { describe, expect, it } from 'vitest';
 import { calendarMonths, money } from '@sd/domain';
-import { driftCheck, reconcile, reconcileAll, type ObservedCharge, type PlanPriceSnapshot } from '../src/index.js';
+import { ReceiptRecordSchema, driftCheck, reconcile, reconcileAll, type ObservedCharge, type PlanPriceSnapshot } from '../src/index.js';
 import { PURCHASE, ev, obs, receiptFor, ref, unk, usd } from './fixtures.js';
 
 const at = (iso: string) => ({ precision: 'instant' as const, at: iso, zone: 'UTC' });
@@ -180,6 +180,28 @@ describe('F16/F34 Drift Watch (narrow)', () => {
     expect(driftCheck({ ...snap(1499, '2027-03-01T00:00:00Z'), period: { unit: 'calendar_year', n: 1 } }, intro).verdict).toBe('unresolved');
     expect(driftCheck({ ...snap(1499, '2027-03-01T00:00:00Z'), price: { kind: 'observed', value: money('GBP', 1499n), refs: [ref('x')] } }, intro).reasons).toEqual(['currency_mismatch_not_converted']);
     expect(driftCheck({ ...snap(1499, '2027-03-01T00:00:00Z'), price: { kind: 'unknown', missing: 'price', reason: 'not shown' } }, intro).verdict).toBe('unresolved');
+  });
+  it('F16: an unmatched region remains unresolved (saved region vs page region stated, missing or different)', () => {
+    const us = receiptFor('intro', { region: 'US' });
+    expect(us.scope.region).toBe('US'); // carried from the checked offer's stated scope at save time
+    expect(intro.scope.region).toBeUndefined(); // not stated → not invented
+    const changed = (region?: string | null): PlanPriceSnapshot => ({ ...snap(1799, '2027-03-01T00:00:00Z'), ...(region === undefined ? {} : { region }) });
+    // Same region: compared as before (a real change is still detected).
+    expect(driftCheck(changed('US'), us).verdict).toBe('price_change_detected');
+    // Saved terms are region-scoped and the page states none → unresolved, never compared.
+    expect(driftCheck(changed(null), us)).toMatchObject({ verdict: 'unresolved', reasons: ['region_unknown'] });
+    expect(driftCheck(changed(), us)).toMatchObject({ verdict: 'unresolved', reasons: ['region_unknown'] });
+    // Different region → unresolved (a GB price is not a change to US terms).
+    expect(driftCheck(changed('GB'), us)).toMatchObject({ verdict: 'unresolved', reasons: ['different_region'] });
+    // The page states a region and the saved record did not → cannot be matched.
+    expect(driftCheck(changed('GB'), intro)).toMatchObject({ verdict: 'unresolved', reasons: ['saved_region_unknown'] });
+    // Neither stated → unchanged behaviour.
+    expect(driftCheck(changed(null), intro).verdict).toBe('price_change_detected');
+  });
+  it('F16: a stored region survives the schema round trip and a malformed one is refused', () => {
+    const us = receiptFor('intro', { region: 'US' });
+    expect(ReceiptRecordSchema.parse(JSON.parse(JSON.stringify(us, (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v)))).scope.region).toBe('US');
+    expect(ReceiptRecordSchema.safeParse({ ...intro, scope: { ...intro.scope, region: '' } }).success).toBe(false);
   });
   it('review M-2: observed billing period unknown ("$149.90 billed yearly" captured without period) → unresolved, not a price change', () => {
     const d = driftCheck({ ...snap(14990, '2027-03-01T00:00:00Z'), period: null }, intro);

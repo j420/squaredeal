@@ -87,6 +87,7 @@ test('fixture shop: pack tests list (0 new shown), save → My subscriptions →
 
   // Save → the record appears in My subscriptions (same in-memory store).
   await panel.getByRole('button', { name: 'Save a record on this device' }).click();
+  await panel.getByRole('button', { name: 'Save the selected fields' }).click(); // F33 preview: keep the default selection
   await expect(panel.getByRole('region', { name: 'Your record' })).toBeVisible();
   const row = ledger.locator('li[data-receipt-id]');
   await expect(row).toHaveCount(1);

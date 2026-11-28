@@ -16,9 +16,7 @@ import { formatMoney, type ReceiptEvent } from '@sd/domain';
 import {
   C3_MERCHANT_LABELS, C3_PAYLOAD_SCHEMA_ID, C3_PLAN_LABELS, C3_RENEWAL_TERMS, checkC3Payload, type C3Fact, type C3PayloadCheck,
 } from '@sd/ai-cloud';
-import { formatDay } from '../../../../packages/records/src/draft.js';
-import type { ReceiptRecord } from '../../../../packages/records/src/receipt.js';
-import type { Reconciliation } from '../../../../packages/records/src/reconcile.js';
+import { formatDay, type ReceiptRecord, type Reconciliation } from '@sd/records/draft';
 
 export type C3SourceCase = {
   caseId: string;

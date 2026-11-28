@@ -15,7 +15,8 @@
  *  - Pure and order-invariant: the result depends only on the multiset of receipts and events.
  */
 import { epochSec, money, type Currency, type Instant, type Money } from '@sd/domain';
-import type { ContingentTotal, Horizon, Ledger, LedgerRow, ModeledTotal, NextCharge, ObservedTotal } from './ledger.js';
+import { buildLedger, subHorizons, type ContingentTotal, type Horizon, type Ledger, type LedgerOptions, type LedgerRow, type ModeledTotal, type NextCharge, type ObservedTotal } from './ledger.js';
+import type { LoadedReceipt } from './store.js';
 
 export const DEFAULT_OVERLAP_WINDOW_SEC = 72n * 3600n;
 
@@ -142,4 +143,49 @@ function partition(c: Currency, rows: readonly LedgerRow[], unreadable: readonly
   }
   unknown.sort((a, b) => cmpStr(a.receiptId, b.receiptId) || cmpStr(a.reason, b.reason));
   return { currency: c, charged: chargedKnown ? money(c, charged) : null, refunded: refundedKnown ? money(c, refunded) : null, unknown, receipts };
+}
+
+// ── Horizon partition (F46) ───────────────────────────────────────────────────────────────────
+
+/** Observed (user-reported) charges and refunds of ALL receipts in one sub-horizon, one currency. */
+export type HorizonCell = {
+  currency: Currency;
+  /** Σ observed charges in this sub-horizon; null when any contribution is unknown (never 0 for unknown). */
+  charged: Money | null;
+  refunded: Money | null;
+  /** Reports counted in the known sums (0 with a known sum → "none recorded", not a $0 charge). */
+  chargeCount: number;
+  refundCount: number;
+  unknown: PartitionUnknown[];
+};
+export type HorizonBucket = { horizon: Horizon; cells: HorizonCell[] };
+/**
+ * Aggregated observed cash flows partitioned by horizon AND currency: `span` (a month or a year)
+ * split into its consecutive calendar months (subHorizons). Only observed figures are aggregated;
+ * modeled and contingent figures stay per receipt (see buildPortfolio). Every bucket lists every
+ * currency seen in any bucket, so a month with no reports reads "none recorded" while a month whose
+ * figure is unknown (unknown date or amount, conflicting reports, unreadable record, a report with
+ * no currency) reads null — unknown is never zero. Invariant (property-tested): the span total is
+ * known iff every bucket is known, and then equals the exact BigInt sum of the buckets.
+ */
+export type HorizonPartition = { span: Horizon; currencies: Currency[]; buckets: HorizonBucket[]; total: HorizonCell[] };
+
+function cellOf(c: Currency, ledger: Ledger): HorizonCell {
+  const p = partition(c, ledger.rows, ledger.unreadable);
+  const count = (k: 'chargeCount' | 'refundCount'): number => p.receipts.reduce((n, r) => n + (r.observed?.[k] ?? 0), 0);
+  return { currency: c, charged: p.charged, refunded: p.refunded, chargeCount: count('chargeCount'), refundCount: count('refundCount'), unknown: p.unknown };
+}
+
+export function partitionByHorizon(loaded: readonly LoadedReceipt[], opts: Omit<LedgerOptions, 'horizon'> & { span: Horizon }): HorizonPartition {
+  const { span, ...rest } = opts;
+  const spanLedger = buildLedger(loaded, { ...rest, horizon: span });
+  const ledgers = subHorizons(span).map((h) => buildLedger(loaded, { ...rest, horizon: h }));
+  const currencies = new Set<Currency>();
+  for (const l of [spanLedger, ...ledgers]) for (const r of l.rows) for (const o of r.observed) currencies.add(o.currency);
+  const cs = [...currencies].sort();
+  return {
+    span, currencies: cs,
+    buckets: ledgers.map((l) => ({ horizon: l.horizon, cells: cs.map((c) => cellOf(c, l)) })),
+    total: cs.map((c) => cellOf(c, spanLedger)),
+  };
 }

@@ -326,3 +326,17 @@ export function cloudBundleViolations(files, sdk = { aiVersion: installedAiVersi
   }
   return problems;
 }
+
+/**
+ * F33/F11 persistence gate: release and control builds must be stamped recordsPersist 'off' (owner
+ * G4 pending) and must not carry the saved-requirements database code ('sd-profile'), which the
+ * build removes when the flag is off. Pure: the caller reads build-info.json and the bundle texts.
+ */
+export function persistenceViolations(variant, { buildInfo, bundleTexts }) {
+  if (variant !== 'release' && variant !== 'control') return [];
+  const problems = [];
+  if (!buildInfo || typeof buildInfo !== 'object') problems.push(`${variant}: build-info.json missing or unreadable`);
+  else if (buildInfo.recordsPersist !== 'off') problems.push(`${variant}: recordsPersist is ${JSON.stringify(buildInfo.recordsPersist)}, must be "off" until the owner G4 decision`);
+  for (const { rel, text } of bundleTexts) if (text.includes('sd-profile')) problems.push(`${variant}: ${rel} carries the saved-requirements database code (sd-profile)`);
+  return problems;
+}

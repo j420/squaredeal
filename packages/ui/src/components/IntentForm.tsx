@@ -28,7 +28,67 @@ export type IntentFormProps = {
   initial?: Partial<IntentDraft> | undefined;
   /** Focus the form's heading when it appears (e.g. after "Change requirements" replaced the summary). */
   focusOnMount?: boolean | undefined;
+  /**
+   * F11: the revision of the requirements confirmed before this form opened ("Change requirements"
+   * remounts the form). The next confirmation is always a NEW, higher revision (r1 → r2 → …), so each
+   * decision names the requirements it used. Unparseable/absent → starts at r1.
+   */
+  previousRevision?: string | undefined;
+  /** Replaces the "Nothing is saved in this version." note (the host says what it keeps, if anything). */
+  saveNote?: string | undefined;
+  /**
+   * F11 per-purchase override: the saved requirements this form was pre-filled from. At review every
+   * field that differs is listed ("Budget: $X → no limit"), or that nothing differs.
+   */
+  compareTo?: { revision: number; intent: Intent } | undefined;
 };
+
+type Comparable = Pick<Intent, 'maxTotal' | 'horizonEnd' | 'accessUntil' | 'recurrencePolicy' | 'quantity' | 'region'>;
+const qtyWords = (q: Intent['quantity']): string => (q ? `${q.op === 'eq' ? 'exactly' : q.op === 'le' ? 'at most' : 'at least'} ${q.n}` : 'no requirement');
+/**
+ * F11: the fields of `next` that differ from `base`, as "Field: before → after" lines (pure; money
+ * compared as exact minor units with currency, instants as exact strings). [] when nothing differs.
+ */
+export function intentChanges(base: Comparable, next: Comparable): string[] {
+  const out: string[] = [];
+  const money = (m: Money | undefined): string => (m ? fmtMoney(m) : 'no limit');
+  const sameMoney = (a: Money | undefined, b: Money | undefined): boolean => (a === undefined ? b === undefined : b !== undefined && a.currency === b.currency && a.minor === b.minor);
+  if (!sameMoney(base.maxTotal, next.maxTotal)) out.push(`Budget: ${money(base.maxTotal)} → ${money(next.maxTotal)}`);
+  if (base.horizonEnd !== next.horizonEnd) out.push(`Check charges up to: ${fmtInstantUTC(base.horizonEnd)} → ${fmtInstantUTC(next.horizonEnd)}`);
+  if (base.accessUntil !== next.accessUntil) out.push(`Access until: ${base.accessUntil ? fmtInstantUTC(base.accessUntil) : 'not set'} → ${next.accessUntil ? fmtInstantUTC(next.accessUntil) : 'not set'}`);
+  if (base.recurrencePolicy !== next.recurrencePolicy) out.push(`Renewals: ${RECURRENCE_POLICY_COPY[base.recurrencePolicy].title} → ${RECURRENCE_POLICY_COPY[next.recurrencePolicy].title}`);
+  if (qtyWords(base.quantity) !== qtyWords(next.quantity)) out.push(`Quantity: ${qtyWords(base.quantity)} → ${qtyWords(next.quantity)}`);
+  const regionWords = (r: string | undefined): string => (r ? (INTENT_REGIONS[r] ?? r) : 'not stated');
+  if ((base.region ?? '') !== (next.region ?? '')) out.push(`Your region: ${regionWords(base.region)} → ${regionWords(next.region)}`);
+  return out;
+}
+
+/** F11: "rN" → N (0 for anything else). */
+export function revisionNumber(rev: string | undefined): number {
+  const m = /^r([1-9]\d{0,8})$/.exec(rev ?? '');
+  return m ? Number(m[1]) : 0;
+}
+
+const pad2 = (n: number): string => String(n).padStart(2, '0');
+/** UTC instant → the form's datetime-local value (seconds kept only when not zero). */
+function localInputFromUtc(at: Instant): string {
+  const d = new Date(at);
+  const base = `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}T${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
+  return d.getUTCSeconds() === 0 ? base : `${base}:${pad2(d.getUTCSeconds())}`;
+}
+/** F11 per-purchase override: a confirmed Intent as form values (USD only, as the form). Pure. */
+export function draftFromIntent(i: Intent): IntentDraft {
+  const minor = i.maxTotal && i.maxTotal.currency === 'USD' ? BigInt(i.maxTotal.minor) : null;
+  return {
+    budget: minor === null ? '' : `${(minor / 100n).toString()}.${pad2(Number(minor % 100n))}`,
+    horizonEnd: localInputFromUtc(i.horizonEnd),
+    accessUntil: i.accessUntil ? localInputFromUtc(i.accessUntil) : '',
+    recurrencePolicy: i.recurrencePolicy,
+    quantityOp: i.quantity ? i.quantity.op : 'none',
+    quantityN: i.quantity ? String(i.quantity.n) : '1',
+    region: i.region ?? '',
+  };
+}
 
 const POLICIES: RecurrencePolicy[] = ['no_renewal_charge', 'no_auto_enrolment', 'recurring_ok'];
 
@@ -99,7 +159,7 @@ function build(d: IntentDraft, id: string, now: Instant): Built {
   };
 }
 
-export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initial, focusOnMount }: IntentFormProps): ReactNode {
+export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initial, focusOnMount, previousRevision, saveNote, compareTo }: IntentFormProps): ReactNode {
   const id = useId();
   const [d, setD] = useState<IntentDraft>({
     budget: '', horizonEnd: '', accessUntil: '', recurrencePolicy: 'no_renewal_charge', quantityOp: 'none', quantityN: '1', region: '', ...initial,
@@ -107,7 +167,7 @@ export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initi
   const [stage, setStage] = useState<'edit' | 'review' | 'confirmed'>('edit');
   const [errors, setErrors] = useState<Partial<Record<keyof IntentDraft, string>>>({});
   const [preview, setPreview] = useState<Omit<Intent, 'confirmedAt' | 'revision'> | null>(null);
-  const [revision, setRevision] = useState(0);
+  const [revision, setRevision] = useState(() => revisionNumber(previousRevision));
   const reviewHeadingRef = useRef<HTMLParagraphElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const reviewButtonRef = useRef<HTMLButtonElement>(null);
@@ -142,7 +202,7 @@ export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initi
     const now = clock();
     const b = build(d, intentId, now);
     if (!b.ok) { setErrors(b.errors); setStage('edit'); return; }
-    const next = revision + 1;
+    const next = Math.max(revision, revisionNumber(previousRevision)) + 1;
     const parsed = IntentSchema.safeParse({ ...b.intent, revision: `r${next}`, confirmedAt: now });
     if (!parsed.success) { setErrors({ horizonEnd: 'These requirements could not be confirmed. Please check them again.' }); setStage('edit'); return; }
     setRevision(next);
@@ -155,7 +215,7 @@ export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initi
   return (
     <section className="sd-card sd-intent" aria-labelledby={`${id}-t`}>
       <h3 className="sd-card__title" id={`${id}-t`} ref={headingRef} tabIndex={focusOnMount ? -1 : undefined}>What you want</h3>
-      <p className="sd-muted">Only what you enter here is checked. Nothing is saved in this version.</p>
+      <p className="sd-muted">Only what you enter here is checked. {saveNote ?? 'Nothing is saved in this version.'}</p>
       <div className="sd-field">
         <label htmlFor={`${id}-budget`}>Most you want to pay in total (US dollars, optional)</label>
         <input id={`${id}-budget`} type="text" inputMode="decimal" autoComplete="off" value={d.budget} placeholder="25.00"
@@ -219,6 +279,17 @@ export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initi
         <div className="sd-review" role="region" aria-label="Review your requirements">
           <p ref={reviewHeadingRef} tabIndex={-1}><strong>Please check these before confirming:</strong></p>
           <ul className="sd-list">{intentSummary({ ...preview, revision: 'preview', confirmedAt: clock() }).map((s) => <li key={s}>{s}</li>)}</ul>
+          {compareTo ? (() => {
+            const changes = intentChanges(compareTo.intent, preview);
+            return changes.length === 0
+              ? <p data-testid="intent-changes">No changes from your saved requirements (revision {compareTo.revision}).</p>
+              : (
+                <>
+                  <p>Changed for this check only, compared with your saved requirements (revision {compareTo.revision}):</p>
+                  <ul className="sd-list" data-testid="intent-changes">{changes.map((c) => <li key={c}>{c}</li>)}</ul>
+                </>
+              );
+          })() : null}
           <div className="sd-row">
             <button type="button" className="sd-button sd-button--primary" onClick={confirm}>Confirm requirements</button>
             <button type="button" className="sd-button sd-button--secondary" onClick={() => setStage('edit')}>Edit</button>
