@@ -30,7 +30,7 @@ export type RejectReason =
   | 'enum_not_supported_by_quote' | 'enum_ambiguous_in_quote' | 'region_not_in_table'
   | 'conflicting_values' | 'duplicate' | 'over_max_count' | 'out_of_range'
   | 'hypothesis_value_not_in_enum' | 'hypothesis_field_not_in_quote' | 'anchor_not_supported_by_quote'
-  | 'processing_not_derivable' | 'processing_exceeds_stated_bound' | 'access_not_in_quote'
+  | 'processing_not_derivable' | 'processing_exceeds_stated_bound' | 'access_not_in_quote' | 'cancellation_not_in_quote'
   | 'prose_forbidden_content' | 'envelope_schema'
   | 'negation_or_condition_in_quote' | 'number_format_unsupported' | 'non_canonical_number';
 
@@ -241,6 +241,11 @@ export function deriveScenarioCandidate(c: CloudScenarioCandidate, quotes: reado
   if (!quotes.some((q) => ANCHOR_WORDS[v.requestAnchor].test(q))) out.push('anchor_not_supported_by_quote');
   if (c.template === 'cancel_timing') {
     const cv = c.variables as Extract<CloudScenarioCandidate, { template: 'cancel_timing' }>['variables'];
+    // A cancellation-timing test with no processing time and no hypothesis ties nothing to its quotes,
+    // so it must at least cite cancellation wording (real C2 run, 28 Nov 2026: a price sentence was
+    // offered as the evidence for 'cancel at purchase'). With a processing time or a hypothesis, the
+    // checks below already require the quote to state that processing bound or hypothesis field.
+    if (cv.processingSec === null && cv.hypothesis === null && !quotes.some((q) => /\b(?:cancel\w*|unsubscrib\w*|terminat\w*)\b/i.test(q))) out.push('cancellation_not_in_quote');
     if (cv.processingSec !== null) {
       const p = BigInt(cv.processingSec);
       if (p > MAX_PROCESSING_SEC) out.push('out_of_range');

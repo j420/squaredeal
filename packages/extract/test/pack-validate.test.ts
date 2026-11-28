@@ -105,7 +105,7 @@ describe('validateScenarioCandidates', () => {
     ] };
     expect(reasonsOf(validateScenarioCandidates(out, FITNESS, facts()))).toEqual([
       'unknown_template', 'processing_exceeds_stated_bound', 'out_of_range', 'schema', 'hypothesis_value_not_in_enum',
-      'prose_forbidden_content', 'quote_not_found', 'anchor_not_supported_by_quote', 'ok', 'duplicate', 'schema', 'ok',
+      'prose_forbidden_content', 'quote_not_found', 'anchor_not_supported_by_quote+cancellation_not_in_quote', 'ok', 'duplicate', 'schema', 'ok',
     ]);
   });
 
@@ -125,5 +125,12 @@ describe('validateScenarioCandidates', () => {
 
   it('quotes must come from the document being validated (a fitness quote is not in the meal-box terms)', () => {
     expect(reasonsOf(validateScenarioCandidates({ scenarioCandidates: [cancelTiming()] }, MEAL, []))).toEqual(['quote_not_found']);
+  });
+
+  it('real C2 run (28 Nov 2026): a cancel_timing test must cite cancellation wording; a price sentence is rejected', () => {
+    const priceOnly = cancelTiming({ evidenceQuotes: ['The Fictional Meal Box introductory offer costs $9.99 for the first box.'] }, { requestAnchor: 'purchase', requestOffsetSec: '0', processingSec: null });
+    expect(reasonsOf(validateScenarioCandidates({ scenarioCandidates: [priceOnly] }, MEAL, []))).toEqual(['cancellation_not_in_quote']);
+    // control: the existing fitness candidate cites the processing sentence ('Cancellation requests …')
+    expect(reasonsOf(validateScenarioCandidates({ scenarioCandidates: [cancelTiming()] }, FITNESS, facts()))).toEqual(['ok']);
   });
 });
