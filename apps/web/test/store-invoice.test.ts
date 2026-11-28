@@ -1,9 +1,9 @@
 /**
- * F43 fictional invoice (apps/web/store/src/invoice.ts): line arithmetic in integer cents, the
+ * F43 fictional invoice (apps/web/store/src/invoice-model.ts): line arithmetic in integer cents, the
  * stated tax rounding (half up to the cent), exact rate text and the URL fragment. Synthetic only.
  */
 import { describe, expect, it } from 'vitest';
-import { formatRate, invoiceFor, isInvoiceHash, parseInvoiceHash, taxHalfUp, toInvoiceHash } from '../store/src/invoice.js';
+import { formatRate, invoiceFor, isInvoiceHash, parseInvoiceHash, taxHalfUp, toInvoiceHash } from '../store/src/invoice-model.js';
 
 const CLOCK = Date.UTC(2026, 11, 1, 0, 0); // Tue 1 Dec 2026, 00:00 UTC
 

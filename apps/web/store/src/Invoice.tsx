@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import { DemoClock } from './App';
 import './invoice.css';
-import { INVOICE_MERCHANT, formatRate, invoiceFor, isInvoiceHash, money, parseInvoiceHash, toInvoiceHash } from './invoice';
+import { INVOICE_MERCHANT, formatRate, invoiceFor, isInvoiceHash, money, parseInvoiceHash, toInvoiceHash } from './invoice-model';
 
 /**
  * Fictional invoice page (F43). Read-only: no form, no inputs that collect anything, no payment.
