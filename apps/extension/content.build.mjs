@@ -18,6 +18,7 @@ import { build } from 'vite';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
+import { isMainModule } from '../../scripts/node-bin.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, '..', '..');
@@ -101,7 +102,7 @@ export async function buildContent(outDir, { harness = false, demoStoreOrigins =
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   const outDir = process.argv[2];
   if (!outDir) { console.error('usage: node apps/extension/content.build.mjs <outDir> [--harness]'); process.exit(64); }
   const demoStoreOrigins = process.argv.filter((a) => a.startsWith('--demo-origin=')).map((a) => a.slice('--demo-origin='.length));

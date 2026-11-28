@@ -43,7 +43,7 @@ test.beforeAll(async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sd-base-'));
   const ctx = await chromium.launchPersistentContext(dir, { channel: 'chromium', headless: true, args: baseArgs(sink.port) });
   const p = await ctx.newPage(); await p.goto('about:blank'); await p.waitForTimeout(6000);
-  await ctx.close(); await sink.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await ctx.close(); await sink.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   BASELINE_HOSTS = new Set(sink.hits.map(hostOf));
   console.log(`[baseline] browser-operational hosts (no extension): ${[...BASELINE_HOSTS].join(', ') || '(none)'}`);
 });
@@ -60,7 +60,7 @@ async function launch(variant: 'test' | 'control'): Promise<Env> {
   const id = new URL(sw.url()).host;
   return { ctx, sw, id, sink, dir };
 }
-async function teardown(e: Env): Promise<void> { await e.ctx.close(); await e.sink.close(); rmSync(e.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+async function teardown(e: Env): Promise<void> { await e.ctx.close(); await e.sink.close(); rmSync(e.dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
 async function openProbe(e: Env): Promise<Page> {
   const page = await e.ctx.newPage();
   await page.goto(`chrome-extension://${e.id}/test-pages/sdk-probe.html`);

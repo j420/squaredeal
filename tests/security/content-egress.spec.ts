@@ -32,7 +32,7 @@ test.beforeAll(async () => {
   const ctx = await chromium.launchPersistentContext(dir, { channel: 'chromium', headless: true, args: resolverArgs(fx.port, sink.port) });
   const p = await ctx.newPage();
   await p.goto(`${SHOP}/canary-inputs.html`); await p.waitForTimeout(6000);
-  await ctx.close(); await sink.close(); await fx.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await ctx.close(); await sink.close(); await fx.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   BASELINE_HOSTS = new Set(sink.hits.map(hostOf));
   console.log(`[baseline] hosts contacted with NO extension: ${[...BASELINE_HOSTS].join(', ') || '(none)'}`);
 });

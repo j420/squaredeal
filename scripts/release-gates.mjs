@@ -19,7 +19,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
-import { join, dirname, relative, sep } from 'node:path';
+import { join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { sourceHash } from '../apps/extension/source-hash.mjs';
@@ -48,7 +48,7 @@ export const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 export function securitySourceHash() {
   const h = createHash('sha256');
   h.update('extension\0').update(sourceHash()).update('\0');
-  for (const f of SECURITY_ROOTS.flatMap(filesUnder).sort()) h.update(relative(repo, join(repo, f)).split(sep).join('/')).update('\0').update(readFileSync(join(repo, f))).update('\0');
+  for (const f of SECURITY_ROOTS.flatMap(filesUnder).map((f) => f.split(sep).join('/')).sort()) h.update(f).update('\0').update(readFileSync(join(repo, f))).update('\0');
   return h.digest('hex');
 }
 
@@ -111,7 +111,7 @@ export function distTreeHash(variant) {
   const root = join(repo, 'apps/extension/dist', variant);
   if (!existsSync(join(root, 'manifest.json'))) return null;
   const h = createHash('sha256');
-  for (const f of filesUnder(join('apps/extension/dist', variant)).sort()) h.update(f).update('\0').update(readFileSync(join(repo, f))).update('\0');
+  for (const f of filesUnder(join('apps/extension/dist', variant)).map((f) => f.split(sep).join('/')).sort()) h.update(f).update('\0').update(readFileSync(join(repo, f))).update('\0');
   return h.digest('hex');
 }
 /** The source hash a built variant says it was built from (build-info.json), or null. */
@@ -251,7 +251,7 @@ export function checkSecurityReport() {
 export const CLOUD_ADAPTER_MARKERS = [
   'C1_interpretPublicPolicy', 'C2_generateTestCandidates', 'C3_reviewCaseFile',
   'Fictional Fitness Plus — membership terms (synthetic)', 'Fictional Meal Box — intro offer terms (synthetic)',
-  '@sd/ai-cloud', 'packages/ai-cloud',
+  '@sd/ai-cloud', 'packages/ai-cloud', 'packages\\ai-cloud', 'packages\\\\ai-cloud',
 ];
 /** Cloud AI endpoints no private bundle may name (the SDK's own constant is handled separately). */
 const CLOUD_ENDPOINTS_ANYWHERE = ['generativelanguage.googleapis.com', 'aiplatform.googleapis.com'];

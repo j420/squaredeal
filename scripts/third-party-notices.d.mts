@@ -9,3 +9,5 @@ export function noticesArtifacts(ids: Iterable<string>, opts?: { output?: string
 export function checkNotices(dir: string, label?: string): string[];
 export function noticesCollector(): { plugin: () => { name: string; generateBundle: (...args: unknown[]) => void }; write: (dir: string, opts?: { output?: string }) => void };
 export function noticesPlugin(opts?: { output?: string }): { name: string; enforce: 'post'; generateBundle: (...args: unknown[]) => void };
+export const REQUIRED_NOTICE_PACKAGES: readonly string[];
+export function packageRootOf(id: string): string | null;

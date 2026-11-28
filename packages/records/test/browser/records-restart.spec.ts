@@ -93,6 +93,6 @@ test('records survive a real browser restart; tampering, wrong key, AAD swap and
     await ctx.close();
     expect(pageErrors).toEqual([]);
   } finally {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 });

@@ -10,7 +10,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NOTICES_FILE, NOTICES_HEADER, NOTICES_INPUTS_FILE, checkNotices, noticesArtifacts, packagesFor, renderNotices } from '../../../scripts/third-party-notices.mjs';
+import { NOTICES_FILE, NOTICES_HEADER, NOTICES_INPUTS_FILE, REQUIRED_NOTICE_PACKAGES, checkNotices, noticesArtifacts, packageRootOf, packagesFor, renderNotices } from '../../../scripts/third-party-notices.mjs';
+import { isMainModule } from '../../../scripts/node-bin.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, '..', '..', '..');
@@ -58,11 +59,23 @@ describe('third-party notices', () => {
     expect(() => renderNotices(['\0some-other-plugin/helper.js'])).toThrow(/cannot attribute/);
   });
 
+  describe('packageRootOf (Windows and POSIX module ids)', () => {
+    it('finds the package root whatever the separator: Vite ids are forward-slash even on Windows', () => {
+      expect(packageRootOf('E:/squaredeal/node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/index.js')).toBe('E:/squaredeal/node_modules/.pnpm/zod@4.6.7/node_modules/zod');
+      expect(packageRootOf('E:\\squaredeal\\node_modules\\.pnpm\\x\\node_modules\\@firebase\\ai\\dist\\esm\\index.js')).toBe('E:/squaredeal/node_modules/.pnpm/x/node_modules/@firebase/ai');
+      expect(packageRootOf('/repo/node_modules/react/index.js?commonjs-exports')).toBe('/repo/node_modules/react');
+      expect(packageRootOf('/repo/packages/engine/src/index.ts')).toBeNull();
+      expect(packageRootOf('/repo/node_modules/')).toBeNull();
+    });
+  });
+
   describe('checkNotices (verify:release)', () => {
-    const ids = [join(reactRoot, 'index.js'), join(fbAppRoot, 'dist/esm/index.esm.js')];
-    function outputDir(): string {
+    const fbRoot = dirname(req.resolve('firebase/package.json'));
+    const zodRoot = dirname(req.resolve('zod/package.json'));
+    const ids = [join(reactRoot, 'index.js'), join(fbAppRoot, 'dist/esm/index.esm.js'), join(fbRoot, 'package.json'), join(zodRoot, 'package.json')];
+    function outputDir(from: string[] = ids): string {
       const dir = mkdtempSync(join(tmpdir(), 'sd-notices-out-'));
-      const { text, inputs } = noticesArtifacts(ids, { output: 'a test build' });
+      const { text, inputs } = noticesArtifacts(from, { output: 'a test build' });
       writeFileSync(join(dir, NOTICES_FILE), text);
       writeFileSync(join(dir, NOTICES_INPUTS_FILE), inputs);
       return dir;
@@ -75,6 +88,18 @@ describe('third-party notices', () => {
         const rec = JSON.parse(readFileSync(join(dir, NOTICES_INPUTS_FILE), 'utf8')) as { modules: string[] };
         expect(rec.modules.every((m) => m.startsWith('node_modules/'))).toBe(true);
       } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    it('fails closed when a package every output bundles is missing, even if the record matches', () => {
+      expect(REQUIRED_NOTICE_PACKAGES).toEqual(['firebase', 'react', 'zod']);
+      const dir = outputDir(ids.filter((id) => !id.startsWith(zodRoot)));
+      try {
+        expect(checkNotices(dir)).toEqual([expect.stringMatching(/does not list zod \(package detection failed/)]);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    it('isMainModule is false for an imported module (the CLI guard does not fire on import)', () => {
+      expect(isMainModule(import.meta.url)).toBe(false);
     });
 
     it('fails a file truncated to the header plus one package', () => {

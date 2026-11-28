@@ -57,7 +57,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   if (e) await e.ctx.close();
   await shared.sink.close(); await shared.fixtures.close();
-  rmSync(shared.profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); rmSync(shared.ext, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  rmSync(shared.profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); rmSync(shared.ext, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 });
 
 async function openPanel(env: Env, query: string, init?: string): Promise<{ panel: Page; errors: string[] }> {

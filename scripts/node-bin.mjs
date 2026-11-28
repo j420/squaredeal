@@ -8,8 +8,8 @@
  * behaviour on Linux, macOS and Windows (owner's Windows run, 28 Nov 2026).
  */
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -29,4 +29,16 @@ export function webViteBuild(extraArgs = []) {
   const cwd = join(REPO, 'apps/web');
   const [cmd, args] = nodeBin('vite', ['build', ...extraArgs], cwd);
   return { cmd, args, cwd };
+}
+
+/**
+ * True when the module with this `import.meta.url` is the script node was started with.
+ * Works on Windows, where `file://${process.argv[1]}` never equals import.meta.url
+ * (E:\\x vs file:///E:/x), drive-letter case can differ, and paths are case-insensitive.
+ */
+export function isMainModule(metaUrl) {
+  const a = process.argv[1];
+  if (!a) return false;
+  const norm = (p) => { const r = realpathSync(resolve(p)); return process.platform === 'win32' ? r.toLowerCase() : r; };
+  try { return norm(a) === norm(fileURLToPath(metaUrl)); } catch { return false; }
 }

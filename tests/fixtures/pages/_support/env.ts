@@ -97,7 +97,7 @@ export async function launch(): Promise<Env> {
 
 export async function teardown(e: Env): Promise<void> {
   await e.ctx.close(); await e.sink.close(); await e.fixtures.close();
-  rmSync(e.profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); rmSync(e.ext, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  rmSync(e.profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); rmSync(e.ext, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }
 
 export async function openFixture(e: Env, path: string, origin: string = SHOP): Promise<{ page: Page; tabId: number }> {

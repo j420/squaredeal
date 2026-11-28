@@ -139,7 +139,7 @@ test.describe('B. Escape Hatch in the real TEST extension on the fixture shop or
     const p = await ctx.newPage();
     for (const id of ACCOUNT_SCREEN_IDS) { await p.goto(`${SHOP}/store/${hashFor(id)}`); await p.waitForLoadState('load'); }
     await p.waitForTimeout(3000);
-    await ctx.close(); await sink.close(); await fx.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await ctx.close(); await sink.close(); await fx.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     BASELINE_HOSTS = new Set(sink.hits.map(hostOf));
     console.log(`[baseline] hosts contacted with NO extension: ${[...BASELINE_HOSTS].join(', ') || '(none)'}`);
     e = await launch();

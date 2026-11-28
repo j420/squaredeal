@@ -53,7 +53,7 @@ test.beforeAll(async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sd-replay-base-'));
   const ctx = await chromium.launchPersistentContext(dir, { channel: 'chromium', headless: true, args: resolverArgs(fx.port, sink.port) });
   for (const s of SCENARIOS) { const p = await ctx.newPage(); await p.goto(`${SHOP}${storePath(s.scenario)}`); await p.waitForTimeout(2000); await p.close(); }
-  await ctx.close(); await sink.close(); await fx.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await ctx.close(); await sink.close(); await fx.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   BASELINE_HOSTS = new Set(sink.hits.map(hostOf));
   e = await launch();
 });

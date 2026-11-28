@@ -6,6 +6,7 @@
  * the extension removed. Different file types with the same base (x.html + x.ts) are fine.
  */
 import { execFileSync } from 'node:child_process';
+import { isMainModule } from './node-bin.mjs';
 
 const MODULE = /\.(?:[cm]?[jt]sx?)$/i;
 export function caseCollisions(paths) {
@@ -26,7 +27,7 @@ export function caseCollisions(paths) {
   return [...out.values()];
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url)) {
   const files = execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split('\n').filter(Boolean);
   const found = caseCollisions(files);
   for (const g of found) console.error(`case collision: ${g.join('  <->  ')}`);

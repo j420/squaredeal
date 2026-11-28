@@ -53,7 +53,7 @@ test.beforeAll(async () => {
   const ctx = await chromium.launchPersistentContext(dir, { channel: 'chromium', headless: true, args: resolverArgs(fx.port, sink.port) });
   const p = await ctx.newPage();
   await p.goto(`${SHOP}/store/?ref=${CANARY}#s=trial-annual-g&t=2026-11-26T12%3A00Z&m=none`); await p.waitForTimeout(4000);
-  await ctx.close(); await sink.close(); await fx.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await ctx.close(); await sink.close(); await fx.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   BASELINE_HOSTS = new Set(sink.hits.map(hostOf));
 });
 
@@ -67,19 +67,24 @@ async function step<T>(name: string, ms: number, fn: () => Promise<T>): Promise<
 }
 
 test('untick + undo on the demo store: zero egress beyond baseline, merchant origin sees only the page load, no submit/beforeunload/click', async () => {
-  const e = await step('launch browser + extension', 20_000, () => launch());
+  // The step limits below sum to under this, so a stall always reports its step name first.
+  test.setTimeout(120_000);
+  const launching = launch();
+  let e: Awaited<typeof launching> | undefined;
   try {
-    const { page, tabId } = await step('open the demo store', 15_000, () => openFixture(e, `store/?ref=${CANARY}#s=trial-annual-g&t=2026-11-26T12%3A00Z&m=none`));
-    await page.evaluate(() => {
+    e = await step('launch browser + extension', 20_000, () => launching);
+    const env = e;
+    const { page, tabId } = await step('open the demo store', 15_000, () => openFixture(env, `store/?ref=${CANARY}#s=trial-annual-g&t=2026-11-26T12%3A00Z&m=none`));
+    await step('install submit/beforeunload/click counters', 5_000, () => page.evaluate(() => {
       const g = { submit: 0, beforeunload: 0, click: 0 };
       (window as unknown as { __g: typeof g }).__g = g;
       document.addEventListener('submit', () => { g.submit += 1; }, true);
       window.addEventListener('beforeunload', () => { g.beforeunload += 1; });
       document.addEventListener('click', () => { g.click += 1; }, true);
-    });
-    const send = (m: unknown) => e.harness.evaluate(async ([t, msg]) => chrome.tabs.sendMessage(t, msg, { frameId: 0 }), [tabId, m] as const);
+    }));
+    const send = (m: unknown) => env.harness.evaluate(async ([t, msg]) => chrome.tabs.sendMessage(t, msg, { frameId: 0 }), [tabId, m] as const);
     const cap = async () => {
-      await e.harness.evaluate(async (t) => { await chrome.scripting.executeScript({ target: { tabId: t, frameIds: [0] }, files: ['content.js'] }); }, tabId);
+      await env.harness.evaluate(async (t) => { await chrome.scripting.executeScript({ target: { tabId: t, frameIds: [0] }, files: ['content.js'] }); }, tabId);
       return CaptureResultSchema.parse(await send({ type: 'sd.capture', requestId: `req_${randomBytes(8).toString('hex')}` }));
     };
     const msg = (rev: string, controlId: string, op: 'untick' | 'retick') => ({
@@ -94,20 +99,24 @@ test('untick + undo on the demo store: zero egress beyond baseline, merchant ori
     expect(r1.status).toBe('performed');
     if (r1.status !== 'performed') throw new Error('not performed');
     expect(JSON.stringify(r1)).not.toContain(CANARY);
-    await expect(page.getByTestId('total')).toHaveText('Due today $0.00');
+    await step('store shows the unticked total', 7_000, () => expect(page.getByTestId('total')).toHaveText('Due today $0.00'));
     const r2 = DisarmResultSchema.parse(await step('retick', 10_000, () => send(msg(r1.after.revision, r1.afterControlId!, 'retick'))));
     expect(r2.status).toBe('performed');
-    await expect(page.getByTestId('total')).toHaveText('Due today $4.99');
+    await step('store shows the reticked total', 7_000, () => expect(page.getByTestId('total')).toHaveText('Due today $4.99'));
     await page.waitForTimeout(2500);
 
     expect(await page.evaluate(() => (window as unknown as { __g: unknown }).__g)).toEqual({ submit: 0, beforeunload: 0, click: 0 });
-    const leaks = e.sink.hits.map((h) => ({ host: hostOf(h), first: h.first, canary: h.bytes.toString('latin1').includes(CANARY) }))
+    const leaks = env.sink.hits.map((h) => ({ host: hostOf(h), first: h.first, canary: h.bytes.toString('latin1').includes(CANARY) }))
       .filter((h) => h.canary || !BASELINE_HOSTS.has(h.host));
     expect(leaks).toEqual([]);
-    expect(e.sink.udp.filter((u) => u.bytes.toString('latin1').includes(CANARY))).toEqual([]);
-    const unexpected = e.fixtures.requests.filter((r) => !/^shop\.sd-fixture\.test\/(store\/\?ref=SDCANARY-DISARM|assets\/[A-Za-z0-9_.-]+)$/.test(r));
+    expect(env.sink.udp.filter((u) => u.bytes.toString('latin1').includes(CANARY))).toEqual([]);
+    const unexpected = env.fixtures.requests.filter((r) => !/^shop\.sd-fixture\.test\/(store\/\?ref=SDCANARY-DISARM|assets\/[A-Za-z0-9_.-]+)$/.test(r));
     expect(unexpected).toEqual([]);
-  } finally { await step('close browser', 15_000, () => teardown(e)); }
+  } finally {
+    // If launch itself stalled, tear it down once it settles instead of leaking a running Chrome.
+    if (e) { const env = e; await step('close browser', 15_000, () => teardown(env)); }
+    else void launching.then(teardown, () => undefined);
+  }
 });
 
 test('ESLint: page-acting constructs are banned in src/content/** except content/action.ts', () => {

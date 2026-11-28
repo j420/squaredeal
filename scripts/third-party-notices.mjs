@@ -31,17 +31,31 @@ export const NOTICES_HEADER = 'Square Deal: third-party software notices';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
 const LICENCE_FILE = /^(licen[cs]e|copying)(\.(md|txt|markdown))?$/i;
-const NM = `${sep}node_modules${sep}`;
+const NM = '/node_modules/';
 
-/** Package root for a module id inside node_modules, or null for workspace/own code. */
-function packageRootOf(id) {
-  const clean = id.split('?')[0];
+/**
+ * Package root for a module id inside node_modules, or null for workspace/own code.
+ * Separator-agnostic: Vite/Rolldown hand us forward-slash ids even on Windows
+ * (E:/squaredeal/node_modules/...), while ids we build with path.join use `\`. Matching on the
+ * platform `sep` found NO npm package on Windows, so the notices silently listed only the bundler
+ * (independent review, 28 Nov 2026). Node's fs accepts `/` on Windows, so the result is usable as is.
+ */
+export function packageRootOf(id) {
+  const clean = id.split('?')[0].replace(/\\/g, '/');
   const i = clean.lastIndexOf(NM);
   if (i < 0) return null;
-  const rest = clean.slice(i + NM.length).split(sep);
+  const rest = clean.slice(i + NM.length).split('/');
   const take = rest[0]?.startsWith('@') ? 2 : 1;
-  return clean.slice(0, i + NM.length) + rest.slice(0, take).join(sep);
+  if (!rest[take - 1]) return null;
+  return clean.slice(0, i + NM.length) + rest.slice(0, take).join('/');
 }
+
+/**
+ * Packages every Square Deal output bundles (extension panel and hosted web app alike). If one is
+ * missing from the notices, package detection is broken: fail closed rather than ship an incomplete
+ * licence notice that still "matches" its own (equally incomplete) build record.
+ */
+export const REQUIRED_NOTICE_PACKAGES = ['firebase', 'react', 'zod'];
 
 /**
  * Bundler-injected virtual modules (`\0vite/...`, `\0rolldown/runtime.js`) are code from the build
@@ -167,6 +181,8 @@ export function checkNotices(dir, label = dir) {
   try { expected = renderNotices(rec.modules.map((m) => (m.startsWith('\0') ? m : join(repo, m))), { output: rec.output ?? undefined }); }
   catch (e) { return [...problems, `${label}: cannot regenerate the notices (${e instanceof Error ? e.message : 'error'})`]; }
   if (expected !== actual) problems.push(`${label}: ${NOTICES_FILE} differs from the regenerated text (edited, truncated or stale)`);
+  for (const pkg of REQUIRED_NOTICE_PACKAGES)
+    if (!new RegExp(`^  - ${pkg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\S+ \\(`, 'm').test(actual)) problems.push(`${label}: ${NOTICES_FILE} does not list ${pkg} (package detection failed; notices incomplete)`);
   return problems;
 }
 
