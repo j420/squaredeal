@@ -1,7 +1,7 @@
 /** Deterministic hash of everything that goes into the extension bundle (build stamp, review M2). */
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
-import { join, dirname, relative } from 'node:path';
+import { join, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -13,6 +13,6 @@ function files(p) {
 }
 export function sourceHash() {
   const h = createHash('sha256');
-  for (const f of ROOTS.flatMap(files).sort()) h.update(relative(repo, join(repo, f))).update('\0').update(readFileSync(join(repo, f))).update('\0');
+  for (const f of ROOTS.flatMap(files).sort()) h.update(relative(repo, join(repo, f)).split(sep).join('/')).update('\0').update(readFileSync(join(repo, f))).update('\0');
   return h.digest('hex');
 }

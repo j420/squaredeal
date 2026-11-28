@@ -8,6 +8,7 @@ import { createServer, type Server } from 'node:http';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import type { AddressInfo } from 'node:net';
+import { webViteBuild } from '../../scripts/node-bin.mjs';
 
 export const WEB_DIST = resolve('apps/web/dist');
 const STORE_SRC = resolve('apps/web/store');
@@ -32,7 +33,7 @@ function newestMtime(dir: string): number {
 export function ensureStoreBuilt(): void {
   const out = join(WEB_DIST, 'store', 'index.html');
   if (existsSync(out) && statSync(out).mtimeMs >= newestMtime(STORE_SRC)) return;
-  execFileSync('pnpm', ['--filter', '@sd/web', 'build'], { stdio: 'inherit' });
+  { const b = webViteBuild(); execFileSync(b.cmd, b.args, { cwd: b.cwd, stdio: 'inherit' }); }
 }
 
 const TYPES: Record<string, string> = {

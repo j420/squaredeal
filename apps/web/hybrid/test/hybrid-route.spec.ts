@@ -20,6 +20,7 @@ import { createServer, type Server } from 'node:http';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import type { AddressInfo } from 'node:net';
+import { webViteBuild } from '../../../../scripts/node-bin.mjs';
 
 const WEB_DIST = resolve('apps/web/dist');
 const CONFIGURED_DIST = resolve('test-results/hybrid-configured/dist');
@@ -123,8 +124,9 @@ test.describe('D1 hybrid route — synthetic-config build (all external requests
   let srv: Awaited<ReturnType<typeof serve>>;
   test.beforeAll(async () => {
     test.setTimeout(180_000);
-    execFileSync('pnpm', ['--filter', '@sd/web', 'exec', 'vite', 'build', '--outDir', CONFIGURED_DIST, '--emptyOutDir', '--logLevel', 'warn'], {
-      stdio: 'inherit',
+    const b = webViteBuild(['--outDir', CONFIGURED_DIST, '--emptyOutDir', '--logLevel', 'warn']);
+    execFileSync(b.cmd, b.args, {
+      cwd: b.cwd, stdio: 'inherit',
       env: {
         ...process.env, SD_WEB_PAGES: 'hybrid',
         // Synthetic, non-working values: they identify no project and authorise nothing.

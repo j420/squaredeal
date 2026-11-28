@@ -27,7 +27,11 @@ type Env = { ctx: BrowserContext; sw: Worker; id: string; sink: Awaited<ReturnTy
 const hostOf = (h: { sni: string | null; first: string; bytes: Buffer }): string =>
   h.sni ?? (/\r\nHost: ([^\r\n:]+)/i.exec(h.bytes.toString('latin1'))?.[1] ?? `raw:${h.first.slice(0, 40)}`);
 
-const baseArgs = (port: number) => [`--host-resolver-rules=MAP * 127.0.0.1:${port}`, '--no-proxy-server']; // every hostname → sink
+// every hostname → sink. --allow-loopback-in-peer-connection: WebRTC skips the loopback interface by
+// default, so STUN to the 127.0.0.1 sink would leave from a LAN address. Linux delivers that; Windows
+// drops it (owner's Windows run, 28 Nov 2026: the CONTROL saw 0 UDP packets). With loopback allowed,
+// the UDP oracle sees WebRTC egress on every OS, so the control and the test-build check stay comparable.
+const baseArgs = (port: number) => [`--host-resolver-rules=MAP * 127.0.0.1:${port}`, '--no-proxy-server', '--allow-loopback-in-peer-connection'];
 
 /**
  * Browser-operational baseline: hosts plain Chrome (no extension) contacts on its own in this
@@ -39,7 +43,7 @@ test.beforeAll(async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sd-base-'));
   const ctx = await chromium.launchPersistentContext(dir, { channel: 'chromium', headless: true, args: baseArgs(sink.port) });
   const p = await ctx.newPage(); await p.goto('about:blank'); await p.waitForTimeout(6000);
-  await ctx.close(); await sink.close(); rmSync(dir, { recursive: true, force: true });
+  await ctx.close(); await sink.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   BASELINE_HOSTS = new Set(sink.hits.map(hostOf));
   console.log(`[baseline] browser-operational hosts (no extension): ${[...BASELINE_HOSTS].join(', ') || '(none)'}`);
 });
@@ -56,7 +60,7 @@ async function launch(variant: 'test' | 'control'): Promise<Env> {
   const id = new URL(sw.url()).host;
   return { ctx, sw, id, sink, dir };
 }
-async function teardown(e: Env): Promise<void> { await e.ctx.close(); await e.sink.close(); rmSync(e.dir, { recursive: true, force: true }); }
+async function teardown(e: Env): Promise<void> { await e.ctx.close(); await e.sink.close(); rmSync(e.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
 async function openProbe(e: Env): Promise<Page> {
   const page = await e.ctx.newPage();
   await page.goto(`chrome-extension://${e.id}/test-pages/sdk-probe.html`);
@@ -100,6 +104,7 @@ test.describe('CONTROL build (no CSP) — proves the harness detects egress', ()
       for (const ch of ['fetch', 'beacon', 'ws', 'img', 'css', 'font', 'iframe', 'prefetch', 'sse', 'winopen', 'tabscreate', 'anchor'])
         expect(paths.some((p) => p.includes(`/${ch}?c=${CANARY}`)), `control ${ch}: ${JSON.stringify(nav)}`).toBe(true);
       expect(rtc).toBe('attempted');
+      console.log(`[observation] control WebRTC STUN sources: ${[...new Set(udpCanary(e).map((u) => u.from.split(':')[0]))].join(', ') || '(none)'}`);
       expect(udpCanary(e).length, 'control WebRTC STUN carrying canary reaches UDP sink').toBeGreaterThan(0);
       // The exact oracle used for the test build must report leaks here (review H3).
       expect(canaryHits(e).length).toBeGreaterThan(0);

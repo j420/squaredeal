@@ -19,7 +19,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
-import { join, dirname, relative } from 'node:path';
+import { join, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { sourceHash } from '../apps/extension/source-hash.mjs';
@@ -48,7 +48,7 @@ export const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 export function securitySourceHash() {
   const h = createHash('sha256');
   h.update('extension\0').update(sourceHash()).update('\0');
-  for (const f of SECURITY_ROOTS.flatMap(filesUnder).sort()) h.update(relative(repo, join(repo, f))).update('\0').update(readFileSync(join(repo, f))).update('\0');
+  for (const f of SECURITY_ROOTS.flatMap(filesUnder).sort()) h.update(relative(repo, join(repo, f)).split(sep).join('/')).update('\0').update(readFileSync(join(repo, f))).update('\0');
   return h.digest('hex');
 }
 

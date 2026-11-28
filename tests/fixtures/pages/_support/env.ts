@@ -69,6 +69,8 @@ export function prepareExtension(): string {
 export const resolverArgs = (fixturePort: number, sinkPort: number): string[] => [
   `--host-resolver-rules=MAP shop.sd-fixture.test 127.0.0.1:${fixturePort}, MAP frame.sd-fixture.test 127.0.0.1:${fixturePort}, MAP * 127.0.0.1:${sinkPort}`,
   '--no-proxy-server',
+  // Same as tests/security/egress.spec.ts: lets the UDP sink see WebRTC egress on Windows too.
+  '--allow-loopback-in-peer-connection',
 ];
 
 export type Env = {
@@ -95,7 +97,7 @@ export async function launch(): Promise<Env> {
 
 export async function teardown(e: Env): Promise<void> {
   await e.ctx.close(); await e.sink.close(); await e.fixtures.close();
-  rmSync(e.profile, { recursive: true, force: true }); rmSync(e.ext, { recursive: true, force: true });
+  rmSync(e.profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); rmSync(e.ext, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
 
 export async function openFixture(e: Env, path: string, origin: string = SHOP): Promise<{ page: Page; tabId: number }> {

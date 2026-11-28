@@ -15,6 +15,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startSink, type Hit } from './sink.js';
+import { nodeBin } from '../../scripts/node-bin.mjs';
 import { launch, teardown, openFixture, capture, startFixtureServer, resolverArgs, SHOP, type Env } from '../fixtures/pages/_support/env.js';
 // @ts-expect-error -- plain .mjs build helper without type declarations
 import { CONTENT_FORBIDDEN, CONTENT_SINGLE_SITE, singleSiteViolations } from '../../apps/extension/content.build.mjs';
@@ -31,7 +32,7 @@ test.beforeAll(async () => {
   const ctx = await chromium.launchPersistentContext(dir, { channel: 'chromium', headless: true, args: resolverArgs(fx.port, sink.port) });
   const p = await ctx.newPage();
   await p.goto(`${SHOP}/canary-inputs.html`); await p.waitForTimeout(6000);
-  await ctx.close(); await sink.close(); await fx.close(); rmSync(dir, { recursive: true, force: true });
+  await ctx.close(); await sink.close(); await fx.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   BASELINE_HOSTS = new Set(sink.hits.map(hostOf));
   console.log(`[baseline] hosts contacted with NO extension: ${[...BASELINE_HOSTS].join(', ') || '(none)'}`);
 });
@@ -116,7 +117,7 @@ test('built content.js: self-contained classic IIFE with no network, navigation,
 });
 
 test('ESLint: src/content and src/capture are clean, and the content-script bans actually fire on violating code', () => {
-  execFileSync('npx', ['eslint', '--max-warnings=0', 'apps/extension/src/content', 'apps/extension/src/capture'], { stdio: 'pipe' });
+  { const [cmd, args] = nodeBin('eslint', ['--max-warnings=0', 'apps/extension/src/content', 'apps/extension/src/capture']); execFileSync(cmd, args, { stdio: 'pipe' }); }
   const probe = [
     "void fetch('https://x.test/');",
     "navigator.sendBeacon('https://x.test/', '');",
@@ -142,7 +143,9 @@ test('ESLint: src/content and src/capture are clean, and the content-script bans
     "HTMLElement.prototype.focus.call(document.body);",
     "export {};",
   ].join('\n');
-  const r = spawnSync('npx', ['eslint', '--format', 'json', '--stdin', '--stdin-filename', 'apps/extension/src/content/__probe__.ts'], { input: probe, encoding: 'utf8' });
+  const [cmd, args] = nodeBin('eslint', ['--format', 'json', '--stdin', '--stdin-filename', 'apps/extension/src/content/__probe__.ts']);
+  const r = spawnSync(cmd, args, { input: probe, encoding: 'utf8' });
+  if (r.status !== 0 && r.status !== 1) throw new Error(`eslint did not run (status ${r.status}): ${r.error?.message ?? r.stderr}`);
   const msgs = (JSON.parse(r.stdout) as { messages: { line: number; ruleId: string | null }[] }[])[0]!.messages;
   const flagged = new Set(msgs.filter((x) => x.ruleId?.startsWith('no-restricted')).map((x) => x.line));
   for (let line = 1; line <= 22; line++) expect(flagged.has(line), `ban fires on probe line ${line}`).toBe(true);

@@ -12,6 +12,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { webViteBuild } from '../../scripts/node-bin.mjs';
 import { startStoreServer, WEB_DIST, type StaticServer } from './store-server';
 
 const TITLE = 'Fictional demo store — Square Deal web preview';
@@ -32,7 +33,7 @@ function ensurePreviewBuilt(): void {
   const srcs = ['apps/web/preview', 'apps/web/store/src', 'apps/extension/src/content', 'apps/extension/src/panel', 'packages/ui/src', 'packages/extract/src', 'packages/engine/src']
     .map((d) => resolve(d));
   if (existsSync(out) && statSync(out).mtimeMs >= Math.max(...srcs.map(newest))) return;
-  execFileSync('pnpm', ['--filter', '@sd/web', 'build'], { stdio: 'inherit' });
+  { const b = webViteBuild(); execFileSync(b.cmd, b.args, { cwd: b.cwd, stdio: 'inherit' }); }
 }
 
 type Watch = { external: string[]; errors: string[] };
