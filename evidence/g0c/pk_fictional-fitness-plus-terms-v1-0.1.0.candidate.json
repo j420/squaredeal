@@ -1,0 +1,143 @@
+{
+  "schemaVersion": 1,
+  "packId": "pk_fictional-fitness-plus-terms-v1",
+  "version": "0.1.0",
+  "scope": {
+    "merchantKey": "fictional-fitness-plus",
+    "region": "US",
+    "observedAt": "2026-11-28T14:50:56Z",
+    "validTo": "2027-11-28T14:50:56Z",
+    "language": "en"
+  },
+  "sourceDocs": [
+    {
+      "docId": "fictional-fitness-plus-terms-v1",
+      "title": "Fictional Fitness Plus — membership terms (synthetic)",
+      "textDigest": "sha256:5243ccbeb726e1dc723387450d0a7c2601a3ce0fe727e787c9689013f7ac71c3",
+      "text": "Fictional Fitness Plus offers a 7-day free trial for new members. Unless cancelled, the membership renews automatically at $119.88 per year when the trial ends. Cancellation requests are processed within 72 hours of receipt. A cancellation takes effect when processing is complete. Members keep access until the end of the current trial or billing period. This plan is offered to customers in the United States only.",
+      "rightsNote": "Synthetic, fictional text written for Square Deal; no real merchant."
+    }
+  ],
+  "clauseFacts": [
+    {
+      "key": "renewal.automatic",
+      "value": true,
+      "ref": {
+        "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+        "quote": "membership renews automatically at $119.88 per year when the trial ends.",
+        "start": 88,
+        "end": 160
+      }
+    },
+    {
+      "key": "cancellation.processingMaxHours",
+      "value": 72,
+      "ref": {
+        "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+        "quote": "Cancellation requests are processed within 72 hours of receipt.",
+        "start": 161,
+        "end": 224
+      }
+    },
+    {
+      "key": "cancellation.effectiveOn",
+      "value": "completion",
+      "ref": {
+        "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+        "quote": "A cancellation takes effect when processing is complete.",
+        "start": 225,
+        "end": 281
+      }
+    },
+    {
+      "key": "cancellation.accessEnd",
+      "value": "at_period_end",
+      "ref": {
+        "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+        "quote": "Members keep access until the end of the current trial or billing period.",
+        "start": 282,
+        "end": 355
+      }
+    },
+    {
+      "key": "scope.region",
+      "value": "US",
+      "ref": {
+        "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+        "quote": "This plan is offered to customers in the United States only.",
+        "start": 356,
+        "end": 416
+      }
+    }
+  ],
+  "scenarioCandidates": [
+    {
+      "id": "sc_cancel_timing_3638e91b320eb363",
+      "template": "cancel_timing",
+      "variables": {
+        "requestAnchor": "trial_end",
+        "requestOffsetSec": "-259200",
+        "processingSec": "0",
+        "hypothesis": {
+          "field": "effectiveOn",
+          "value": "request"
+        }
+      },
+      "evidenceRefs": [
+        {
+          "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+          "quote": "7-day free trial",
+          "start": 32,
+          "end": 48
+        },
+        {
+          "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+          "quote": "membership renews automatically",
+          "start": 88,
+          "end": 119
+        },
+        {
+          "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+          "quote": "Cancellation requests are processed within 72 hours",
+          "start": 161,
+          "end": 212
+        }
+      ],
+      "rationale": "Tests whether a cancellation requested 3 days before trial end avoids renewal under a request-effective hypothesis."
+    },
+    {
+      "id": "sc_access_retention_ce846f482a42853a",
+      "template": "access_retention",
+      "variables": {
+        "needAccessDays": 7,
+        "requestAnchor": "trial_end",
+        "requestOffsetSec": "-86400"
+      },
+      "evidenceRefs": [
+        {
+          "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+          "quote": "7-day free trial",
+          "start": 32,
+          "end": 48
+        },
+        {
+          "evidenceId": "ev_pub_fictional-fitness-plus-terms-v1",
+          "quote": "Members keep access until the end of the current trial or billing period.",
+          "start": 282,
+          "end": 355
+        }
+      ],
+      "rationale": "Verifies that access is retained until the end of the trial period after requesting cancellation one day prior."
+    }
+  ],
+  "assumptions": [],
+  "unsupported": [],
+  "createdWith": {
+    "provider": "firebase-ai-logic",
+    "modelId": "gemini-3.5-flash-lite",
+    "promptVersion": "c1-2026-11-26.1+c2-2026-11-26.1",
+    "generatedAt": "2026-11-28T14:50:51Z"
+  },
+  "reviewState": "candidate",
+  "digest": "sha256:dc79cbdd06285e92a07e7a91059368575296667286725b2a4f7c69da93c00cf6"
+}
