@@ -14,7 +14,7 @@
  * privacy property of this route is that nothing but allowlisted synthetic fixtures can be sent.
  * App Check must be initialised by the caller on `app` BEFORE constructing this (ADR-0005).
  */
-import { safeErrorDetail } from './cloud-adapter.js';
+import { safeErrorDetail, schemaIssueDetail } from './cloud-adapter.js';
 import { cloudSafeJsonSchema } from './prompts/json-schema.js';
 import type { FirebaseApp } from 'firebase/app';
 import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode, InferenceSource, type GenerativeModel } from 'firebase/ai';
@@ -155,7 +155,7 @@ export class HybridFixtureModel {
       let parsed: unknown;
       try { parsed = JSON.parse(res.response.text()); } catch { return { ok: false, reason: 'invalid_output', source, detail: 'json_parse' }; }
       const v = p.schema.safeParse(parsed);
-      if (!v.success) return { ok: false, reason: 'invalid_output', source, detail: 'schema' };
+      if (!v.success) return { ok: false, reason: 'invalid_output', source, detail: schemaIssueDetail(v.error) };
       return { ok: true, value: v.data, source, durationMs, promptId: p.id, promptVersion: p.version };
     } catch (e) {
       const timeout = e instanceof Error && e.message === 'timeout';

@@ -93,7 +93,7 @@ export class PublicCloudModel {
       let parsed: unknown;
       try { parsed = JSON.parse(res.response.text()); } catch { return { ok: false, reason: 'invalid_output', source: SOURCE.IN_CLOUD, detail: 'json_parse' }; }
       const v = p.schema.safeParse(parsed);
-      if (!v.success) return { ok: false, reason: 'invalid_output', source: SOURCE.IN_CLOUD, detail: 'schema' };
+      if (!v.success) return { ok: false, reason: 'invalid_output', source: SOURCE.IN_CLOUD, detail: schemaIssueDetail(v.error) };
       return { ok: true, value: v.data, source: SOURCE.IN_CLOUD, durationMs, promptId: p.id, promptVersion: p.version };
     } catch (e) {
       const timeout = e instanceof Error && e.message === 'timeout';
@@ -130,4 +130,17 @@ export function safeErrorDetail(e: unknown, prefix = ''): string {
     if (words) cause = ` cause=${words.replace(/ /g, '_')}`;
   }
   return `${prefix}${e.name}${code}${st}${acPart}${cause}`.replace(/[^A-Za-z0-9/_.:= -]/g, '').slice(0, 120);
+}
+
+/**
+ * Which field of a model reply failed the local schema, e.g. "schema options.0.dueNow.value invalid_format".
+ * Only the field path and Zod's issue code are kept, never the value, so it is safe to show and log.
+ */
+export function schemaIssueDetail(error: { issues: readonly { path: readonly PropertyKey[]; code: string }[] }): string {
+  const first = error.issues[0];
+  if (!first) return 'schema';
+  const path = first.path.map((k) => String(k)).join('.').replace(/[^A-Za-z0-9_.]/g, '').slice(0, 60);
+  const code = first.code.replace(/[^a-z_]/g, '').slice(0, 30);
+  const more = error.issues.length > 1 ? ` +${Math.min(error.issues.length - 1, 99)}` : '';
+  return `schema ${path || '(root)'} ${code}${more}`;
 }

@@ -95,7 +95,7 @@ describe('HybridFixtureModel (real SDK, fake LanguageModel, recording fetch)', (
   it('schema-invalid output is rejected and still carries the real source', async () => {
     g.LanguageModel = makeFakeLanguageModel({ availability: 'available', respond: () => '{"amount":119.88,"extra":1}' }).LanguageModel;
     const m = await model();
-    expect(await m.generate(P, { fixtureId: 'fx', payload: PAYLOAD })).toMatchObject({ ok: false, reason: 'invalid_output', source: 'on_device', detail: 'schema' });
+    expect(await m.generate(P, { fixtureId: 'fx', payload: PAYLOAD })).toMatchObject({ ok: false, reason: 'invalid_output', source: 'on_device', detail: expect.stringMatching(/^schema (amount|\(root\)) (invalid_type|unrecognized_keys)( \+\d+)?$/) });
     delete g.LanguageModel;
     cloudText = 'not json';
     const c = await model();

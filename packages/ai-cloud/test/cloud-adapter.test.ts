@@ -93,3 +93,18 @@ describe('safeErrorDetail (owner diagnosis of a real sdk_error, no message body)
     expect(safeErrorDetail(e)).not.toContain('secret');
   });
 });
+
+describe('schemaIssueDetail (which field failed, never its value)', () => {
+  it('names the path and Zod code of the first issue and counts the rest', async () => {
+    const { schemaIssueDetail } = await import('../src/cloud-adapter.js');
+    const S = z.strictObject({ options: z.array(z.strictObject({ dueNow: z.string().regex(/^\d{1,9}\.\d{2}$/), n: z.number().max(3) })) });
+    const r = S.safeParse({ options: [{ dueNow: '$119.88 secret', n: 9 }] });
+    expect(r.success).toBe(false);
+    if (!r.success) {
+      const d = schemaIssueDetail(r.error);
+      expect(d).toMatch(/^schema options\.0\.dueNow invalid_format \+1$/);
+      expect(d).not.toContain('119');
+    }
+    expect(schemaIssueDetail({ issues: [] })).toBe('schema');
+  });
+});
