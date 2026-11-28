@@ -44,7 +44,7 @@ import {
 } from './derive.js';
 import { checkCite, groundValue, indexCapture, type CaptureIndex } from './evidence-index.js';
 import { rulesClaims } from './rules.js';
-import { BENIGN_SENTENCES } from './absence-allowlist.js';
+import { ADDON_NAMES, BENIGN_SENTENCES, PLAN_LABELS } from './absence-allowlist.js';
 import { buildScopes } from './scope.js';
 import { HIDDEN_NEXT_TO_CITED, HIDDEN_NEXT_TO_CITED_REASON, PAGE_TEXT_NOT_READ, UNREAD_CONTENT_REASON, degradeAllFacts, hiddenTextCount, unreadContentCount } from './hidden-adjacency.js';
 import { candidateQuotes, clauseContext, hasForeignCurrency, lc, moneyTokens, qualifierReason } from './text.js';
@@ -488,7 +488,7 @@ function wellFormedDate(d: string | undefined): boolean {
 }
 const planOf = (acc: AcceptedValues, amount: string | undefined, unit: string | undefined, label?: string): boolean => {
   const a = moneyTokens(`$${amount ?? ''}`).amounts;
-  return a.length === 1 && !!a[0] && acc.plans.some((p) => p.minor === a[0]?.minor && p.unit === unit && (label === undefined || p.label === label || p.label.endsWith(` ${label}`)));
+  return a.length === 1 && !!a[0] && acc.plans.some((p) => p.minor === a[0]?.minor && p.unit === unit && (label === undefined || (PLAN_LABELS.has(label) && (p.label === label || p.label.endsWith(` ${label}`)))));
 };
 /**
  * Closed whole-sentence restatement templates (round 6, rule (b)). Every slot must equal an accepted
@@ -507,11 +507,7 @@ export function isRestatement(sentence: string, acc: AcceptedValues, allowMoney 
   // A label on its own: a single-word plan label of an accepted plan ("Annual"), or an add-on label of the
   // exact form "Add <name> — $X/(month|year)" with X that add-on's accepted amount and a plain-word name.
   // Labels come from the page, so any other label text is NOT accepted (a rider can sit in a label).
-  if (/^\p{L}{1,20}$/u.test(t) && acc.plans.some((p) => p.label === t)) return true;
-  {
-    const am = /^Add (\p{L}+(?: \p{L}+){0,3}) — \$(\d{1,6}\.\d{2})\/(?:month|year)$/u.exec(t);
-    if (am) { const minor = moneyTokens(`$${am[2] ?? ''}`).amounts[0]?.minor; return acc.addOnsAll.some((a) => a.label === t && a.minor === minor); }
-  }
+  if (PLAN_LABELS.has(t) && acc.plans.some((p) => p.label === t)) return true;
   // ---- templates without an amount ----
   let m = /^(?:Start with an? )?(\d{1,3})-day free trial\.?$/u.exec(t);
   if (m) return acc.trialDays.has(Number(m[1]));
@@ -530,10 +526,15 @@ export function isRestatement(sentence: string, acc: AcceptedValues, allowMoney 
   m = /^Billed today and every (month|year) until removed\.$/u.exec(t);
   if (m) return acc.addOns.length > 0;
   if (!allowMoney) return false;
+  // Add-on label "Add <name> — $X/(month|year)": the name must be a reviewed ADDON_NAMES entry and X that add-on's amount.
+  {
+    const am = /^Add (.+) — \$(\d{1,6}\.\d{2})\/(?:month|year)$/u.exec(t);
+    if (am) { const minor = moneyTokens(`$${am[2] ?? ''}`).amounts[0]?.minor; return ADDON_NAMES.has(am[1] ?? '') && acc.addOnsAll.some((a) => a.label === t && a.minor === minor); }
+  }
   // ---- templates with an amount (never under a cancellation / fees heading) ----
   // A plan may be named by its full label or a whole-word suffix of it ("your Basic plan" for "… Basic").
   const suffixes = (l: string): string[] => { const w = l.split(' '); return w.map((_, k) => w.slice(k).join(' ')); };
-  const L = acc.plans.flatMap((p) => suffixes(p.label)).map(reEsc).join('|') || '(?!)';
+  const L = acc.plans.flatMap((p) => suffixes(p.label)).filter((l) => PLAN_LABELS.has(l)).map(reEsc).join('|') || '(?!)';
   m = new RegExp(String.raw`^(?:(${L}): )?${MONEY}(?:/| per )(month|year)\.?$`, 'u').exec(t);
   if (m) return planOf(acc, m[2], m[3], m[1]);
   m = new RegExp(String.raw`^(\d{1,3})-day free trial, then ${MONEY}/(month|year)$`, 'u').exec(t);
@@ -552,8 +553,8 @@ export function isRestatement(sentence: string, acc: AcceptedValues, allowMoney 
   m = /^(.+): \$(\d{1,6}\.\d{2}) today$/u.exec(t);
   if (m) {
     const minor = moneyTokens(`$${m[2] ?? ''}`).amounts[0]?.minor;
-    if (minor !== undefined && acc.plans.some((p) => p.label === m?.[1]) && acc.dueNow.has(minor)) return true;
-    return acc.addOnsAll.some((a) => a.minor === minor && new RegExp(String.raw`^Add ${reEsc(m?.[1] ?? '')} — \$${reEsc(m?.[2] ?? '')}/(?:month|year)$`, 'u').test(a.label));
+    if (minor !== undefined && PLAN_LABELS.has(m[1] ?? '') && acc.plans.some((p) => p.label === m?.[1]) && acc.dueNow.has(minor)) return true;
+    return ADDON_NAMES.has(m[1] ?? '') && acc.addOnsAll.some((a) => a.minor === minor && new RegExp(String.raw`^Add ${reEsc(m?.[1] ?? '')} — \$${reEsc(m?.[2] ?? '')}/(?:month|year)$`, 'u').test(a.label));
   }
   // Price list: every item "<label> $X per (month|year)" must be ONE accepted plan or add-on price.
   m = /^Prices are in US dollars \(USD\): (.+)\.$/u.exec(t);
@@ -561,7 +562,7 @@ export function isRestatement(sentence: string, acc: AcceptedValues, allowMoney 
     const im = /^(.+) \$(\d{1,6}\.\d{2}) per (month|year)$/u.exec(item);
     if (!im) return false;
     const minor = moneyTokens(`$${im[2] ?? ''}`).amounts[0]?.minor;
-    return acc.plans.some((p) => p.label === im[1] && p.minor === minor && p.unit === im[3]) || acc.addOns.some((a) => a.label === `Add ${im[1] ?? ''} — $${im[2] ?? ''}/month` && a.minor === minor && im[3] === 'month');
+    return (PLAN_LABELS.has(im[1] ?? '') && acc.plans.some((p) => p.label === im[1] && p.minor === minor && p.unit === im[3])) || (ADDON_NAMES.has(im[1] ?? '') && acc.addOns.some((a) => a.label === `Add ${im[1] ?? ''} — $${im[2] ?? ''}/month` && a.minor === minor && im[3] === 'month'));
   });
   return false;
 }
@@ -1004,15 +1005,22 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
   }
   // Round 7: snippets under a cancellation / fees heading (nearest preceding visible heading by order):
   // a price restatement there never confirms an absence.
+  // Round 8 (B2): ANY visible snippet (any role) whose whole text is a section title (≤ 6 words, no digit,
+  // no sentence end) naming cancellation, fees or charges starts the context; no later heading clears it.
+  // From that snippet on, in document order, money templates are refused.
   const underCancelOrFees = new Set<string>();
   {
-    let heading = '';
+    let inSection = false;
     for (const sn of [...capture.snippets].sort((x, y) => x.order - y.order)) {
       if (sn.visibility !== 'visible') continue;
-      if (sn.role === 'heading') { heading = sn.text; continue; }
-      if (/\b(?:cancel\w*|fees?|charges?)\b/i.test(heading)) underCancelOrFees.add(sn.evidenceId);
+      const title = normalizeText(sn.text).trim();
+      if (!inSection && /\b(?:cancel\w*|fees?|charges?)\b/i.test(title) && !/[\d.!?]$|\d/.test(title) && title.split(/\s+/).length <= 6) inSection = true;
+      if (inSection) underCancelOrFees.add(sn.evidenceId);
     }
   }
+  // Round 8: text whose controlId matches no radio or checkbox is page-level text the absence check reads.
+  const knownControls = new Set(capture.controls.filter((x) => x.kind === 'radio' || x.kind === 'checkbox').map((x) => x.controlId));
+  const danglingText = idx.visible.filter((x) => x.controlId !== undefined && !knownControls.has(x.controlId)).map((x) => x.evidenceId);
   const processingHours = new Set<number>();
   if (isDeterminate(cancellation.processing)) { const h = Number(BigInt(cancellation.processing.value.maxSec) / 3600n); if (BigInt(h) * 3600n === BigInt(cancellation.processing.value.maxSec)) processingHours.add(h); }
   const finalOptions = built.map((b): OfferOption => {
@@ -1021,7 +1029,7 @@ export async function compileOffer(proposal: OfferProposal | ClaimSet, capture: 
     const fee = b.absenceSentence.fee && o.exitFee.kind === 'not_applicable';
     if (!term && !fee) return o;
     // Round 7: add-on text is checked too (a rider in an add-on's group is still on the page).
-    const texts = [...new Set([...b.absenceIds, ...addOnText])].flatMap((ev) => { const e = idx.byId.get(ev); return e && e.snippet.visibility === 'visible' ? [{ evidenceId: ev, norm: e.norm, moneyOk: !underCancelOrFees.has(ev) }] : []; });
+    const texts = [...new Set([...b.absenceIds, ...addOnText, ...danglingText])].flatMap((ev) => { const e = idx.byId.get(ev); return e && e.snippet.visibility === 'visible' ? [{ evidenceId: ev, norm: e.norm, moneyOk: !underCancelOrFees.has(ev) }] : []; });
     const absences = [...(term ? refsOf(o.minimumTermPeriods) : []), ...(fee ? refsOf(o.exitFee) : [])];
     if (absenceConfirmed(texts, absences, { plans, processingHours, dueNow: dueNowAcc, addOnsAll: addOns.flatMap((a) => (isDeterminate(a.amount) ? [{ label: a.label, minor: a.amount.value.minor }] : [])), addOns: addOns.flatMap((a) => (isDeterminate(a.amount) && a.appliesTo === 'each_charge' ? [{ label: a.label, minor: a.amount.value.minor }] : [])), trialDays: trialDaysAcc, instantsMin, instantsDay: new Set([...instantsMin].map((m) => Math.floor(m / 1440))), labels }, BENIGN_SENTENCES)) return o;
     unsupported.add(`absence_not_confirmed:${o.id}`);

@@ -64,3 +64,11 @@ export const BENIGN_SENTENCES: ReadonlySet<string> = new Set([
   'Cancellation',
   'Read the subscription terms',
 ]);
+
+/**
+ * WP3 round 8 (B1): CLOSED reviewed vocabulary for template SLOTS. A plan label or add-on name taken
+ * from the page fills a template slot only if it is on these lists (the demo store's own names,
+ * apps/web/store/src/scenarios*.ts). Any other label makes the template not match. EVERY ENTRY IS REVIEWED.
+ */
+export const PLAN_LABELS: ReadonlySet<string> = new Set(['Annual', 'Monthly', 'Basic', 'Standard', 'Intro plan', 'One-time box', 'Standard with intro price']);
+export const ADDON_NAMES: ReadonlySet<string> = new Set(['Priority Support', 'Offline downloads', 'Dessert pack', 'HD streaming', 'Towel service']);

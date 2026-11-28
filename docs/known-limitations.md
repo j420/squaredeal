@@ -133,9 +133,10 @@ It does not mean it failed.
   $20/month, 12-month term, 50%-of-remaining fee) is proven only with hand-built engine facts, not from
   extraction. "Billing starts today" wording is not read (round 5), so a no-trial plan's first charge
   date stays unknown.
-- **Evidenced absence of a minimum term / exit fee (closed rule, round 7):** "There is no minimum
+- **Evidenced absence of a minimum term / exit fee (closed rule, rounds 7–8):** "There is no minimum
   term." / "There is no cancellation fee." count as not applicable only if EVERY visible sentence in the
-  option's scope and in the page's add-on text is one of: (a) the absence sentence itself, exactly;
+  option's scope, in the page's add-on text and in any text whose controlId matches no radio or checkbox
+  is one of: (a) the absence sentence itself, exactly;
   (b') a whole sentence matching a closed template in packages/extract/src/compile.ts (isRestatement)
   whose every slot equals an accepted value — the plan price line, "N-day free trial, then $X/month",
   "Your free N-day trial ends on <date>", "N days, ends <date>", "$X per year, first charge <date>", the
@@ -143,8 +144,11 @@ It does not mean it failed.
   preselected add-ons), "<name>: $X today", the store's price list, the processing-hours wordings
   (bound to the accepted processing bound), a single-word plan label, an exact "Add <name> — $X/month"
   add-on label, the add-on hint "Billed today and every month until removed." (only with an accepted
-  recurring add-on), and "Order date: <any well-formed date>" — and no template with an amount counts
-  in a snippet under a Cancellation / fees heading; (c) an exact entry of the reviewed allowlist in
+  recurring add-on), and "Order date: <any well-formed date>". A plan label or add-on name in a template
+  slot must be on the closed reviewed lists PLAN_LABELS / ADDON_NAMES (the fictional store's own names);
+  any other label means the template does not match. No template with an amount counts from the first
+  visible snippet, in any role, whose whole text is a section title naming cancellation, fees or charges
+  (the context is never cleared by a later heading); (c) an exact entry of the reviewed allowlist in
   packages/extract/src/absence-allowlist.ts (the fictional store's banner, headings, product names,
   buttons, add-on labels "Extras"/"Optional.", "There are no other charges." and its own
   cancellation-timing wordings, none with an amount, number, duration or cost). Whether a rule cited a
