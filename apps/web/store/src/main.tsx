@@ -4,7 +4,7 @@ import { App } from './App';
 import { AccountApp } from './Account';
 import { isAccountHash, toAccountHash } from './account-flow';
 import { InvoiceApp } from './Invoice';
-import { isInvoiceHash } from './invoice';
+import { isInvoiceHash } from './invoice-model';
 import './store.css';
 
 /** Checkout (default) or the fictional account page, chosen by the URL fragment (never sent). */
