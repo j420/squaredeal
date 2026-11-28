@@ -3,8 +3,7 @@
 This statement describes the code in this repository and how it has been tested. It is scoped to what
 [`STATUS.md`](STATUS.md) and the tests show. Where something has not been verified, this page says so.
 
-**Runtime state at the time of writing:** real Gemini Nano NOT RUN (G0b), real Firebase AI Logic cloud
-+ App Check NOT RUN (G0c), release extension build BLOCKED (owner config), hosted deploy NOT RUN. The
+**Runtime state at the time of writing:** real Gemini Nano BLOCKED (G0b, owner device; not run). Real Firebase AI Logic cloud + App Check IN_PROGRESS (G0c): App Check enforcement was observed (one owner-approved synthetic request without a token was rejected with HTTP 401), and no real model response has been received yet. The release extension build passed `verify:release` once in the owner's checkout (8f990b8) and is BLOCKED in clean checkouts without the owner's Firebase config. Hosted deploy NOT RUN. The
 privacy tests below ran in a build container in real Chromium, with the rules-only path.
 
 Square Deal has two separate parts with different privacy rules:
@@ -20,7 +19,9 @@ Square Deal has two separate parts with different privacy rules:
   the one tab you chose. It uses the permissions `activeTab`, `scripting` and `sidePanel`, and has
   no host permissions (checked by test and by `verify:release`).
 - **What is read.** Visible text blocks on the page, labels and checked state of controls (for example
-  plan radios and add-on checkboxes), the page title, and the site origin.
+  plan radios and add-on checkboxes), the page title and language, the site origin and URL path (each
+  path segment decoded, id-like segments masked, the rest passed through the heuristic redactor), and the path (same treatment) of
+  visible links whose text suggests a policy (for example terms, cancellation, refunds, billing, privacy, FAQ or help).
 - **What is not read.** Input field values, editable text, hidden elements (kept only as "suspicious"
   text that can never support a result), URL query strings and fragments, and cross-origin frames.
 - **Redaction.** Before text leaves the page's content script, a heuristic redactor replaces email
@@ -141,7 +142,7 @@ names; a unit test checks that it contains no canary text. It now counts two kin
 - **hardening refusals**: attempts the panel's runtime hardening refused (window opening, external
   links, `chrome.tabs`/`chrome.windows`, WebRTC), recorded under fixed channel names.
 
-It shows these as *blocked network attempts*, separately from *discarded non-local results*. **The
+It shows these as *blocked network attempts*, on a separate line from *answers thrown away because they didn't come from this device*. **The
 counts cover this panel only, for this session.** The service worker and the content script are
 protected by their own policy but are not counted. A real-Chromium security test sees the meter go
 to at least 1 after real fetch and image probes, with zero sink hits. Real on-device figures are
@@ -158,17 +159,17 @@ worker are blocked from making network requests, and in these tests no canary co
   `localStorage`, `sessionStorage` and IndexedDB and sees zero writes while you enter and change
   requirements.
 - An encrypted IndexedDB store (AES-GCM, a non-extractable key, AAD binding and a per-receipt hash
-  chain) is implemented. It passed restart and tamper tests in Playwright's Chromium. It stays off until
-  a restart test on the owner's desktop Chrome passes (NOT RUN).
+  chain) is implemented. It passed restart and tamper tests in Playwright's Chromium. It is off in release and control builds; verify:release fails if either build turns it on (checked on a real control bundle; the release check is unit-tested only, because the release build is BLOCKED on owner config). Only the test build can turn it on, by opening the panel with an opt-in URL parameter that the restart e2e specs use. It stays off for users until a restart test on the owner's desktop Chrome passes (NOT RUN).
 - A downloaded calendar reminder (.ics) is a file you save yourself. Tests check that it contains no URL,
   attachment, attendee or organizer fields.
 
-## Cloud: the policy studio only
+## Cloud: the policy studio and the hybrid demo route only
+
+- The hosted **hybrid demo** (`/hybrid/`, [ADR-0008](ADR/0008-hybrid-fixture-route.md)) runs Firebase AI Logic in `PREFER_ON_DEVICE` mode (it may answer from cloud Gemini) and in `ONLY_IN_CLOUD` mode for comparison. It sends only four bundled fictional fixtures. Each one's exact payload must match a build-time SHA-256 allowlist, checked before any model object is created. Its hosting CSP `connect-src` allows only the AI Logic and App Check hosts, plus reCAPTCHA for scripts and frames (`firebase.json`). Without the owner's config it shows 'Not configured' and makes no calls. It is not deployed and has not been run against real Nano or the real cloud (G0b BLOCKED; G0c IN_PROGRESS, no real model response yet).
 
 - The studio is a separate web app on Firebase Hosting. It sends text to a cloud Gemini model through
   Firebase AI Logic, protected by App Check.
-- It sends only **allowlisted synthetic or public policy text**: the fictional "Fictional Fitness Plus"
-  and "Fictional Meal Box" terms in `packages/ai-cloud/src/public-corpus.ts`, plus fixed enum tokens.
+- It sends only **allowlisted synthetic or public policy text**: the fictional "Fictional Fitness Plus" and "Fictional Meal Box" terms and the "Fictional Parcel Co" shipping FAQ in `packages/ai-cloud/src/public-corpus.ts`, plus fixed enum tokens.
   The cloud adapter (`packages/ai-cloud/src/cloud-adapter.ts`) refuses any document whose SHA-256 does
   not match an entry in that list, and any extra field that is not a short enum token. It never
   receives anything from the extension, and the studio has no free-text input for the cloud.
@@ -184,13 +185,13 @@ worker are blocked from making network requests, and in these tests no canary co
 - Hosting gives the studio a CSP whose `connect-src` allows only `'self'` and the Firebase AI Logic,
   App Check, Remote Config and Installations hosts, plus reCAPTCHA for scripts and frames
   (`firebase.json`, [ADR-0006](ADR/0006-hosting-headers.md)).
-- **No real cloud call has been made yet** (G0c NOT RUN). Hosting is not deployed (NOT RUN).
+- **No real cloud response has been received yet** (G0c IN_PROGRESS). The only request so far was one owner-approved synthetic request without an App Check token, rejected with HTTP 401 before it reached the model. Hosting is not deployed (NOT RUN).
 
 ## Fictional test store and web preview
 
 The store is a static page with fictional merchants. Its hosting CSP has `connect-src 'none'`, so text
 you edit there cannot be sent anywhere by the page. The web preview (`/preview/`) has the same
-`connect-src 'none'` CSP (`firebase.json`); it runs rules only, with no AI, no pack and no records.
+`connect-src 'none'` CSP (`firebase.json`); it runs rules only, with no AI and no records. It includes one synthetic demo pack, not reviewed, built into the page (or a pack file you choose to import). Its tests are candidate tests only, and nothing is downloaded.
 Its Consent Replay choice (F14) is kept in the panel only, and the store page is unchanged (checked
 byte for byte in a test). These headers apply when the pages are served by Firebase Hosting (not
 deployed yet) or by our test server, not by the Vite dev server. The store has no forms, and its card

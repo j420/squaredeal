@@ -19,8 +19,8 @@ recommendation to buy.
 > mode, and most features are PARTIAL. What has **not** been run:
 >
 > - **Real Gemini Nano: NOT RUN** (G0b, needs the owner's hardware).
-> - **Real Firebase AI Logic cloud + App Check: NOT RUN** (G0c, needs the owner's Firebase project).
-> - **Release extension build: BLOCKED** (needs the owner's public Firebase web config).
+> - **Real Firebase AI Logic cloud response: NOT RUN** (G0c IN_PROGRESS: the owner's Firebase project exists and AI Logic is enabled; one synthetic request sent without an App Check token was rejected with HTTP 401, so enforcement is on; no request has reached the model yet).
+> - **Release extension build:** BLOCKED in a clean checkout (needs the owner's gitignored public Firebase web config); with that config it built and passed `pnpm verify:release` at 8f990b8 (STATUS G0c).
 > - **Hosted deploy: NOT RUN** (no hosted URL yet).
 >
 > Every extension result shown in tests comes from deterministic rules plus the pure engine, never from
@@ -66,8 +66,7 @@ not. Square Deal keeps the two apart:
   extension has shown so far is **rules-only**.
 - **In the cloud (public).** A separate web app, the *policy studio*, is built to send only allowlisted
   synthetic or public policy text to a cloud Gemini model through Firebase AI Logic with App Check. It
-  turns validated output into a reusable **test pack**: a data-only JSON file with a digest. *Current state:* no real
-  cloud call has been made (G0c NOT RUN). The studio's cloud steps are tested only with labelled fake
+  turns validated output into a reusable **test pack**: a data-only JSON file with a digest. *Current state:* no request has reached a cloud model yet (G0c IN_PROGRESS). One owner-approved synthetic request without an App Check token was rejected by App Check enforcement with HTTP 401. The studio's cloud steps are tested only with labelled fake
   generators, and without the owner's config the studio shows "Cloud not configured" and makes no request.
 - **App Check.** Firebase AI Logic requires App Check. By design, the extension's `ONLY_ON_DEVICE`
   path makes no Firebase backend request: inference is meant to stay inside Chrome, and the extension
@@ -113,7 +112,7 @@ written there. CI proof uses fake model adapters for logic only, never as infere
 |---|---|
 | G0a Fail-closed privacy (container) | PARTIAL: extension pages + service worker scope pass in CI |
 | G0b Real Gemini Nano (owner device) | **BLOCKED**: owner hardware run pending ([runbook](docs/owner-runbook-g0b.md)) |
-| G0c Real cloud + App Check | **BLOCKED**: owner billing/App Check decision and Firebase project pending ([runbook](docs/owner-runbook-g0c.md)) |
+| G0c Real cloud + App Check | **IN_PROGRESS**: owner Firebase project and App Check set up (enforcement observed); hosted deploy and a real in_cloud response NOT RUN ([runbook](docs/owner-runbook-g0c.md)) |
 | G1 Domain + solver | PASS (CI scope) |
 | G2 Private extension | IN_PROGRESS |
 | G3 Public hybrid collaboration | IN_PROGRESS (no real cloud run) |
@@ -121,7 +120,7 @@ written there. CI proof uses fake model adapters for logic only, never as infere
 | G5–G7 | NOT_STARTED |
 
 Of the 50 feature IDs, STATUS records **6 PASS** at their stated hackathon (H) scope with CI proof only
-(F06, F07, F09, F12, F24, F31), **36 PARTIAL**, **3 IN_PROGRESS** (F19, F21, F26), **0 NOT_STARTED**
+(F06, F07, F09, F12, F24, F31), **39 PARTIAL**, **0 IN_PROGRESS**, **0 NOT_STARTED**
 and **5 BLOCKED** (the P-tier integrations F44, F47–F50, which need external approvals). A PASS
 here is scope-specific and does not mean production-ready. Known gaps are listed in
 [`docs/known-limitations.md`](docs/known-limitations.md).
@@ -136,7 +135,7 @@ tests open the panel as a tab on a fixture origin; the desktop Chrome side-panel
 |---|---|---|---|
 | Crash test, True Total, exit plan, FutureLab, clarifications (F01, F02, F04–F07, F09, F12, F31) | PASS or PARTIAL (H scope) | Pure engine with exact minor-unit money; conditional witnesses, breakpoints, exit plans; FutureLab operated by keyboard in real Chromium | Accepted real cloud candidate tests NOT RUN (G0c, F01); E-scope items such as amount/quantity breakpoints (F04) |
 | Bundled test-pack tests (F01, F23) | PARTIAL | Test build and web preview: the panel (and the preview) runs one bundled pack's candidate tests against your confirmed intent, on the device; the baseline result is the same with or without the pack | The pack is a developer-authored synthetic fixture (AI coding assistant), **not owner-reviewed**, not cloud output; it is scoped to the test harness's fictional shop; a pack file can be loaded as a candidate, but no real cloud-built pack exists (G0c) |
-| Option search (F13) | PARTIAL (H slice) | "Switch to <option>" only with a complete option list and a robust plan; if the engine's candidate cap is hit, a visible note names the options not compared | Real captures never claim a complete option list, so on real pages no switch is suggested; discount dependencies are not modelled |
+| Option search (F13) | PARTIAL (H slice) | The panel and preview run the engine's option search; if the engine's candidate cap is hit, a visible note names the options not compared; discount/promo wording makes that option's price unknown (fails closed, no recommendation) | No capture (real pages or the fictional store) can prove a complete option list, so "Switch to <option>" is never suggested; discounted prices themselves are not modelled |
 | Promise Tests (F03) | PARTIAL | Exact "cancel anytime" wording for the selected plan, tested at three cancellation times (hold / fail / unknown, each with quotes), in the **web preview and the extension panel**: stream-monthly-b → Holds ×3, stream-monthly-c → Holds, Holds, Fails | A small reviewed set of English rewordings of "cancel anytime" (for example "Cancel whenever you like") is tested as the same promise; other paraphrases are skipped on purpose; region/audience/review words outside the built-in lists still pass |
 | Consent Replay (F14) | PARTIAL (E slice) | **Web preview and extension panel**: "Choose for yourself, with nothing preselected" lists options and add-ons unticked with the page's quotes, then states neutrally whether your choice matches what the page had selected | The "could not be read" path is unit-tested only |
 | Honest View (F30) | PARTIAL (H slice) | A plain-language restatement only when every word of the cited quotes is accounted for; otherwise the quote alone with a doubt line | English lists only; add-on fields not restated; on-device explanation (N5) not built |
@@ -149,7 +148,7 @@ tests open the panel as a tab on a fixture origin; the desktop Chrome side-panel
 | My Subscriptions and portfolio (F38, F46) | PARTIAL (E slice) | Mounted in the extension panel over the in-memory record store; real-Chromium e2e with zero egress | **No persistence** (memory only) |
 | Cross-merchant compare (F45) | PARTIAL (E slice) | Pure ranking within one comparable class; **public studio "Compare offers" view on fictional synthetic offers only** | Saved private offers in the extension not built; hosted deploy NOT RUN |
 | Case File (F37) | PARTIAL | Public studio "Case File (synthetic)": shows the exact C3 payload for two fictional cases; Approve freezes it; drafts are fixed templates filled with approved facts, never model-written text | **The real cloud adapter refuses C3 sends** (lead decision; owner approval needed); real C3 NOT RUN (G0c) |
-| Privacy meter, source badge, offline (F39, F40, F26) | PARTIAL, PARTIAL, IN_PROGRESS | The meter counts CSP network-directive blocks and hardening refusals, for this panel only; non-on-device results are discarded (mocked-SDK logic tests); an offline re-check gives the same outcome, rules-only | Real Nano figures NOT RUN (G0b); pack age not shown in the panel |
+| Privacy meter, source badge, offline (F39, F40, F26) | PARTIAL | The meter counts CSP network-directive blocks and hardening refusals, for this panel only; non-on-device results are discarded (mocked-SDK logic tests); an offline re-check gives the same outcome, rules-only; the panel shows the pack's built date, valid-until or out-of-date label | Real Nano figures and real Nano offline NOT RUN (G0b); no persisted pack cache |
 | Records, reminders, request draft (F17, F18, F20, F33, F42) | PARTIAL | Receipts, reconciliation, calendar (.ics) file, local request draft | **Records are kept in memory only**; the encrypted store stays off until the owner's desktop Chrome restart test (NOT RUN) |
 
 Disclosure Score (F41) is PARTIAL: a measured-only Prominence card compares the renewal terms with the headline price using the sizes and colours the page's styles declare (labelled as such, with "not measured" for known CSS tricks). The image-based check is not built.
@@ -205,7 +204,7 @@ These scripts exist in `package.json`:
 | `pnpm test:unit` | Vitest unit projects (incl. guard tests against the Firebase SDK's browser build) |
 | `pnpm test:property` | Vitest property tests (fast-check) |
 | `pnpm test:security` | Build + Playwright security project (real Chromium, egress sink, control build) |
-| `pnpm test:e2e` | Build + Playwright e2e, records-browser and studio projects |
+| `pnpm test:e2e` | Build + Playwright e2e, records-browser, studio and hybrid projects |
 | `pnpm build` / `pnpm build:release` | Extension variants + web / release build only |
 | `pnpm verify:release` | Post-build audit (CSP, manifest allowlist, bundle marker scan, `THIRD_PARTY_NOTICES.txt` regenerated and compared byte for byte) |
 
@@ -216,20 +215,17 @@ Playwright needs its Chromium: `npx playwright install chromium`.
 [`docs/owner-runbook-g0b.md`](docs/owner-runbook-g0b.md), and real cloud evaluation is in
 [`docs/owner-runbook-g0c.md`](docs/owner-runbook-g0c.md). Both are NOT RUN.
 
-The latest full run recorded in STATUS (F25 row, commit `d4e9205`): unit 1597 passed + 1 skipped (the
-built-bundle check, which needs the build; run separately after the build: 7/7), property 38/38,
-Playwright 412 passed / 0 failed. The intermittent browser failure first seen at `93fee2d` was traced
-to three tests, and each was root-caused and fixed (STATUS, F03 row). STATUS also records a misreported
+The latest full run, in a clean worktree at `0d814e8` (all Wave-8 packages and WP3 merged; CI with fake adapters / mocked SDK only, NOT real inference): vitest 2830 passed + 3 expected fail (declared F28 KNOWN GAP `it.fails`), property 69/69, Playwright 663 passed / 0 failed / 0 flaky (the only ✘ are the 2 declared F28 KNOWN GAP `test.fail` tests: the $5.00 free-edit amount is not modelled yet), security 21/21; the release build is BLOCKED in a clean worktree because the owner's gitignored Firebase config is absent. An earlier intermittent browser failure was traced to three tests, and each was root-caused and fixed (STATUS, F03 row). STATUS also records a misreported
 run: the F36 run at `ffff00b` had 1 Playwright failure but was reported as clean; it was corrected and
 re-verified at `813c7a6`. These are CI results with fake model adapters where AI is involved. They are
-not inference results. GitHub Actions CI is configured but has not been executed.
+not inference results. GitHub Actions CI is configured, but its runs so far ended in startup_failure before any job ran, so no GitHub CI result exists.
 
 ## Privacy model
 
 Full statement: [`docs/privacy-statement.md`](docs/privacy-statement.md). Threat model:
 [`docs/privacy-threat-model.md`](docs/privacy-threat-model.md).
 
-- The extension reads a page only when you click (**Check this page**, **Use selected text** for a
+- The extension reads a page only when you click (**Check this page**, **Check this page again for changes** in Drift Watch, **Use selected text** for a
   selection, or **Read this screen** in the Escape Hatch). It reads visible text and control
   state only, never input values. Hidden text is marked suspicious, and emails, phone numbers and
   card-like numbers are redacted.

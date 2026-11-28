@@ -7,8 +7,10 @@
 
 **What has not been run yet.** Read this first, so nothing below is mistaken for more than it is:
 
-- **Real Gemini Nano: NOT RUN** (G0b, the owner's hardware run). Every extension result in our tests
-  came from the deterministic **rules-only** path.
+- **Real Gemini Nano: NOT RUN** (G0b, the owner's hardware run). No extension result in our tests
+  came from a real model. In browser tests, the panel's results came from the deterministic **rules-only**
+  path, because the CI fake adapter only returns results the panel must discard. The model path was
+  tested only with labelled CI fake adapters, which test logic and are not inference.
 - **Real Firebase AI Logic cloud + App Check: NOT RUN** (G0c, the owner's Firebase project). The
   studio's cloud steps have been tested only with labelled fake generators.
 - **The studio does not send Case File (C3) payloads to the cloud.** The real cloud adapter refuses
@@ -70,9 +72,7 @@ and the same panel UI, running in this page. What it is not: there is **no AI mo
 provenance strip always says **Rules only**), it reads only the fictional store on the same page, it
 keeps no records, and it does not demonstrate the extension's isolation (store and panel share one
 ordinary web page). It does show the same bundled synthetic test pack (the **Synthetic demo pack**
-card, "not reviewed"): after step 3 the crash test lists **Extra tests from a bundled test pack (not
-yet reviewed by the owner)**, whose quotes are labelled "From the pack's public terms (not from this
-page)". These rows are candidates only and never change the main result.
+card, "not reviewed"): after step 3 the crash test lists **Extra tests from a pack: Bundled, not yet reviewed**, whose quotes are labelled "From the pack’s own source text, not from this page (its wording may name a different merchant)". These rows are candidates only and never change the main result.
 
 **The core story (annual trial).**
 
@@ -102,8 +102,7 @@ page)". These rows are candidates only and never change the main result.
    latest working request moves from 30 Nov to 3 Dec 2026, 11:59:59 UTC) and the *paraphrase* preset
    did not. The *access-clause* preset changes the outcome only when you have also set *I need access
    until (UTC, optional)*, for example `2026-12-02T12:00` (the exit plan then says **Depends**); with
-   the step 3 requirements alone it does not. *Remove the price* turns the result into **Depends**. The
-   other presets are not recorded as outcome changes. A free edit that changes the renewal clause to
+   the step 3 requirements alone it does not. *Remove the price* turns the result into **Depends**. *Change the total (add a service fee)* also changes the outcome: today's charge and the minimum become unknown (never $0.00) and the exit plan says **Depends**. A free edit that changes the renewal clause to
    $5.00 is a known gap (see known-limitations): the $5.00 is not read as the renewal; the projected
    total becomes unknown (the page now has an amount we did not check), and with *Remove the price* as
    well the renewal stays unknown (**Depends**).
@@ -143,7 +142,7 @@ merchant. The same card is in the extension panel (Part 4).
 
 Without the extension or the web preview, the store is only a fictional checkout page. It contains no
 analysis and no answer key; a test checks that the store bundle carries no decision states. Use
-**Checkout scenario** to see the 14 scenarios (annual trial A–I, meal box A–B, Stream Box A–C) and the
+**Checkout scenario** to see the 15 scenarios (annual trial A–I, meal box A–B, Stream Box A–C, and a Fitness Plus monthly membership with a minimum term and early cancellation fee) and the
 mutation lab to edit clauses. **Start free trial** and similar buttons only show a notice.
 
 The store also has a **fictional account page with a cancellation flow** (5 screens), used by the
@@ -158,8 +157,7 @@ The studio has three views: **Policy pipeline**, **Compare offers** and **Case F
 
 **Compare offers (F45), works without any cloud set-up.** Click **Compare offers**. The view ranks
 fixed, fictional synthetic offers with the deterministic engine running in the page (no cloud call,
-no free-text input). By default the two annual memberships are ranked by worst-case total ($49.00,
-then $119.88), and two offers are listed as *Not comparable* with a reason. Choose the intent *One
+no free-text input). At first nothing is ranked: the two annual memberships are held back until you tick **I checked: the selected offers give me the same thing (same plan features and included extras)**. Then they are ranked by worst-case total ($49.00, then $119.88), and two offers are listed as *Not comparable* with a reason. Choose the intent *One
 box, at most $25* and the billing structure *one-time* to rank the $26.99 one-time box. Each figure
 links to the quote it rests on. Saved private offers in the extension are not part of this.
 
@@ -168,8 +166,7 @@ links to the quote it rests on. Saved private offers in the extension are not pa
 1. Click **Case File (synthetic)**. Choose one of the two fictional cases. The page shows the typed
    fields that would be sent (dates, amounts, a renewal-terms enum and two fixed fictional labels; no
    page text, quotes or free text) and *exactly* the canonical JSON payload.
-2. Click **Approve this payload**. Edit one of the fact fields: the approval no longer matches, and the page asks
-   you to approve again.
+2. Click **Approve this payload**. Then edit a fact field, for example move the purchase date one day earlier: the approval no longer matches, and the page asks you to approve again. An edit that contradicts the case, such as changing only the charge amount on the matching-charge case, is refused and cannot be approved.
 3. **Send approved payload (C3)** is disabled with "Disabled: cloud not configured." That is the
    expected state. Even with the owner's cloud config, the real cloud adapter **refuses** C3 payloads
    before any request (lead decision; owner approval needed to change it). Drafts shown in our tests
@@ -190,8 +187,7 @@ today.
    **Export pack JSON**. The pack shows its id, version and digest.
 
 The studio sends only its listed synthetic/public documents and fixed options. It cannot send your own
-text. The extension panel (**Policy pack: use a pack file (optional)**) and the web preview (**Use your
-own pack file**) can load a pack file you choose, always as a candidate only. Without the owner's cloud
+text. The extension panel and the web preview (**Use a policy pack file (optional)** in both) can load a pack file you choose, always as a candidate only. Without the owner's cloud
 config the studio cannot build a pack, so the bridge from a real cloud-built pack into the private
 analysis cannot be shown end to end.
 
@@ -217,8 +213,7 @@ external request aborted.
 
 1. After `pnpm build` (Part 0), open `chrome://extensions`, turn on **Developer mode**, click **Load
    unpacked** and choose `apps/extension/dist/test`. Its name is "Square Deal (TEST BUILD — not for
-   release)". It has the same code and CSP as a release, plus developer test pages and the bundled
-   synthetic fixture pack.
+   release)". It has the same CSP as a release. It also includes developer test pages, the bundled synthetic fixture pack, a synthetic Firebase config that does not work, and test-only switches (such as the CI fake model adapter) that stay off unless a test URL turns them on.
 2. Pin Square Deal to the toolbar.
 
 Do **not** load `apps/extension/dist/control`. It has its privacy CSP removed on purpose, for leak tests.
@@ -235,7 +230,7 @@ Do **not** load `apps/extension/dist/control`. It has its privacy CSP removed on
 - Time and disk space the first model download took: **[OWNER]**
 
 If your device cannot run the on-device model, the extension works in **rules-only** mode. It never
-sends your page to the cloud instead. Rules-only is the only mode our tests have exercised.
+sends your page to the cloud instead. No real on-device model has run in our tests (G0b NOT RUN): extension results came from rules-only, and the model path has been exercised only with labelled CI fake adapters (unit tests and test-build e2e), never real inference.
 
 ### 4c. The story, click by click
 
@@ -261,10 +256,9 @@ Chrome has not been verified (NOT RUN). [OWNER: confirm each step below in deskt
 8. **Promise Tests (F03).** Switch the store to `/store/#s=stream-monthly-b&t=2026-11-26T12:00Z&m=none`,
    check the page again and confirm requirements: **Holds, Holds, Holds**. With
    `stream-monthly-c`: **Holds, Holds, Fails**. With `stream-monthly-a` there is nothing to test.
-9. **Keep a record.** Click **Save a record on this device**. Then try **I requested cancellation**,
+9. **Keep a record.** Click **Save a record on this device**, then **Save the selected fields**. Then try **I requested cancellation**,
    **I saw a cancellation confirmation** or **I saw a charge**. A request is not treated as an
-   effective cancellation. **Ask the merchant** appears once you record a charge that does not match
-   the saved terms (for example $5.00); it gives a local draft you can copy. Also try **Download
+   effective cancellation. A charge you record shows **Ask the merchant about this charge**. It gives a local draft: for a charge that matches the saved terms it only asks for confirmation, and for one that can't be matched (for example $5.00) it asks about the charge. You can copy it only after you click **Approve this text**, and Square Deal does not send it. Also try **Download
    calendar reminder (.ics)**. Records live in the panel's memory only and are gone when it closes.
 10. **My Subscriptions (F38, with F46).** The **My subscriptions** card lists the saved record, with
     the next known charge only when every saved scenario agrees, and observed totals per currency.
@@ -286,8 +280,7 @@ untested. **[OWNER: confirm steps 7, 8, 10 and 11 on the local or hosted store i
 
 **Bundled test-pack tests (F01, F23): not visible on the local store.** The bundled fixture pack is
 scoped to the test harness's fictional shop origin, so on `localhost` the panel shows no pack tests.
-In our automated tests on that origin, the crash test shows **Extra tests from a bundled test pack
-(not yet reviewed by the owner)**, says no result from it is definite, and the main result is the same
+In our automated tests on that origin, the crash test shows **Extra tests from a pack: Bundled, not yet reviewed**, says no result from it is definite, and the main result is the same
 with or without it.
 
 ### 4d. Optional: features tested only in the automated harness
@@ -300,9 +293,7 @@ desktop Chrome side panel.
   then confirm. Text is used only if it is clearly in scope for the checkout plan; otherwise the panel
   says why it refused. Text from another host is refused, and so is a selection Square Deal made itself
   with Show on page.
-- **Drift Watch (F34).** After saving a record, edit the plan price with the mutation lab's free edit,
-  then click **Check this page again for changes**. The record says *Price change detected* and shows
-  the saved and current quotes. Before any edit it says the page is consistent with your saved terms.
+- **Drift Watch (F34).** After saving a record, click **Check this page again for changes**: before any change it says the page is consistent with your saved terms. In our automated test the test itself then changes the plan price on the page, because the mutation lab can edit only clauses and the plan price is not a clause. The record then says *Price change detected* and shows the saved and current quotes. You cannot make this price change with the store's own controls.
 - **Disarm (F32): [OWNER: works only on the fictional demo store's origin fixed at build time
   (`SD_DEMO_STORE_ORIGINS`, an exact `https` origin, plus the `/store/` path). A locally built test
   build on `localhost` shows guidance text only. Fill in once a build for the hosted store origin

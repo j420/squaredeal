@@ -9,8 +9,8 @@ It does not mean it failed.
 | Item | State |
 |---|---|
 | Real Gemini Nano (G0b, owner hardware) | **NOT RUN** |
-| Real Firebase AI Logic cloud + App Check (G0c, owner project) | **NOT RUN** |
-| Release extension build (owner public Firebase web config) | **BLOCKED** |
+| Real Firebase AI Logic cloud + App Check (G0c, owner project) | **IN_PROGRESS**: project, apps and App Check enforcement set up; a real in_cloud model response is **NOT RUN** |
+| Release extension build (owner public Firebase web config, gitignored) | **BLOCKED** in clean worktrees (the config exists only in the main checkout); one passing `pnpm verify:release` recorded at 8f990b8 in the main checkout |
 | Hosted deploy (Firebase Hosting) | **NOT RUN** |
 | Desktop Chrome side-panel flow | **NOT RUN** |
 | GitHub Actions CI | **NOT RUN** (configured only) |
@@ -24,8 +24,10 @@ It does not mean it failed.
   ([`owner-runbook-g0b.md`](owner-runbook-g0b.md)). Until then, every extension result shown in tests
   comes from the deterministic **rules-only** path. Nothing is claimed about the quality of model
   extraction.
-- **Real cloud inference has not run.** G0c is BLOCKED on the owner's billing/App Check decision
-  ([ADR-0005](ADR/0005-billing-and-app-check.md)) and on a Firebase project
+- **Real cloud inference has not run.** G0c is IN_PROGRESS: the owner has decided ADR-0005 (option B)
+  and created the Firebase project with AI Logic enabled. App Check enforcement is reported on (a
+  synthetic request without an App Check token was rejected with HTTP 401 and never reached the model;
+  studio registration not yet confirmed). The hosted deploy and a real `in_cloud` response are NOT RUN
   ([`owner-runbook-g0c.md`](owner-runbook-g0c.md)). The studio's C1/C2 flow, the validator and pack
   building are tested only with labelled fake generators.
 - The pinned cloud model id (`gemini-3.5-flash-lite`) is flagged unverified in code
@@ -65,17 +67,15 @@ It does not mean it failed.
   developer-authored synthetic test fixture written with an AI coding assistant, not cloud output and
   **not owner-reviewed**. It loads as "bundled-unreviewed", so none of its results is definite, and its
   scope is the test harness's fictional shop origin only (nothing shows on other sites, including a
-  local `localhost` store). Release and control builds ship no pack. No reviewed pack exists, the web
-  preview loads no pack, a studio pack cannot be imported into the panel, and accepted real cloud
-  candidate tests (G0c) are NOT RUN.
+  local `localhost` store). Release and control builds ship no pack. No reviewed pack exists. The web preview bundles its own synthetic, unreviewed demo pack. A user-picked pack file (for example a studio export) can be imported into the panel or the preview, but it is always an unreviewed imported candidate held in memory. Accepted real cloud candidate tests (G0c) are NOT RUN.
 - **Clause mutation (F28) is PARTIAL.** A page change marks the result STALE and a re-check reads the
   new revision; this is proven end to end. STATUS's real-store measurement records outcome changes for
   the *effective-time* and *access-clause* presets on trial A and an unchanged outcome for the
   *paraphrase* preset. The other presets are not recorded as outcome changes. Real Nano on mutated text
   is NOT RUN. **Renewal amount in a terms clause is not read** (known gap): a free edit that changes
   the clause to $5.00 is not modelled as a $5.00 renewal. The projection then becomes unknown (the
-  unread amount means the page's "no minimum term / no cancellation fee" is no longer confirmed),
-  where main kept showing $119.88; with *Remove the price* the renewal stays unknown ("Depends"). Reading the "Unless you cancel
+  unread amount means the page's "no minimum term / no cancellation fee" is no longer confirmed; earlier
+  builds silently kept $119.88), and the crash check shows "Conflicts" (the budget conflict), never a definite pass; with *Remove the price* the renewal stays unknown ("Depends"). Reading the "Unless you cancel
   before then, …" clause was tried in wave 7 and reverted in review round 5, because it also exposed
   intro-limited or conditional prices ("$5.00/month for the first 3 months") as the indefinite renewal.
 - Consent Replay (F14) is mounted in both the web preview and the extension panel (since 66f5e0a). Promise Tests (F03),
@@ -83,10 +83,7 @@ It does not mean it failed.
   in-memory record store only (no persistence).
 - **Cross-merchant compare (F45)** exists only in the public studio, on fixed fictional synthetic
   offers. Comparing your own saved private offers in the extension is not built.
-- **Not started or blocked:** F41 (Disclosure Score) is NOT_STARTED in STATUS; a measured-only
-  slice (declared-style prominence measurements, no N6 vision) exists, see the F41 section below.
-  F44, F47–F50 are BLOCKED on external approvals. F19, F21 and F26 are IN_PROGRESS. See the feature
-  table in STATUS.
+- **Blocked:** F44 and F47–F50 are BLOCKED on external approvals. Every other feature is PASS (F06, F07, F09, F12, F24, F31) or PARTIAL. F41 (Disclosure Score) is PARTIAL with only a measured-only slice (declared-style prominence measurements, no N6 vision); see the F41 section below. See the feature table in STATUS.
 
 ### Documented residuals of the PARTIAL H slices
 
@@ -156,9 +153,7 @@ It does not mean it failed.
   unconfirmed and no total relies on it. Trade-off: fail-closed by construction — an honest page whose
   wording is not the fictional store's reviewed wording loses the evidenced absence and shows
   "Depends" where a fee or term matters. The renewal clause's own amount is still never read (F28 gap).
-- **Consent Replay (F14):** in the web preview and the extension panel. The "could not be
-  read, so it can't be compared" path is unit-tested on the real extractor only; no preview page
-  reaches it. No score is given.
+- **Consent Replay (F14):** in the web preview and the extension panel. The "could not be read, so it can't be compared" path is tested end to end in the real extension panel on a fictional fixture page where no plan is selected (tests/e2e/panel-consent-replay.spec.ts). The case of an add-on mentioned only in the page text is unit-tested only: the extractor proposes only checkbox add-ons, so the real panel never lists one. No score is given.
 - **Honest View (F30):** a plain-language restatement is shown only when every word of every cited
   quote is accounted for; otherwise the quote alone is shown with a doubt line (on the store, the trial
   renewal and the meal-kit "Today's charge" rows are quote-only). The word lists are English only,
@@ -177,10 +172,12 @@ It does not mean it failed.
   Nano figures are NOT RUN (G0b).
 - **Inference source badge (F40):** the "non-on-device result is discarded" path is proven with a
   mocked SDK only (logic tests, not inference). Real `on_device` metadata is NOT RUN (G0b).
-- **Offline (F26, IN_PROGRESS):** an offline re-check gives the same outcome rules-only, with zero
-  page-text egress; pack age and staleness are unit-tested but **not shown in the panel**. Offline on
+- **Offline (F26, PARTIAL):** an offline re-check gives the same outcome rules-only, with zero
+  page-text egress. The panel shows the pack's age (built date, valid until, or out of date), also
+  while offline. There is no persisted pack cache, and going offline in the middle of a download is
+  not tested end to end in real Chromium. Offline on
   real Nano is NOT RUN (G0b).
-- **Disclosure Score (F41, NOT_STARTED in STATUS):** a measured-only slice (declared-style
+- **Disclosure Score (F41, PARTIAL in STATUS):** a measured-only slice (declared-style
   prominence measurements, rubric in [`prominence-rubric.md`](prominence-rubric.md)) exists; see the
   F41 section below. The image verdict part (N6) is not built: it needs real multimodal Nano (G0b)
   and a CSP decision.
@@ -347,7 +344,7 @@ From [`privacy-threat-model.md`](privacy-threat-model.md):
 
 ## Release and hosting
 
-- The release extension build is BLOCKED until the owner provides the public Firebase web config.
+- Release extension build: the owner's public Firebase web config is in a gitignored local file in the main checkout, and one release build passed there at 8f990b8 (`pnpm verify:release` exit 0). Clean worktrees do not have that file, so the release build reports BLOCKED there, including in the latest verification.
 - Hosting is not deployed, so there is no hosted store, preview or studio URL yet. The headers in `firebase.json`
   have been checked only syntactically ([ADR-0006](ADR/0006-hosting-headers.md)).
 - The extension is not published on the Chrome Web Store.

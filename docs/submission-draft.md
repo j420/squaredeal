@@ -68,8 +68,7 @@ anywhere.
 
 Square Deal is a Chrome extension with a side panel. On a checkout page you choose:
 
-1. **Check page.** On your click, it reads the visible text and control state of that tab. It never
-   reads input values. Hidden text is set aside as suspicious, and email addresses, phone numbers and
+1. **Check page.** On your click, it reads the visible text and control state of that tab. It never keeps or sends what you type into fields, and it skips fields that look like personal data (email, phone, address, card) entirely. Hidden text is set aside as suspicious, and email addresses, phone numbers and
    card-like numbers are redacted.
 2. **Your requirements.** You confirm what you want: a budget, a date range to check, whether renewal
    charges are acceptable, and how long you need access.
@@ -81,7 +80,7 @@ Square Deal is a Chrome extension with a side panel. On a checkout page you choo
 4. **Exit plan.** Where the page gives enough information, it shows the latest cancellation request that
    works in every modeled case. Where it doesn't, it says what is missing.
 5. **Fill the gap.** If the result is unresolved, it asks the one question that would change it most.
-6. **Keep a record.** You can save a record of what you saw, log what happened later ("I requested
+6. **Keep a record.** You can save a record of what you saw (kept in this panel's memory only; encrypted on-device storage is off in this build), log what happened later ("I requested
    cancellation", "I saw a charge"), get a local draft to send to the merchant, and download a calendar
    reminder.
 
@@ -124,12 +123,11 @@ The result is one of: supported in the model, conflict found, no supported plan,
 unavailable. It is never "safe to buy". Unknown values are never treated as zero. Results are a model
 of the page under stated assumptions, not legal advice or a merchant guarantee.
 
-A separate **policy studio** is designed to use cloud Gemini on public, synthetic policy text (no real
-cloud call has been made yet). It proposes
+A separate **policy studio** is designed to use cloud Gemini on public, synthetic policy text (no real model response has been received yet; the only real request, sent without an App Check token, was rejected with HTTP 401 and never reached the model). It proposes
 facts and test scenarios, validates them, and packages the accepted ones as a reusable, data-only
 **test pack**.
 
-A **fictional test store** with 14 scenarios and a mutation lab lets anyone edit a clause and watch the
+A **fictional test store** with 15 scenarios and a mutation lab lets anyone edit a clause and watch the
 extension notice the change. A no-install **web preview** runs the same capture, rules, engine and panel
 UI on that store in one page, rules-only.
 
@@ -190,9 +188,8 @@ UI on that store in one page, rules-only.
   `on_device` and `in_cloud` runs on this route are **NOT RUN**.
 
 **Honest status of the hybrid path:** real on-device inference (G0b) and real Firebase AI Logic cloud
-inference with App Check (G0c) are **NOT RUN** at the time of writing. Both need owner steps: a run on
-supported hardware, and a Firebase project with App Check. The release extension build is BLOCKED on
-the owner's config, and the hosted deploy is NOT RUN. Everything demonstrated so far is the
+inference with App Check (G0c) are **NOT RUN** at the time of writing. Both need owner steps: a run on supported hardware (G0b, BLOCKED), and, for G0c (IN_PROGRESS: the Firebase project exists and AI Logic already rejected a request with no App Check token with HTTP 401), confirming the studio's App Check registration, the hosted deploy and a first real `in_cloud` response. The release extension build passed once in the owner's checkout (8f990b8) and is BLOCKED in clean
+worktrees, which lack the owner's gitignored config; the hosted deploy is NOT RUN. Everything demonstrated so far is the
 **rules-only** path. The studio does not send Case File (C3) payloads to the cloud (the real adapter
 refuses them; lead decision, owner approval needed). The only pack the panel runs is the bundled
 synthetic fixture, developer-authored with an AI coding assistant, test build only and not
@@ -213,7 +210,7 @@ included, or keep it if they did not happen.]**
 - **"Unknown is not zero."** Getting the engine to never return "supported" on missing, conflicting or
   stale data took three adversarial review rounds.
 - **Time.** We had a few days and 50 planned features, so we cut scope honestly rather than faking it.
-  STATUS records 6 PASS (H scope, CI only), 36 PARTIAL, 3 IN_PROGRESS, 0 NOT_STARTED and 5 BLOCKED.
+  STATUS records 6 PASS (H scope, CI only), 39 PARTIAL, 0 IN_PROGRESS, 0 NOT_STARTED and 5 BLOCKED.
 - **Reporting honestly.** One test run was reported as clean when it had one failure; STATUS records
   the correction and the re-verified run.
 
@@ -231,10 +228,7 @@ included, or keep it if they did not happen.]**
 - A listener audit in real Chromium showing the capture registers no click, submit, key or pointer
   listeners on the page (F35), and a privacy meter that counts blocked network attempts in this panel
   (F39).
-- Latest full run in STATUS (F25 row, commit `d4e9205`): unit 1597 passed + 1 skipped (the
-  built-bundle check, run separately after the build: 7/7), property 38/38, Playwright 412 passed /
-  0 failed. An earlier intermittent browser failure was traced to three tests, each root-caused and
-  fixed.
+- Latest full clean-worktree run at the evaluated merge `0d814e8` (CI with fake adapters / mocked SDK only, NOT real inference): vitest 2830 passed + 3 expected fail (declared F28 KNOWN GAP `it.fails`), property 69/69, Playwright 663 passed / 0 failed / 0 flaky (the only ✘ are the 2 declared F28 KNOWN GAP `test.fail` tests: the $5.00 free-edit amount is not modelled yet), security 21/21; the release build is BLOCKED in a clean worktree because the owner's gitignored Firebase config is absent. An earlier intermittent browser failure was traced to three tests, each root-caused and fixed.
 
 ## What's next
 
@@ -286,7 +280,7 @@ can still do. Quotes are from the official rules page.
 | Text description: "a value proposition"; repository must "detail the value proposition" | [Value proposition](#value-proposition) here and in `README.md` | None |
 | Repository URL, "public", with "all necessary source code, assets, and instructions" | Source, assets and `README.md` (Quick start), [`judge-instructions.md`](judge-instructions.md) | Make the repository public and fill in the URL above |
 | "Must have an open source license", visible in the About section | `LICENSE` (Apache-2.0), `NOTICE`, `THIRD_PARTY_NOTICES.txt` in each build output | Confirm the About sidebar shows Apache-2.0 |
-| "Firebase AI Logic requires App Check; debug tokens are accepted in submissions." | Studio: `apps/web/studio/src/firebase.ts` (reCAPTCHA Enterprise). Extension: no Firebase backend request by design (App Check bullet above) | G0c: register the studio with App Check, record one `in_cloud` response and one rejected request |
+| "Firebase AI Logic requires App Check; debug tokens are accepted in submissions." | Studio: `apps/web/studio/src/firebase.ts` (reCAPTCHA Enterprise). Extension: no Firebase backend request by design (App Check bullet above) | G0c: confirm the studio's App Check registration and record one real `in_cloud` response (a request without an App Check token was already rejected with HTTP 401 on 27 Nov) |
 | Video: "publicly visible on YouTube", not "longer than 3 minutes", "in English or include English subtitles" | [`video-shot-list.md`](video-shot-list.md) (2:50 plan) | Record, upload as a public YouTube video, add the link |
 | Video: "Should include footage that shows the Project functioning on the platform(s) for which it was built." | [`video-shot-list.md`](video-shot-list.md): every beat is recorded in desktop Chrome, and beats that did not run are cut | Film the extension in the desktop Chrome side panel and the web app in Chrome; film the real-model beats only from real G0b and G0c runs |
 | Testing access: "a link to a website, functioning demo, or a test build", available "until the Judging Period ends" | [`judge-instructions.md`](judge-instructions.md) | Deploy Hosting (NOT RUN), attach the release ZIP with its SHA-256 (release build BLOCKED), keep both live until 16 Dec 2026, 14:00 PT |
