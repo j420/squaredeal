@@ -6,6 +6,8 @@ Checked against commit `5410769` on `claude/sharp-mendel-4xqboq`. Every command,
 
 **Never paste secrets** (passwords, App Check debug tokens, sign-in codes, billing details) into chat, the repo, screenshots or Devpost. The Firebase web config (apiKey, projectId, appId) and the reCAPTCHA site key are public. They still stay in gitignored files only.
 
+**Copy config values straight from the Firebase console**, never from a chat message: chat surfaces mask API keys (e.g. `AIzaSyBM••••…`), and a masked or invisible character breaks every cloud request. Since `65da719` the build and the pages reject any config value that is not printable ASCII and name the field (never the value).
+
 **Already done:** project `fb-ailogic26vrt-3214` on Blaze (credits), AI Logic enabled, App Check registered for `square-deal-studio` with Fraud Defense (formerly reCAPTCHA Enterprise), enforcement observed (a request without a token got HTTP 401).
 
 Commands are written for macOS/Linux Terminal, or **Git Bash** on Windows.
