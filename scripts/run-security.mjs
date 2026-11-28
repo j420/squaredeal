@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { sourceHash } from '../apps/extension/source-hash.mjs';
 import {
   SECURITY_DIST_VARIANTS, SECURITY_REPORT_DIR, SECURITY_REPORT_FILE, SECURITY_STAMP_FILE,
-  currentDistState, disallowedRunArgs, listSecurityTests, securitySourceHash, sha256,
+  currentDistState, disallowedRunArgs, listSecurityTests, playwrightCommand, securitySourceHash, sha256,
 } from './release-gates.mjs';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -43,8 +43,9 @@ const listed = listSecurityTests();
 if (!listed || listed.length === 0) refuse('could not list the security project');
 
 const before = securitySourceHash();
-const args = ['exec', 'playwright', 'test', '--project', 'security', '--reporter=list,json', ...argv];
-const r = spawnSync('pnpm', args, { cwd: repo, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_JSON_OUTPUT_FILE: reportPath } });
+const args = ['test', '--project', 'security', '--reporter=list,json', ...argv];
+const [cmd, cmdArgs] = playwrightCommand(args);
+const r = spawnSync(cmd, cmdArgs, { cwd: repo, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_JSON_OUTPUT_FILE: reportPath } });
 const exitCode = r.status ?? 1;
 const after = securitySourceHash();
 const distAfter = currentDistState();

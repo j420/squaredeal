@@ -17,11 +17,11 @@
  *     and the CSP blocks the endpoint). Everything else is a violation.
  */
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { sourceHash } from '../apps/extension/source-hash.mjs';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -82,8 +82,19 @@ export function disallowedRunArgs(argv) {
  * The full set of security tests Playwright would run now (`--list`, no filters), as sorted
  * "projectName|testId" keys; null if listing failed (the gate then fails closed).
  */
+/**
+ * [command, args] that run the pinned Playwright CLI with this Node binary. No `pnpm` and no shell:
+ * on Windows `pnpm` is a .cmd shim that spawnSync cannot start without `shell: true` (Node >= 20.12),
+ * so the listing failed and run-security refused on the owner's machine (28 Nov 2026).
+ */
+export function playwrightCommand(args) {
+  const cli = createRequire(join(repo, 'package.json')).resolve('@playwright/test/cli');
+  return [process.execPath, [cli, ...args]];
+}
+
 export function listSecurityTests() {
-  const r = spawnSync('pnpm', ['exec', 'playwright', 'test', '--project', 'security', '--list', '--reporter=json'], { cwd: repo, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const [cmd, cmdArgs] = playwrightCommand(['test', '--project', 'security', '--list', '--reporter=json']);
+  const r = spawnSync(cmd, cmdArgs, { cwd: repo, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (r.status !== 0) return null;
   try { return testKeys(JSON.parse(r.stdout)); } catch { return null; }
 }
