@@ -128,7 +128,7 @@ async function rawIdb(panel: Page): Promise<{ dbs: string[]; text: string; recei
  * Everything "My subscriptions" shows that is derived from the stored records (ledger rows, reported
  * flags, deadlines, overlaps, per-currency totals, month-by-month partition), without the clock line.
  */
-async function ledgerSnapshot(panel: Page): Promise<{ text: string; overlaps: number; upcoming: number; records: number }> {
+async function ledgerSnapshotOnce(panel: Page): Promise<{ text: string; overlaps: number; upcoming: number; records: number }> {
   const ledger = panel.getByRole('region', { name: 'My subscriptions' });
   await expect(ledger.getByText('Loading your saved records…')).toHaveCount(0);
   const text = await ledger.evaluate((el) => {
@@ -143,6 +143,20 @@ async function ledgerSnapshot(panel: Page): Promise<{ text: string; overlaps: nu
     upcoming: await ledger.locator('ol.sd-list > li').count(),
     records: await ledger.locator('.sd-ledger__record').count(),
   };
+}
+/**
+ * The ledger re-renders after a save; a snapshot taken mid-render mixed the old text with the new
+ * counts (seen in a full run). Read until two reads 300 ms apart agree, so 'before' is the settled view.
+ */
+async function ledgerSnapshot(panel: Page): Promise<{ text: string; overlaps: number; upcoming: number; records: number }> {
+  let prev = await ledgerSnapshotOnce(panel);
+  for (let i = 0; i < 30; i++) {
+    await panel.waitForTimeout(300);
+    const next = await ledgerSnapshotOnce(panel);
+    if (JSON.stringify(next) === JSON.stringify(prev)) return next;
+    prev = next;
+  }
+  throw new Error('ledger did not settle within 9 s');
 }
 /** The open record's locked snapshot + timeline + derived pills (no clock-dependent parts). */
 async function recordSnapshot(panel: Page): Promise<string> {
