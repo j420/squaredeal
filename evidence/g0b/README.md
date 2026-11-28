@@ -30,8 +30,8 @@ adapter, and the source is reported as on_device. The guard fails closed when th
 Nano's raw values are often wrong, so the product never trusts them. In the panel, every model
 value is re-derived from an exact quote by the validator, and the engine computes the outcome.
 
-`g0b-real-nano-2026-11-28T16-41-27-922Z.json` (second report, saved about 5 minutes later; this is the
-run the owner did after being asked to turn Wi-Fi off, and the owner is asked to confirm it was offline):
+`g0b-real-nano-2026-11-28T16-41-27-922Z.json` (second report, saved about 5 minutes later; **taken
+with Wi-Fi off, confirmed by the owner**: the offline run):
 - All 35 runs ok, all `on_device`, 2.0 to 3.1 s each (core p50 about 2.1 to 2.5 s). The mutation
   cases are all 5/5 valid this time (no `sdk_error`). A+effective-time moves effectiveOn exactly as
   the preset changes it (`consistentWithPreset: true`). The other two presets moved more than the
