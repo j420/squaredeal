@@ -5,9 +5,12 @@
  */
 import '../src/panel/boot.js';
 import { z } from 'zod';
-import { GuardedLocalModel, checkLocalCapability, type LocalEvent, type PromptSpec } from '@sd/ai-local';
+import { GuardedLocalModel, checkLocalCapability, textOnlyCreateOptions, type LocalEvent, type PromptSpec } from '@sd/ai-local';
 import { CHANGED_FIELD, MUTATION_FIXTURES } from './nano-mutations.js';
-import { N1C_CANCEL_PROMPT, type N1CCancellation } from '@sd/extract';
+import { N1C_CANCEL_PROMPT, N1C_CancellationSchema, type N1CCancellation } from '@sd/extract';
+import { initializeApp, type FirebaseApp } from 'firebase/app';
+import { getAI, getGenerativeModel, InferenceMode } from 'firebase/ai';
+import { STORE_PAGE_RECORDS } from './nano-store-payload.js';
 
 declare const __SD_FIREBASE_CONFIG__: import('firebase/app').FirebaseOptions;
 const RUNS = 5;
@@ -210,4 +213,109 @@ async function diagnose(): Promise<void> {
   }
   report.diagnosis = rows;
   ($('save') as HTMLButtonElement).disabled = false;
+}
+
+/**
+ * Diagnose 2 (29 Nov 2026): the release panel times out (>120 s) on the live store while this
+ * harness answers the same N1C prompt in ~7 s with shorter records. Hypothesis to TEST, not assume:
+ * under the JSON response constraint the model sometimes keeps emitting filler (e.g. whitespace)
+ * after, or instead of, a complete answer. Runs the panel's exact request (STORE_PAGE_RECORDS, the
+ * real 3220-char payload) with STREAMING and records, per run, content-free numbers only: time to
+ * first output, total output characters, whitespace characters, when a complete top-level JSON
+ * object first appeared, whether it parses and matches the N1C schema, the reported inference
+ * source, and why reading stopped. Never records or displays the model's text.
+ */
+const DIAG2_LIMIT_MS = 120_000;
+const DIAG2_OUTPUT_CAP = 20_000;
+let diagApp: FirebaseApp | null = null;
+
+/** Index just past the first complete top-level JSON object in s, or -1 (strings and escapes aware). */
+function completeJsonEnd(s: string): number {
+  let depth = 0; let inStr = false; let esc = false; let started = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+    if (c === '"') inStr = true;
+    else if (c === '{') { depth++; started = true; }
+    else if (c === '}') { depth--; if (started && depth === 0) return i + 1; }
+  }
+  return -1;
+}
+
+type Diag2Row = {
+  variant: string; run: number; totalMs: number; firstOutputMs: number | null; outChars: number; whitespaceChars: number;
+  completeJsonAtChars: number | null; completeJsonAtMs: number | null; charsAfterCompleteJson: number | null;
+  parses: boolean; schemaOk: boolean; sources: string[]; stopped: 'end' | 'time_limit' | 'output_cap' | 'error'; error: string | null;
+};
+
+async function diag2Run(variant: string, run: number, sampling: Record<string, number>): Promise<Diag2Row> {
+  const base: Diag2Row = { variant, run, totalMs: 0, firstOutputMs: null, outChars: 0, whitespaceChars: 0, completeJsonAtChars: null, completeJsonAtMs: null, charsAfterCompleteJson: null, parses: false, schemaOk: false, sources: [], stopped: 'error', error: null };
+  const cap = await checkLocalCapability();
+  if (cap.state !== 'available') return { ...base, error: `capability:${cap.state}` };
+  diagApp ??= initializeApp(__SD_FIREBASE_CONFIG__, { name: 'sd-diag2', automaticDataCollectionEnabled: false });
+  let model;
+  try {
+    model = getGenerativeModel(getAI(diagApp), {
+      mode: InferenceMode.ONLY_ON_DEVICE,
+      onDeviceParams: {
+        createOptions: { ...textOnlyCreateOptions(), ...sampling, initialPrompts: [{ role: 'system', content: [{ type: 'text', value: N1C_CANCEL_PROMPT.system }] }] } as never,
+        promptOptions: { responseConstraint: N1C_CANCEL_PROMPT.jsonSchema, omitResponseConstraintInput: true } as { responseConstraint: object },
+      },
+    });
+  } catch (e) { return { ...base, error: `init:${e instanceof Error ? e.name : 'x'}` }; }
+  if (!GuardedLocalModel.hasLocalAdapter(model)) return { ...base, error: 'no_local_adapter' };
+  const t0 = performance.now();
+  const sources = new Set<string>();
+  let out = ''; let first: number | null = null; let doneAt: { chars: number; ms: number } | null = null;
+  let stopped: Diag2Row['stopped'] = 'end'; let error: string | null = null;
+  const LIMIT = Symbol('limit');
+  try {
+    const res = await model.generateContentStream(JSON.stringify({ untrusted_records: STORE_PAGE_RECORDS }));
+    const it = res.stream[Symbol.asyncIterator]();
+    for (;;) {
+      const left = DIAG2_LIMIT_MS - (performance.now() - t0);
+      if (left <= 0) { stopped = 'time_limit'; break; }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const next = await Promise.race([it.next(), new Promise<typeof LIMIT>((r) => { timer = setTimeout(() => r(LIMIT), left); })]);
+      clearTimeout(timer);
+      if (next === LIMIT) { stopped = 'time_limit'; break; }
+      if (next.done) break;
+      sources.add(String((next.value as { inferenceSource?: unknown }).inferenceSource));
+      const t = next.value.text();
+      if (first === null && t.length > 0) first = Math.round(performance.now() - t0);
+      out += t;
+      if (doneAt === null) { const end = completeJsonEnd(out); if (end > 0) doneAt = { chars: end, ms: Math.round(performance.now() - t0) }; }
+      if (out.length > DIAG2_OUTPUT_CAP) { stopped = 'output_cap'; break; }
+    }
+    void it.return?.(undefined);
+  } catch (e) { stopped = 'error'; error = e instanceof Error ? e.name : 'error'; }
+  let parses = false; let schemaOk = false;
+  const end = completeJsonEnd(out);
+  if (end > 0) { try { const v: unknown = JSON.parse(out.slice(0, end)); parses = true; schemaOk = N1C_CancellationSchema.safeParse(v).success; } catch { parses = false; } }
+  return {
+    variant, run, totalMs: Math.round(performance.now() - t0), firstOutputMs: first, outChars: out.length, whitespaceChars: (out.match(/\s/g) ?? []).length,
+    completeJsonAtChars: doneAt?.chars ?? null, completeJsonAtMs: doneAt?.ms ?? null, charsAfterCompleteJson: doneAt ? out.length - doneAt.chars : null,
+    parses, schemaOk, sources: [...sources], stopped, error,
+  };
+}
+
+$('diag2').addEventListener('click', () => { void diagnose2(); });
+async function diagnose2(): Promise<void> {
+  const out = $('diag2Out'); out.replaceChildren();
+  ($('diag2') as HTMLButtonElement).disabled = true;
+  const rows: Diag2Row[] = [];
+  const plan: [string, Record<string, number>][] = [
+    ['panel request, default sampling', {}], ['panel request, default sampling', {}], ['panel request, default sampling', {}],
+    ['panel request, topK 1 / temperature 0', { topK: 1, temperature: 0 }], ['panel request, topK 1 / temperature 0', { topK: 1, temperature: 0 }],
+  ];
+  for (const [i, [name, sampling]] of plan.entries()) {
+    line(out, `${i + 1}. ${name}: running (up to 2 min)…`);
+    const r = await diag2Run(name, i + 1, sampling);
+    rows.push(r);
+    const last = out.lastElementChild;
+    if (last) last.textContent = `${i + 1}. ${name}: ${r.stopped}${r.error ? ' (' + r.error + ')' : ''} · ${r.totalMs} ms · first output ${r.firstOutputMs ?? '-'} ms · ${r.outChars} chars out (${r.whitespaceChars} whitespace) · complete answer ${r.completeJsonAtMs === null ? 'never' : 'at ' + r.completeJsonAtMs + ' ms, then ' + String(r.charsAfterCompleteJson) + ' more chars'} · valid ${r.schemaOk ? 'yes' : 'no'} · source ${r.sources.join('/') || '-'}`;
+  }
+  report.diagnosis2 = { payloadChars: JSON.stringify({ untrusted_records: STORE_PAGE_RECORDS }).length, limitMs: DIAG2_LIMIT_MS, rows };
+  ($('save') as HTMLButtonElement).disabled = false;
+  ($('diag2') as HTMLButtonElement).disabled = false;
 }
