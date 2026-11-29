@@ -337,7 +337,8 @@ describe('F11 (WP4): changing the requirements on one captured page changes the 
     await flush();
     expect(second.controller.state.phase === 'ready' ? second.controller.state.intent : null).toBeNull();
     expect(input(second.el, 'Most you want to pay in total (US dollars, optional)').value).toBe('');
-    expect(input(second.el, 'Check charges up to (UTC)').value).toBe('');
+    // Not the 2027-12-01 entered before the remount: only the fresh one-year suggestion from NOW.
+    expect(input(second.el, 'Check charges up to (UTC)').value).toBe('2027-11-26T00:00');
     expect(input(second.el, 'I need access until (UTC, optional)').value).toBe('');
     expect(input(second.el, 'No renewal charge').checked).toBe(true);
     expect(text(second.el)).not.toContain('Change requirements');

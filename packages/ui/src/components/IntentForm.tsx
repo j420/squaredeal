@@ -76,6 +76,27 @@ function localInputFromUtc(at: Instant): string {
   const base = `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}T${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
   return d.getUTCSeconds() === 0 ? base : `${base}:${pad2(d.getUTCSeconds())}`;
 }
+/**
+ * `months` calendar months after `at`, in UTC, at the same time of day truncated to the minute. The
+ * day of month is clamped to the target month's last day (31 Jan + 1 month = 28/29 Feb; 29 Feb + 12
+ * months = 28 Feb). Pure; the form's suggested horizon and quick picks use it.
+ */
+export function addCalendarMonthsUTC(at: Instant, months: number): Instant {
+  const d = new Date(at);
+  const total = d.getUTCFullYear() * 12 + d.getUTCMonth() + months;
+  const y = Math.floor(total / 12);
+  const mo = total - y * 12;
+  const lastDay = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
+  const day = Math.min(d.getUTCDate(), lastDay);
+  return `${String(y).padStart(4, '0')}-${pad2(mo + 1)}-${pad2(day)}T${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:00Z`;
+}
+
+/** Suggested "check charges up to" when the user has not chosen one: one year ahead. */
+export const SUGGESTED_HORIZON_MONTHS = 12;
+const HORIZON_PICKS: readonly { months: number; label: string }[] = [
+  { months: 1, label: '1 month' }, { months: 3, label: '3 months' }, { months: 12, label: '1 year' }, { months: 24, label: '2 years' },
+];
+
 /** F11 per-purchase override: a confirmed Intent as form values (USD only, as the form). Pure. */
 export function draftFromIntent(i: Intent): IntentDraft {
   const minor = i.maxTotal && i.maxTotal.currency === 'USD' ? BigInt(i.maxTotal.minor) : null;
@@ -161,9 +182,14 @@ function build(d: IntentDraft, id: string, now: Instant): Built {
 
 export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initial, focusOnMount, previousRevision, saveNote, compareTo }: IntentFormProps): ReactNode {
   const id = useId();
-  const [d, setD] = useState<IntentDraft>({
-    budget: '', horizonEnd: '', accessUntil: '', recurrencePolicy: 'no_renewal_charge', quantityOp: 'none', quantityN: '1', region: '', ...initial,
-  });
+  // Proactive default: a subscription has no total without a period, so suggest one (a year ahead)
+  // instead of an empty required field. It is shown, editable, and flagged at review until changed.
+  const suggestedHorizon = initial?.horizonEnd === undefined;
+  const [d, setD] = useState<IntentDraft>(() => ({
+    budget: '', accessUntil: '', recurrencePolicy: 'no_renewal_charge', quantityOp: 'none', quantityN: '1', region: '', ...initial,
+    horizonEnd: initial?.horizonEnd ?? localInputFromUtc(addCalendarMonthsUTC(clock(), SUGGESTED_HORIZON_MONTHS)),
+  }));
+  const [horizonIsSuggestion, setHorizonIsSuggestion] = useState(suggestedHorizon);
   const [stage, setStage] = useState<'edit' | 'review' | 'confirmed'>('edit');
   const [errors, setErrors] = useState<Partial<Record<keyof IntentDraft, string>>>({});
   const [preview, setPreview] = useState<Omit<Intent, 'confirmedAt' | 'revision'> | null>(null);
@@ -226,7 +252,19 @@ export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initi
       <div className="sd-field">
         <label htmlFor={`${id}-horizon`}>Check charges up to (UTC)</label>
         <input id={`${id}-horizon`} type="datetime-local" value={d.horizonEnd} required
-          aria-invalid={errors.horizonEnd !== undefined} aria-describedby={describedBy('horizonEnd')} onChange={(e) => set('horizonEnd', e.currentTarget.value)} />
+          aria-invalid={errors.horizonEnd !== undefined} aria-describedby={describedBy('horizonEnd', `${id}-horizon-x`)}
+          onChange={(e) => { setHorizonIsSuggestion(false); set('horizonEnd', e.currentTarget.value); }} />
+        <p className="sd-muted sd-field__hint" id={`${id}-horizon-x`}>
+          {horizonIsSuggestion ? 'Suggested: one year from now. ' : ''}A subscription keeps charging until you cancel, so its cost needs a period. Pick how long you plan to keep it.
+        </p>
+        <div className="sd-row" role="group" aria-label="Quick choices for how far ahead to check">
+          {HORIZON_PICKS.map((h) => (
+            <button key={h.months} type="button" className="sd-button sd-button--secondary"
+              onClick={() => { setHorizonIsSuggestion(false); set('horizonEnd', localInputFromUtc(addCalendarMonthsUTC(clock(), h.months))); }}>
+              {h.label}
+            </button>
+          ))}
+        </div>
         {err('horizonEnd')}
       </div>
       <div className="sd-field">
@@ -279,6 +317,7 @@ export function IntentForm({ onConfirm, clock, intentId = 'intent_manual', initi
         <div className="sd-review" role="region" aria-label="Review your requirements">
           <p ref={reviewHeadingRef} tabIndex={-1}><strong>Please check these before confirming:</strong></p>
           <ul className="sd-list">{intentSummary({ ...preview, revision: 'preview', confirmedAt: clock() }).map((s) => <li key={s}>{s}</li>)}</ul>
+          {horizonIsSuggestion ? <p className="sd-muted" data-testid="horizon-suggested">The &ldquo;check charges up to&rdquo; date is the suggested one year from now. Edit it if you plan to keep this for a different time.</p> : null}
           {compareTo ? (() => {
             const changes = intentChanges(compareTo.intent, preview);
             return changes.length === 0

@@ -6,7 +6,7 @@ import { useState, type ReactNode } from 'react';
 import { IntentSchema, calendarDays, type Evidence, type Fact, type Instant, type Intent } from '@sd/domain';
 import { evaluate, trueTotal } from '@sd/engine';
 import {
-  BeforeYouPay, Clarification, CrashTestCard, DecisionFlow, EvidenceQuote, ExitPlan, FormatContext, FutureLab, IntentForm, parseExactUtc,
+  BeforeYouPay, Clarification, CrashTestCard, DecisionFlow, EvidenceQuote, ExitPlan, FormatContext, FutureLab, IntentForm, addCalendarMonthsUTC, parseExactUtc,
   PlainLanguageView, PrivacyMeter, ProvenanceStrip, QuoteList, TrueTotal,
 } from '../src/index.js';
 import {
@@ -366,6 +366,7 @@ describe('IntentForm (F11/F12)', () => {
     const onConfirm = vi.fn();
     render(<IntentForm onConfirm={onConfirm} clock={clock} />);
     fireEvent.change(screen.getByLabelText('Most you want to pay in total (US dollars, optional)'), { target: { value: '1,299' } });
+    fireEvent.change(screen.getByLabelText('Check charges up to (UTC)'), { target: { value: '' } }); // clear the suggested date
     fireEvent.click(screen.getByRole('button', { name: 'Review requirements' }));
     const alerts = screen.getAllByRole('alert').map((a) => a.textContent);
     expect(alerts).toContain('Enter an amount like 25.00 or $1,299.00.');
@@ -661,5 +662,43 @@ describe('CrashTestCard (F15) — expectation rows', () => {
   });
   it('control: the intent-word pattern catches each listed word', () => {
     for (const w of ['misled', 'hid', 'hidden', 'trick', 'deceptive', 'scam']) expect(`they ${w} it`).toMatch(INTENT_WORDS);
+  });
+});
+
+describe('IntentForm: suggested horizon (proactive default)', () => {
+  const at = (iso: string) => () => iso as Instant;
+  it('addCalendarMonthsUTC clamps to month end and keeps UTC time to the minute', () => {
+    expect(addCalendarMonthsUTC('2026-01-31T10:15:42Z' as Instant, 1)).toBe('2026-02-28T10:15:00Z');
+    expect(addCalendarMonthsUTC('2028-01-31T00:00:00Z' as Instant, 1)).toBe('2028-02-29T00:00:00Z');
+    expect(addCalendarMonthsUTC('2028-02-29T23:59:00Z' as Instant, 12)).toBe('2029-02-28T23:59:00Z');
+    expect(addCalendarMonthsUTC('2026-11-30T08:00:00Z' as Instant, 3)).toBe('2027-02-28T08:00:00Z');
+    expect(addCalendarMonthsUTC('2026-12-15T00:00:00Z' as Instant, 1)).toBe('2027-01-15T00:00:00Z');
+  });
+
+  it('pre-fills one year ahead, says it is a suggestion, and flags it at review until changed', () => {
+    const onConfirm = vi.fn();
+    render(<IntentForm onConfirm={onConfirm} clock={at('2026-11-29T09:30:12Z')} />);
+    const h = screen.getByLabelText('Check charges up to (UTC)') as HTMLInputElement;
+    expect(h.value).toBe('2027-11-29T09:30');
+    expect(screen.getByText(/Suggested: one year from now\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Review requirements' }));
+    expect(screen.getByTestId('horizon-suggested').textContent).toMatch(/suggested one year from now/);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm requirements' }));
+    expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({ horizonEnd: '2027-11-29T09:30:00Z' }));
+  });
+
+  it('quick picks set calendar periods and clear the "suggested" flag', () => {
+    render(<IntentForm onConfirm={vi.fn()} clock={at('2026-11-30T08:00:00Z')} />);
+    fireEvent.click(screen.getByRole('button', { name: '3 months' }));
+    expect((screen.getByLabelText('Check charges up to (UTC)') as HTMLInputElement).value).toBe('2027-02-28T08:00');
+    expect(screen.queryByText(/Suggested: one year from now\./)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Review requirements' }));
+    expect(screen.queryByTestId('horizon-suggested')).toBeNull();
+  });
+
+  it('a pre-filled saved horizon is kept as is and is not called a suggestion', () => {
+    render(<IntentForm onConfirm={vi.fn()} clock={at('2026-11-29T00:00:00Z')} initial={{ horizonEnd: '2027-03-01T00:00' }} />);
+    expect((screen.getByLabelText('Check charges up to (UTC)') as HTMLInputElement).value).toBe('2027-03-01T00:00');
+    expect(screen.queryByText(/Suggested: one year from now\./)).toBeNull();
   });
 });
