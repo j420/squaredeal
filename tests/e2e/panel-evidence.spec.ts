@@ -7,7 +7,7 @@
  * What is proved here, on ONE captured page (no re-check between profiles):
  *  - intent A (budget $0, no renewal charge) → "Conflicts"; "Change requirements" → intent B
  *    (renewing is fine, no budget) → a different pill;
- *  - after a reload the panel has no intent and an empty form;
+ *  - after a reload the panel has no intent and a fresh form (only the suggested date);
  *  - the panel never calls Storage.setItem (local or session) or indexedDB.open, has no chrome.storage
  *    (no "storage" permission), and leaves no IndexedDB database or web-storage key behind.
  */
@@ -80,7 +80,7 @@ async function checkStore(panel: Page): Promise<void> {
 }
 
 test.describe('F11 profile change in the real extension panel (WP4)', () => {
-  test('F11: on one captured page, intent A → "Conflicts", intent B (renewing OK, no budget) → a different pill; reload → empty form; zero storage writes', async () => {
+  test('F11: on one captured page, intent A → "Conflicts", intent B (renewing OK, no budget) → a different pill; reload → nothing carried over (fresh suggested date only); zero storage writes', async () => {
     for (const p of e.ctx.pages()) if (p.url().startsWith(SHOP)) await p.close();
     const store = await e.ctx.newPage();
     await store.goto(`${SHOP}/store/#s=trial-annual-a&t=${utcMinute(T)}Z&m=none`);
@@ -121,7 +121,12 @@ test.describe('F11 profile change in the real extension panel (WP4)', () => {
     await panel.reload();
     await expect(panel.getByRole('heading', { level: 1, name: 'Square Deal' })).toBeVisible();
     await expect(panel.getByLabel('Most you want to pay in total (US dollars, optional)')).toHaveValue('');
-    await expect(panel.getByLabel('Check charges up to (UTC)')).toHaveValue('');
+    // Nothing carried over: not the HORIZON entered before the reload, only the fresh one-year
+    // suggestion from the panel's real clock (flagged as a suggestion).
+    const h = await panel.getByLabel('Check charges up to (UTC)').inputValue();
+    expect(h).not.toBe(HORIZON);
+    expect(h).toMatch(new RegExp(`^${new Date().getUTCFullYear() + 1}-\\d{2}-\\d{2}T\\d{2}:\\d{2}$`));
+    await expect(panel.getByText(/Suggested: one year from now\./)).toBeVisible();
     await expect(panel.getByLabel('I need access until (UTC, optional)')).toHaveValue('');
     await expect(panel.getByLabel('No renewal charge')).toBeChecked();
     await expect(panel.getByRole('button', { name: 'Change requirements' })).toHaveCount(0);
